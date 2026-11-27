@@ -1,0 +1,21 @@
+# Dependencies and build output
+node_modules/
+target/
+**/out/
+
+# Local secrets (camera credentials); the committed template is config/cameras.example.yaml
+config/*.local.yaml
+
+# Models are re-creatable with tools/export-rfdetr; see models/MODELS.md
+models/**/*.onnx
+models/**/*.mlmodelc
+
+# Python virtualenvs for offline tools
+tools/**/.venv/
+
+# Footage
+recordings/
+
+# OS and logs
+.DS_Store
+*.log

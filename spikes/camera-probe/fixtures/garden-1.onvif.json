@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "kind": "onvif",
+  "camera": "garden-1",
+  "name": "Garden 1",
+  "measured_at": "2026-11-27T13:11:31.702Z",
+  "host": {
+    "git_sha": "9597aa0",
+    "os": "Darwin 25.5.0 arm64",
+    "cpu": "Apple M4 Pro",
+    "node": "v26.13.1"
+  },
+  "clock": {
+    "ok": true,
+    "ms": 34,
+    "camera_utc": "2026-12-03T20:45:06.000Z",
+    "drift_s": 545614.2,
+    "date_time_type": "NTP",
+    "timezone": "GMT-02:00"
+  },
+  "services": [
+    {
+      "namespace": "http://www.onvif.org/ver10/device/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    },
+    {
+      "namespace": "http://www.onvif.org/ver10/media/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    },
+    {
+      "namespace": "http://www.onvif.org/ver10/events/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    },
+    {
+      "namespace": "http://www.onvif.org/ver20/analytics/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    },
+    {
+      "namespace": "http://www.onvif.org/ver20/imaging/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    },
+    {
+      "namespace": "http://www.onvif.org/ver20/ptz/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    },
+    {
+      "namespace": "http://www.onvif.org/ver10/deviceIO/wsdl",
+      "version": {
+        "major": 2,
+        "minor": 20
+      }
+    }
+  ],
+  "device_information": {
+    "manufacturer": "tp-link",
+    "model": "Tapo C530WS",
+    "firmwareVersion": "1.4.x",
+    "serialNumber": "<redacted>",
+    "hardwareId": "<redacted>"
+  },
+  "profiles": [
+    {
+      "token": "profile_1",
+      "name": "mainStream",
+      "video_encoder": {
+        "encoding": "H264",
+        "resolution": {
+          "width": 2880,
+          "height": 1620
+        },
+        "quality": 3,
+        "rate_control": {
+          "frameRateLimit": 25,
+          "encodingInterval": 1,
+          "bitrateLimit": 3584
+        },
+        "h264": {
+          "govLength": 25,
+          "H264Profile": "Main"
+        }
+      },
+      "audio_encoder": {
+        "name": "AudioEncoder_1",
+        "useCount": 2,
+        "encoding": "G711",
+        "bitrate": 65536,
+        "sampleRate": 8000,
+        "multicast": {
+          "address": {
+            "type": "IPv4",
+            "IPv4Address": "0.0.0.0"
+          },
+          "port": 0,
+          "TTL": 0,
+          "autoStart": false
+        },
+        "sessionTimeout": "PT0H1M5S",
+        "token": "microphone"
+      },
+      "ptz_configuration": {
+        "token": "PTZTOKEN"
+      },
+      "stream_uri": "rtsp://camera-host:554/stream1"
+    },
+    {
+      "token": "profile_2",
+      "name": "minorStream",
+      "video_encoder": {
+        "encoding": "H264",
+        "resolution": {
+          "width": 640,
+          "height": 360
+        },
+        "quality": 3,
+        "rate_control": {
+          "frameRateLimit": 25,
+          "encodingInterval": 1,
+          "bitrateLimit": 256
+        },
+        "h264": {
+          "govLength": 25,
+          "H264Profile": "Main"
+        }
+      },
+      "audio_encoder": {
+        "name": "AudioEncoder_1",
+        "useCount": 2,
+        "encoding": "G711",
+        "bitrate": 65536,
+        "sampleRate": 8000,
+        "multicast": {
+          "address": {
+            "type": "IPv4",
+            "IPv4Address": "0.0.0.0"
+          },
+          "port": 0,
+          "TTL": 0,
+          "autoStart": false
+        },
+        "sessionTimeout": "PT0H1M5S",
+        "token": "microphone"
+      },
+      "ptz_configuration": {
+        "token": "PTZTOKEN"
+      },
+      "stream_uri": "rtsp://camera-host:554/stream2"
+    },
+    {
+      "token": "profile_3",
+      "name": "jpegStream",
+      "video_encoder": {
+        "encoding": "JPEG",
+        "resolution": {
+          "width": 640,
+          "height": 360
+        },
+        "quality": 1,
+        "rate_control": {
+          "frameRateLimit": 1,
+          "encodingInterval": 1,
+          "bitrateLimit": 512
+        }
+      },
+      "audio_encoder": {
+        "name": "AudioEncoder_1",
+        "useCount": 2,
+        "encoding": "G711",
+        "bitrate": 65536,
+        "sampleRate": 8000,
+        "multicast": {
+          "address": {
+            "type": "IPv4",
+            "IPv4Address": "0.0.0.0"
+          },
+          "port": 0,
+          "TTL": 0,
+          "autoStart": false
+        },
+        "sessionTimeout": "PT0H1M5S",
+        "token": "microphone"
+      },
+      "ptz_configuration": {
+        "token": "PTZTOKEN"
+      },
+      "stream_uri": "rtsp://camera-host:554/stream8"
+    }
+  ],
+  "presets": [
+    {
+      "name": "Viewpoint 1",
+      "PTZPosition": {
+        "panTilt": {
+          "x": -0.329365,
+          "y": -0.53125,
+          "space": "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
+        }
+      },
+      "token": 1
+    },
+    {
+      "name": "Viewpoint 2",
+      "PTZPosition": {
+        "panTilt": {
+          "x": 0.448413,
+          "y": -0.75,
+          "space": "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
+        }
+      },
+      "token": 2
+    },
+    {
+      "name": "Viewpoint 3",
+      "PTZPosition": {
+        "panTilt": {
+          "x": -0.742064,
+          "y": -0.28125,
+          "space": "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
+        }
+      },
+      "token": 3
+    }
+  ],
+  "ptz_status": {
+    "position": {
+      "panTilt": {
+        "x": -0.329365,
+        "y": -0.53125
+      }
+    },
+    "moveStatus": {
+      "panTilt": "UNKNOWN"
+    },
+    "error": 0,
+    "utcTime": "2026-12-03T20:45:06.000Z"
+  },
+  "event_properties": {
+    "fixed_topic_set": true,
+    "topics": [
+      "ruleEngine/cellMotionDetector/motion [IsMotion]",
+      "ruleEngine/tamperDetector/tamper [IsTamper]",
+      "ruleEngine/intrusionDetector/intrusion [IsIntrusion]",
+      "ruleEngine/lineCrossDetector/lineCross [IsLineCross]",
+      "ruleEngine/peopleDetector/people [IsPeople]",
+      "ruleEngine/TPSmartEventDetector/TPSmartEvent [IsTPSmartEvent]"
+    ]
+  },
+  "events": {
+    "duration_s": 60,
+    "topics": {},
+    "samples": [],
+    "errors": {
+      "socket hang up": 20
+    }
+  }
+}

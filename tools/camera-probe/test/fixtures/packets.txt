@@ -1,0 +1,12 @@
+stream_index=0|pts_time=0.000000|dts_time=0.000000|size=60000|flags=K__
+stream_index=1|pts_time=0.000000|dts_time=0.000000|size=1000|flags=K__
+stream_index=0|pts_time=0.500000|dts_time=0.500000|size=10000|flags=___
+stream_index=1|pts_time=0.500000|dts_time=0.500000|size=1000|flags=K__
+stream_index=0|pts_time=1.000000|dts_time=1.000000|size=60000|flags=K__
+stream_index=1|pts_time=1.000000|dts_time=1.000000|size=1000|flags=K__
+stream_index=0|pts_time=1.500000|dts_time=1.500000|size=10000|flags=___
+stream_index=1|pts_time=1.500000|dts_time=1.500000|size=1000|flags=K__
+stream_index=0|pts_time=2.000000|dts_time=2.000000|size=60000|flags=K__
+stream_index=1|pts_time=2.000000|dts_time=2.000000|size=1000|flags=K__
+garbage line
+stream_index=0|pts_time=N/A|dts_time=N/A|size=500|flags=___

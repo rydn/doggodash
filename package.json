@@ -1,0 +1,31 @@
+{
+  "name": "doggodash",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.27.0",
+  "engines": {
+    "node": ">=26.13.0 <27"
+  },
+  "scripts": {
+    "format": "biome format --write . && cargo fmt --all",
+    "format:check": "biome format . && cargo fmt --all --check",
+    "lint:ts": "biome check .",
+    "lint:rs": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "lint": "pnpm lint:ts && pnpm lint:rs",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test:ts": "vitest run",
+    "test:rs": "cargo test --workspace --locked",
+    "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
+    "test": "pnpm test:ts && pnpm test:scripts && pnpm test:rs",
+    "deny": "cargo deny check",
+    "check-private": "node scripts/check-private.mjs",
+    "check": "pnpm check-private && pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

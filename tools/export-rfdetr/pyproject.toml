@@ -1,0 +1,11 @@
+[project]
+name = "export-rfdetr"
+version = "0.0.0"
+description = "Offline tool: export RF-DETR Nano and Small (Apache-2.0) to ONNX for DoggoDash"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "rfdetr[onnx]==1.12.1",
+]
+
+[tool.uv]
+package = false

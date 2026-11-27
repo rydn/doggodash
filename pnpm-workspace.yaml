@@ -1,0 +1,9 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "tools/*"
+  - "spikes/*"
+
+# pnpm downloads and uses this Node for `pnpm run` / `pnpm node`, even when the
+# machine has a different Node on PATH (the dev Mac has 25, which is EOL).
+useNodeVersion: 26.13.1

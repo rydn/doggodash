@@ -1,0 +1,9 @@
+{
+  "name": "@doggodash/spike-recording-container",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "spike": "node run.mjs"
+  }
+}

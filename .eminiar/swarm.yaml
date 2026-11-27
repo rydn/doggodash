@@ -3,26 +3,27 @@
 # The main Claude Code session coordinates; start a run with:  /eminiar:em-swarm feature <goal>
 version: 1
 enabled: true
-sync: auto            # regenerate the agent files at session start when this file changes
+sync: auto # regenerate the agent files at session start when this file changes
 # enforce: true        # only swarm workers may run as subagents, and only during a run of their swarm
 # allowed_agents: []   # with enforce: other agent types still allowed, e.g. [statusline-setup]
 
 defaults:
-  model: sonnet                                   # fallback when the adjudicator is off or does not choose
-  model_range: { floor: haiku, ceiling: opus }    # adjudicator picks haiku, sonnet or opus per task for every role
-  context:            # what eminiar tells each worker when it starts
-    memories: 4       # project memories matching the role and task
-    docs: 2           # documentation pages matching the task
-    history: true     # bug-prone files, recent fixes and history lessons in the work area
-    insights: true    # hot files (fan-in × churn) in the work area
-    structure: true   # the project brief: overview, decisions, constraints
+  model: sonnet # fallback when the adjudicator is off or does not choose
+  model_range: {floor: haiku, ceiling: opus} # adjudicator picks haiku, sonnet or opus per task for every role
+  context:
+    # what eminiar tells each worker when it starts
+    memories: 4 # project memories matching the role and task
+    docs: 2 # documentation pages matching the task
+    history: true # bug-prone files, recent fixes and history lessons in the work area
+    insights: true # hot files (fan-in × churn) in the work area
+    structure: true # the project brief: overview, decisions, constraints
     max_chars: 4000
 
 swarms:
   feature:
     description: Plan, build, test and review a change to the codebase.
-    topology: hierarchical   # hierarchical | mesh | pipeline
-    max_agents: 4            # workers running at once across all runs of the swarm
+    topology: hierarchical # hierarchical | mesh | pipeline
+    max_agents: 16 # workers running at once across all runs of the swarm
     instructions: |
       Break the goal into tasks one worker can finish in one go, each naming the files it touches.
       Let the architect design first, fan the coding tasks out, then test, then review.
@@ -37,18 +38,20 @@ swarms:
           Post the design under the blackboard key "design": files to change, the approach, the risks.
       coder:
         description: Implements one task at a time with the smallest diff that works.
-        count: 2                 # at most two coders at once
+        count: 6 # at most two coders at once
         prompt: |
           Read the "design" note first: em_swarm {action:"read", key:"design"}.
           Before editing a file run em_history {action:"file", path} and respect its fix record.
           Keep the change minimal and consistent with the surrounding code, and run the relevant tests.
       tester:
         description: Writes and runs tests that pin the new behaviour and its edge cases.
+        count: 6
         prompt: |
           Cover the behaviour the task describes, including edge cases and failure paths.
           Run the tests and report exact failures. Never weaken a test to make it pass.
       reviewer:
         description: Adversarial reviewer that tries to break the change before it ships.
+        count: 3
         disallowed_tools: [Edit, Write, NotebookEdit]
         memory_tags: [constraint, preference]
         prompt: |

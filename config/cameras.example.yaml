@@ -1,0 +1,34 @@
+# DoggoDash camera config template.
+#
+# Copy to config/cameras.local.yaml (gitignored), fill in the real values and restrict it:
+#   cp config/cameras.example.yaml config/cameras.local.yaml && chmod 600 config/cameras.local.yaml
+# Another path can be given with the DOGGODASH_CAMERAS environment variable.
+# The loader (packages/shared) rejects unknown keys and a file that group/other can read.
+version: 1
+cameras:
+  - id: living-room # lowercase slug, unique, at most 32 chars
+    name: Living room
+    host: 192.0.2.10 # camera IPv4 or hostname (give it a DHCP reservation)
+    rtsp:
+      port: 554
+      username: camera-account # the Camera Account set in the Tapo app, not the TP-Link ID
+      password: change-me
+      main_path: stream1 # 2880x1620 main stream
+      sub_path: stream2 # low-resolution sub stream
+    onvif:
+      port: 2020 # uses the same Camera Account credentials
+    # Optional, for push-to-talk through go2rtc's tapo:// source. Put the 32 or 64 hex char
+    # hash of the TP-Link cloud password here, never the plain password.
+    # talkback:
+    #   cloud_password_hash: 0123456789abcdef0123456789abcdef
+  - id: kitchen
+    name: Kitchen
+    host: 192.0.2.11
+    rtsp:
+      port: 554
+      username: camera-account
+      password: change-me-too
+      main_path: stream1
+      sub_path: stream2
+    onvif:
+      port: 2020

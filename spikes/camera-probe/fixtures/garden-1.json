@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "kind": "probe",
+  "camera": "garden-1",
+  "name": "Garden 1",
+  "measured_at": "2026-11-27T13:06:04.601Z",
+  "transport": "rtsp/tcp",
+  "host": {
+    "git_sha": "9597aa0",
+    "os": "Darwin 25.5.0 arm64",
+    "cpu": "Apple M4 Pro",
+    "node": "v26.13.1",
+    "ffprobe": "ffprobe version 8.0.1 Copyright (c) 2007-2025 the FFmpeg developers"
+  },
+  "streams": {
+    "main": {
+      "path": "stream1",
+      "probe": {
+        "format": "rtsp",
+        "video": [
+          {
+            "index": 0,
+            "codec": "h264",
+            "profile": "Main",
+            "width": 2880,
+            "height": 1620,
+            "fps": 25,
+            "pix_fmt": "yuvj420p",
+            "level": 50
+          }
+        ],
+        "audio": [
+          {
+            "index": 1,
+            "codec": "pcm_alaw",
+            "profile": null,
+            "sample_rate": 8000,
+            "channels": 1,
+            "channel_layout": "mono"
+          }
+        ],
+        "other": []
+      },
+      "bitrate": {
+        "duration_s": 60,
+        "window_s": 10,
+        "streams": [
+          {
+            "stream": 0,
+            "packets": 1197,
+            "bytes": 12070385,
+            "span_s": 59.987,
+            "avg_kbps": 1609.7,
+            "peak_kbps": 1837,
+            "min_kbps": 1252,
+            "packet_rate": 19.94,
+            "keyframes": 23,
+            "avg_keyframe_interval_s": 2.5
+          },
+          {
+            "stream": 1,
+            "packets": 468,
+            "bytes": 479232,
+            "span_s": 59.656,
+            "avg_kbps": 64.3,
+            "peak_kbps": 65.5,
+            "min_kbps": 61.4,
+            "packet_rate": 7.83,
+            "keyframes": 468,
+            "avg_keyframe_interval_s": null
+          }
+        ],
+        "total_avg_kbps": 1674,
+        "gib_per_day": 16.84
+      }
+    },
+    "sub": {
+      "path": "stream2",
+      "probe": {
+        "format": "rtsp",
+        "video": [
+          {
+            "index": 0,
+            "codec": "h264",
+            "profile": "Main",
+            "width": 640,
+            "height": 360,
+            "fps": 25,
+            "pix_fmt": "yuvj420p",
+            "level": 22
+          }
+        ],
+        "audio": [
+          {
+            "index": 1,
+            "codec": "pcm_alaw",
+            "profile": null,
+            "sample_rate": 8000,
+            "channels": 1,
+            "channel_layout": "mono"
+          }
+        ],
+        "other": []
+      },
+      "bitrate": {
+        "duration_s": 60,
+        "window_s": 10,
+        "streams": [
+          {
+            "stream": 0,
+            "packets": 1197,
+            "bytes": 716431,
+            "span_s": 59.987,
+            "avg_kbps": 95.5,
+            "peak_kbps": 116.2,
+            "min_kbps": 70.8,
+            "packet_rate": 19.94,
+            "keyframes": 23,
+            "avg_keyframe_interval_s": 2.5
+          },
+          {
+            "stream": 1,
+            "packets": 468,
+            "bytes": 479232,
+            "span_s": 59.656,
+            "avg_kbps": 64.3,
+            "peak_kbps": 65.5,
+            "min_kbps": 61.4,
+            "packet_rate": 7.83,
+            "keyframes": 468,
+            "avg_keyframe_interval_s": null
+          }
+        ],
+        "total_avg_kbps": 159.8,
+        "gib_per_day": 1.61
+      }
+    }
+  }
+}

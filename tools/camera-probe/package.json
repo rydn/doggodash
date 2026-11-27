@@ -1,0 +1,24 @@
+{
+  "name": "@doggodash/camera-probe",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "camera-probe": "./src/cli.ts"
+  },
+  "scripts": {
+    "probe": "tsx src/cli.ts",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@doggodash/shared": "workspace:*",
+    "onvif": "1.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

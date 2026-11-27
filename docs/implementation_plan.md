@@ -25,7 +25,7 @@ A private, local video recording system for two TP-Link Tapo C530WS cameras, gro
 ### Cameras
 - **Local access works without the cloud.** RTSP: `rtsp://USER:PASS@IP:554/stream1` (main, 2K) and `/stream2` (sub, low-res). ONVIF Profile S on port 2020 gives PTZ, presets and events.
 - **Credentials.** Both use a *Camera Account* created once in the Tapo app. It is not the TP-Link cloud login.
-- **Concurrent session limit.** TP-Link confirms a limit on simultaneous streams but does not publish the number. Forum reports show failures with just the Tapo app plus one RTSP client. **Design rule: exactly one process talks to each camera.**
+- **Concurrent session limit: 2 video streams per camera.** TP-Link's FAQ says each camera "supports up to 2 simultaneous video streams", whether from the Tapo app or RTSP. go2rtc's main and sub stream use both slots, so the Tapo app's live view and any `tapo://` talk-back session compete with them. **Design rule: exactly one process talks to each camera, and it opens at most two streams.**
 - **Audio.** Most likely G.711 A-law, 8 kHz, mono. This comes from C520WS and TD25 reports and is not yet probed on a C530WS. 8 kHz caps audio content at 4 kHz, which affects bark-model accuracy.
 - **Codec.** The spec sheet says H.264. Other Tapo models switched to H.265-only after firmware updates.
 - **Firmware regressions recur.** Reported problems include ONVIF PTZ breakage, RTSP "connection refused" after weeks, SEI errors on stream1, and freezes at full resolution while the app is open. Pin firmware and monitor stream health.
@@ -160,7 +160,7 @@ Goal: replace every unverified assumption that affects phase 1 with a measuremen
 |---|---|---|
 | 0.1 | **Camera setup:** create the Camera Account, give each camera a DHCP reservation, disable Tapo Care, disable auto-track and patrol, choose H.264 if the option exists, note firmware versions. | `docs/cameras.md` |
 | 0.2 | **Probe streams:** run `ffprobe` on stream1 and stream2 of both cameras. Record codec, resolution, fps, bitrate (over 10 min), audio codec and sample rate. | Committed fixtures, `docs/cameras.md` |
-| 0.3 | **Session limit:** go2rtc (main + sub + `tapo://` talk-back session) plus the Tapo app plus VLC simultaneously. Note when the camera refuses. | Confirms or changes rule 1; confirms talk-back fits |
+| 0.3 | **Session limit:** the documented limit is 2 video streams. Confirm it with `camera-probe sessions`, then test whether a `tapo://` talk-back session or the Tapo app's live view counts as a third stream while go2rtc holds main + sub. | Confirms rule 1; decides how talk-back and app viewing coexist |
 | 0.4 | **Recording container (critical: audio is kept in all recordings):** does a G.711 track survive `-c copy` into fMP4? Compare video copy + `-c:a aac` (preferred) with MPEG-TS. Check playback with sound in Safari, Chrome and Firefox, and CPU cost of the audio transcode. | Decision on segment format |
 | 0.5 | **ONVIF from Node:** with the `onvif` npm package, test ContinuousMove, GotoPreset, GetStatus (is it moving?) and event PullPoint. Check which motion and pet topics exist. | Decision on PTZ adapter |
 | 0.5b | **Mac mini as a server:** auto-login, launchd KeepAlive, disable automatic OS update restarts, power-failure restart, disk choice for about 1–1.5 TB of footage. Install Tailscale. | `docs/host.md` |
@@ -210,7 +210,7 @@ Goal: a reliable, private NVR for the two cameras with live view, continuous rec
 **1G. Talk-back**
 - Push-to-talk button in the live view. The browser microphone goes over WebRTC to go2rtc, which sends it to the camera speaker through the `tapo://` backchannel.
 - Available only to the authenticated admin. Every talk-back session is logged.
-- If phase 0.3 shows the extra session breaks streaming, talk-back opens its session only while the button is held.
+- If phase 0.3 shows talk-back counts as a third stream, talk-back opens its session only while the button is held, and the UI warns that the sub stream (or the Tapo app) may drop for that time.
 
 **1H. Platform**
 - Fastify app, SQLite through better-sqlite3 and Drizzle with committed migrations, a backup before each migration, and a nightly `VACUUM INTO` backup.
@@ -308,6 +308,59 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 - **Model exploration:** since the project is for personal use, models under non-commercial or custom licences (DINOv3, DEIMv2, RF-DETR XL/2XL) may be benchmarked against the permissive defaults.
 - **Smarter retention:** keep active-object footage longest, like Frigate's retention modes.
 
+### Phase 7: Extended camera controls (about 2–3 weeks)
+
+Independent of the analytics phases. It needs only phase 1, so it can be scheduled straight after phase 1 or alongside phase 2.
+
+Goal: control everything the Tapo app can control, from DoggoDash, locally.
+
+**Why a separate API.** ONVIF on these cameras only covers streams, PTZ, presets and events, and its "is moving" status always reads UNKNOWN. Everything else goes through the Tapo **local control API**: JSON over HTTPS on port 443, batched with `multipleRequest`. pytapo (Python, MIT) and the Home Assistant Tapo integration document the method names. DoggoDash ports the needed subset to TypeScript; Python is not used at runtime.
+
+**7A. Spike: authentication and capability discovery (read-only)**
+- Log in with the Camera Account first. If firmware 1.4.x rejects it, try `admin` plus the cloud password, then the SPAKE2+ login newer firmware uses. Both of those need the TP-Link cloud password, so record which method works before choosing.
+- Call `getBasicInfo` and the batched read-only getters (pytapo's `getMost` list) on both cameras. Save the scrubbed responses as fixtures. Never call a setter in the spike.
+- Check whether "Third-Party Compatibility" in the Tapo app must be on.
+- Outcome: the list of controls this model and firmware actually support.
+
+**7B. `TapoControl` client in `apps/server`**
+- TypeScript client: session login, token refresh, request signing and encryption as pytapo implements them, `multipleRequest` batching, typed method wrappers, and error codes mapped to readable messages.
+- Credentials come only from the secrets file. Every request and response logged is redacted.
+- A capability map per camera, filled from 7A, so the UI shows only controls the camera supports.
+- Unit tests run against the 7A fixtures. Integration tests that touch a real camera are opt-in.
+
+**7C. Controls, grouped as in the UI**
+
+| Group | Controls |
+|---|---|
+| Privacy | Privacy mode on/off (lens covered, streams stop), privacy zones and lens mask |
+| Lights and night | Night vision mode (auto, IR, full colour), spotlight on/off and intensity, LED indicator |
+| Alarm | Manual siren start/stop, siren type, volume and duration, automatic alarm config and schedule |
+| Detection (on-camera) | Motion detection on/off and sensitivity, person/pet/vehicle detection toggles, line crossing, intrusion, tamper |
+| Movement | Auto-track on/off, patrol on/off and schedule, movement step angle, PTZ calibration, preset save and delete |
+| Image | Flip, lens distortion correction, HDR/WDR, anti-flicker frequency |
+| Audio | Microphone volume, mute and noise cancelling, speaker volume |
+| Device | Reboot, time sync, automatic reboot schedule, firmware version, automatic firmware update off, SD card status and format, on-camera recording plan |
+
+**7D. Safety rules**
+- Destructive or loud actions need a confirmation step: siren, SD format, reboot and factory-level settings.
+- Every control change is written to an `audit_log` table: who, when, which camera, old value, new value.
+- Before changing a setting, read and store its current value so it can be restored.
+- Settings that would break DoggoDash are protected and shown with a warning: turning on Tapo Care with the SD card, auto-track or patrol while analytics expect a fixed preset, and automatic firmware update.
+
+**7E. Schedules and automations**
+- Time-based schedules per camera, for example privacy mode while people are home, or night vision mode by time of day.
+- Rule hooks from analytics events once phases 2–5 exist, for example "move to preset when a dog is detected at the gate" or "flash the spotlight on a long barking bout". Off by default.
+- Analytics pause automatically while a control moves the camera, because ONVIF cannot report movement.
+
+**7F. Talk-back improvements** (builds on phase 1G)
+- Play stored audio clips through the camera speaker (for example a recall sound), in addition to push-to-talk.
+- Respect the 2-stream limit from phase 0.3.
+
+**Exit criteria**
+- Every control supported by the 7A capability map works from the UI on both cameras and survives a camera reboot.
+- Every change appears in the audit log and can be undone.
+- No control call leaves the LAN, and no credential appears in any log.
+
 ---
 
 ## 5. Cross-cutting decisions
@@ -325,6 +378,7 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 | Database | SQLite (WAL, single writer), better-sqlite3, Drizzle | User decision; simple to back up |
 | Host | Mac mini, all services native under launchd | User decision; CoreML acceleration |
 | Remote access / alerts | Tailscale; self-hosted ntfy | User decision; nothing exposed to the internet |
+| Extended camera controls | Tapo local control API (HTTPS 443) ported to TypeScript, capability map per camera, audit log | ONVIF covers only PTZ, presets and events on these cameras |
 | Backend / frontend | Fastify + TS / React + Vite + TanStack Query | Mature; good typing |
 | Python | Offline only, under `tools/` | Model export, training and parity fixtures |
 | Licences | Personal use. Permissive models are the defaults; non-commercial and custom-licence models may be evaluated. AGPL Ultralytics is still avoided. `MODELS.md` records every model's licence | Keeps the option of switching back to permissive-only if the project is ever shared |
@@ -335,7 +389,9 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Undocumented Tapo session limit | Streams refused | go2rtc is the only client; measured in phase 0.3 |
+| Tapo limit of 2 video streams per camera | Streams refused; talk-back or app viewing kicks a stream | go2rtc is the only client and opens at most 2; talk-back session only while talking; measured in phase 0.3 |
+| Tapo control API changes with firmware (new login methods) | Phase 7 controls stop working | Capability map, fixtures per firmware, firmware pinned, controls degrade to read-only |
+| Remote siren or privacy toggles misused | Noise, neighbours, blind cameras | Confirmations, audit log, admin-only, protected settings |
 | Firmware update breaks RTSP, ONVIF or the codec | Recording stops | Pin firmware, no auto-update, health alerts, stream fixtures, degraded substream mode |
 | G.711 audio doesn't fit fMP4 | Silent or broken recordings | Phase 0.4 spike; AAC transcode or MPEG-TS |
 | 8 kHz audio lowers classifier accuracy | Missed or false barks | Fine-tune on band-limited own data; per-camera thresholds |
@@ -363,10 +419,16 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 | Remote access | Tailscale | No port forwarding; app bound to LAN and Tailscale |
 | Licensing | Personal use; any licence may be evaluated | Permissive defaults stay; non-commercial models allowed for benchmarking; AGPL still avoided |
 | Talk-back | Yes, plan for it | Phase 1G; cloud password hash in the secrets file; phase 0.3 tests the extra session |
+| Extended camera controls | Add a phase | Phase 7, schedulable right after phase 1 |
+| Tapo Care | Turned off on both cameras | Removes the storage-rule conflict with RTSP |
 | Home Assistant | Later, optional | Phase 6 MQTT bridge |
 | Alerts | Self-hosted ntfy | ntfy runs on the Mac mini, reached over Tailscale |
 
-**Still open:** the detector size (RF-DETR N or S) and the segment format, both settled by phase 0 measurements.
+**Still open:** the login method for the Tapo control API, settled by spike 7A.
+
+**Detector settled by phase 0.7:** RF-DETR Nano on the CoreML execution provider (MLProgram format, all compute units), with plain CPU as the fallback. On the M4 Pro it takes about 16 ms per frame and about 18% CPU at 2 cameras × 5 fps, against 34 ms and 163% CPU on CPU alone. Nano's 384 px input matches the 640×360 substream. Notes for phase 2: CoreML sessions take 20–34 s to start and peak near 2 GB, so cache compiled models; set ort's device policy to prefer CPU unless CoreML is requested explicitly, because ort's macOS default picks a CoreML format that fails on RF-DETR (`spikes/inference-bench/results.md`).
+
+**Settled by phase 0 so far:** recordings use fragmented MP4 with video copied and audio transcoded to AAC (`spikes/recording-container/results.md`). Both cameras deliver H.264 Main at 2880×1620 and 640×360 with G.711 A-law 8 kHz audio, and main video averages about 1.4–1.6 Mbit/s in daytime (`spikes/camera-probe/results.md`).
 
 ---
 
@@ -374,6 +436,9 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 
 **Cameras**
 - TP-Link ONVIF/RTSP FAQ: https://www.tp-link.com/en/support/faq/4465/
+- TP-Link FAQ on simultaneous streams and the storage rule: https://www.tp-link.com/cz/support/faq/2742/
+- pytapo (local control API reference): https://github.com/JurajNyiri/pytapo
+- Home Assistant Tapo integration (control list, auth notes): https://github.com/JurajNyiri/HomeAssistant-Tapo-Control
 - C530WS product page: https://www.tp-link.com/en/home-networking/cloud-camera/tapo-c530ws/
 - C530WS downloads: https://www.tp-link.com/en/support/download/tapo-c530ws/
 - go2rtc Tapo source: https://github.com/AlexxIT/go2rtc/tree/master/internal/tapo

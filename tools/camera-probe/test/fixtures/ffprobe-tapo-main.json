@@ -1,0 +1,31 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "h264",
+      "profile": "Main",
+      "codec_type": "video",
+      "width": 2880,
+      "height": 1620,
+      "pix_fmt": "yuvj420p",
+      "level": 51,
+      "r_frame_rate": "25/1",
+      "avg_frame_rate": "0/0"
+    },
+    {
+      "index": 1,
+      "codec_name": "pcm_alaw",
+      "codec_type": "audio",
+      "sample_rate": "8000",
+      "channels": 1,
+      "channel_layout": "mono",
+      "r_frame_rate": "0/0",
+      "avg_frame_rate": "0/0"
+    }
+  ],
+  "format": {
+    "filename": "rtsp://user:hunter2@192.0.2.10:554/stream1",
+    "nb_streams": 2,
+    "format_name": "rtsp"
+  }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "inference-bench"
+description = "Phase 0.7 spike: RF-DETR N/S ONNX latency through ort on CoreML vs CPU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+image.workspace = true
+ort.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+# CoreML only exists on Apple platforms; ubuntu CI builds the crate without it.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { workspace = true, features = ["coreml"] }
+
+[lints]
+workspace = true
