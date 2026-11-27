@@ -1,0 +1,425 @@
+# DoggoDash: Implementation Plan
+
+A private, local video recording system for two TP-Link Tapo C530WS cameras, growing into an analytics system that turns the dogs' movement, barking and other events into statistics.
+
+- **Status:** plan only. No code has been written. User decisions are recorded in section 7.
+- **Date:** 2026-11-27.
+- **Research:** eminiar swarm run `20261127-daada9`. Six researchers, one source-verification pass and one critic. Findings are on the run's blackboard. Sources are listed at the end of this document.
+
+---
+
+## 1. Goals and constraints
+
+| | |
+|---|---|
+| **Privacy** | Everything runs on the LAN. No cloud services, no cloud accounts in the data path, no telemetry. Remote access only through a VPN. |
+| **Languages** | Node + TypeScript for the app. Rust for video/audio processing and AI inference. Python only offline, for model export, fine-tuning and test fixtures. Never at runtime. |
+| **Storage** | SQLite for all relational data (user decision). Video segments live on disk; SQLite indexes them. |
+| **Cameras** | 2 × Tapo C530WS: 5 MP (2880×1620), pan 340° / tilt 90°, 2.4 GHz Wi-Fi 6, RTSP on 554, ONVIF Profile S on 2020. |
+| **Phase 1** | Live viewing and recording. Analytics come later and must not require re-architecting phase 1. |
+
+---
+
+## 2. Key findings that shape the plan
+
+### Cameras
+- **Local access works without the cloud.** RTSP: `rtsp://USER:PASS@IP:554/stream1` (main, 2K) and `/stream2` (sub, low-res). ONVIF Profile S on port 2020 gives PTZ, presets and events.
+- **Credentials.** Both use a *Camera Account* created once in the Tapo app. It is not the TP-Link cloud login.
+- **Concurrent session limit.** TP-Link confirms a limit on simultaneous streams but does not publish the number. Forum reports show failures with just the Tapo app plus one RTSP client. **Design rule: exactly one process talks to each camera.**
+- **Audio.** Most likely G.711 A-law, 8 kHz, mono. This comes from C520WS and TD25 reports and is not yet probed on a C530WS. 8 kHz caps audio content at 4 kHz, which affects bark-model accuracy.
+- **Codec.** The spec sheet says H.264. Other Tapo models switched to H.265-only after firmware updates.
+- **Firmware regressions recur.** Reported problems include ONVIF PTZ breakage, RTSP "connection refused" after weeks, SEI errors on stream1, and freezes at full resolution while the app is open. Pin firmware and monitor stream health.
+- **Storage rule.** TP-Link's "two of three" rule (Tapo Care, SD card, NVR/ONVIF) can silently disable RTSP recording. Turn off Tapo Care. Do not combine SD recording with Tapo Care.
+- **`tapo://` (go2rtc's proprietary source) needs the TP-Link cloud password.** Use it only if two-way audio is wanted, and then only with the password hash.
+
+### Recording and streaming
+- **Do not adopt a full NVR.** Frigate, Viseron and ZoneMinder each bring their own pipeline, database and UI in Python or PHP, which would fight the Rust analytics. Scrypted's NVR is paid. Moonfire is GPLv3 and H.264-only. Use them as design references.
+- **Use go2rtc (MIT, Go, single binary) as the only camera client.** It restreams over loopback RTSP to every other consumer. It also serves live view over WebRTC (sub-second), MSE or HLS.
+- **Record with ffmpeg `-c copy`** (no re-encode) into 60 s segments, supervised by Node. `fluent-ffmpeg` is archived and deprecated, so use `child_process.spawn` with argument arrays.
+- **Browser H.265 support.** Safari plays it, Chrome/Edge 136+ play it depending on hardware, and Firefox does not. Prefer H.264 on the camera.
+- **Container versus audio.** MP4/fMP4 does not reliably carry G.711. The audio must be transcoded to AAC, or segments written as MPEG-TS or MKV. This is a day-one spike.
+- **Disk.** About 10.8 GB/day per 1 Mbps. Both cameras at 2–4 Mbps H.264 use about 43–86 GB/day, so 30 days takes about 1.3–2.6 TB. This is an estimate; measure real bitrates in phase 0.
+
+### Vision (verified against primary sources)
+- **Detector: RF-DETR N/S/M (Apache-2.0).** COCO AP 48.4 / 53.0 / 54.7. ONNX, OpenVINO and CoreML exporters, and supported in the Rust `usls` crate. The XL, 2XL, Atto, Femto and Pico sizes use Roboflow's PML licence. Avoid them.
+- **Avoid these licences:**
+  - Ultralytics YOLOv8/11/12/26/27: AGPL-3.0.
+  - YOLO-NAS weights, DEIMv2, DeepLabCut SuperAnimal: non-commercial.
+  - MegaDetector MDv1000: GPL/AGPL inference code.
+  - DINOv3: custom licence.
+- **Fallback detectors:** RT-DETRv2/v4 and D-FINE (Apache-2.0).
+- **Tracking:** ByteTrack (MIT). BoT-SORT adds camera-motion compensation.
+- **Telling the two dogs apart:** DINOv2 embeddings (Apache-2.0) on each dog crop, nearest-centroid or kNN against a labelled gallery, an "unknown" state, and one vote per track. A community project reports 90% accuracy with 5–10 crops per pet using a similar approach.
+- **Activity:**
+  - Start with track kinematics (stationary, walking, running) plus a small posture classifier on DINOv2 features (lying, sitting, standing).
+  - Later add RTMPose-m AP-10K keypoints (Apache-2.0, official ONNX).
+  - Eating, digging and toileting need the user's own labelled clips. No ready model exists.
+- **Local VLM captions (optional):**
+  - Qwen3-VL 2B/4B (Apache-2.0, official GGUF), SmolVLM2 (Apache-2.0) or Moondream 2 (Apache-2.0), served by llama.cpp or MLX.
+  - Moondream 3 is BSL and Qwen2.5-VL-3B is research-only. Avoid both.
+
+### Audio
+- **AudioSet classes to use, mapped by mid not index:** Bark `/m/05tny_`, Yip `/m/07r_k2n`, Howl `/m/07qf0zm`, Bow-wow `/m/07rc7d9`, Growling `/m/0ghcn6`, Whimper (dog) `/t/dd00136`, Dog `/m/0bt9lr`.
+- **Model:** EfficientAT mn10_as (MobileNetV3, 47.1 mAP, 32 kHz) as the primary, YAMNet (16 kHz, tiny) as the easy start. Both cost a few percent of one CPU core per stream.
+- **8 kHz input is out of distribution.** Bark and howl should survive because most of their energy is below 4 kHz. Whine and growl will degrade. The fix is a small classifier head trained on band-limited data and the user's own labelled clips.
+- **Episodes.** A community Tapo + YAMNet project uses windows of about 1 s with a 0.5 s hop. A bout starts at 3 of 5 positive windows and ends after about 4 s of negatives. Episodes under 1 s are dropped and gaps under 5 s merged.
+- **Attributing a bark to a specific dog** with one mono microphone is best effort. Fuse it with vision, and store a confidence plus "unattributed".
+
+### Runtime architecture
+- **No Python at runtime.** RTSP, decoding, inference, tracking and audio all run in Rust.
+- **Rust runs as a separate daemon, not a napi-rs addon.** A native crash must not kill the web app. It talks to Node over HTTP + WebSocket (axum, with TypeScript types generated by `ts-rs`). Frames never cross the boundary, only events.
+- **Decoding: `ffmpeg-sidecar`** (an ffmpeg child process with hardware decode: VideoToolbox, QSV/VAAPI or NVDEC), sampling 2–5 fps from the substream. `retina` (pure-Rust RTSP) is the upgrade path.
+- **Inference: `ort`** (ONNX Runtime bindings, 2.0.0-rc.x; no stable 2.0 yet) with CoreML, OpenVINO or CUDA/TensorRT execution providers. `usls` pins an exact ort release candidate, so the two must agree.
+- **Docker on macOS cannot reach the Apple GPU or Neural Engine.** On a Mac host, the Rust daemon runs natively under launchd.
+- **Load.** 2 cameras × 5 fps is about 10 inferences per second. Any candidate host handles that easily. Frigate's figures for a small detector: M1 9 ms, N100 30 ms, RTX 3050 10 ms.
+
+### Prior art
+- **No open-source project combines NVR, multi-camera and multi-dog analytics.** The closest projects are small 2026 repos, each covering one piece:
+  - **OpenPetCam:** detector plus a verifier model trained on the user's own camera, and a timeline.
+  - **gd-25/ubuntu:** Tapo audio, YAMNet and bark episodes.
+  - **pet-report:** Frigate plus a VLM producing a journal, with user corrections.
+  - **cat-id:** pet identity from embeddings, with an "unknown" state.
+- **Lessons:**
+  - Identity is the hard part.
+  - Rest time must come from "present and stationary" segments, because still dogs stop being re-detected.
+  - Every statistic must link to its clip and be correctable.
+  - Store heartbeats so a dead camera is never read as "no activity".
+  - PTZ movement breaks zones and heatmaps.
+
+---
+
+## 3. Target architecture
+
+```
+                 ┌──────────────────────── host (LAN only) ─────────────────────────┐
+ Tapo C530WS #1 ─┤ RTSP :554                                                        │
+ Tapo C530WS #2 ─┤   ▼  (one session per camera stream)                             │
+                 │ ┌────────┐  loopback RTSP 127.0.0.1:8554                         │
+                 │ │ go2rtc │──────────┬──────────────────┬───────────────┐         │
+                 │ └───┬────┘          │                  │               │         │
+                 │     │ WebRTC/MSE    ▼                  ▼               ▼         │
+                 │     │        ffmpeg segmenter   Rust daemon (vision) Rust daemon │
+                 │     │        (-c copy, 60 s)    substream 2-5 fps    (audio PCM) │
+                 │     │        supervised by Node RF-DETR→ByteTrack→  log-mel→     │
+                 │     │               │           DINOv2 ID→activity  EfficientAT  │
+                 │     │               ▼                  │ events (WS/HTTP, idempotent)
+                 │     │        /recordings/<cam>/<date>/ ▼               ▼         │
+                 │     │               │          ┌──────────────────────────────┐  │
+                 │     └───────────────┼─────────▶│ Node app (Fastify + TS)      │  │
+                 │      ONVIF PTZ :2020│          │ • SQLite (WAL, single writer)│  │
+                 │      (from Node) ◀──┘ index    │ • segment index, retention   │  │
+                 │                                │ • events, rollups, stats API │  │
+                 │                                │ • auth, PTZ, health, notify  │  │
+                 │                                └──────────────┬───────────────┘  │
+                 └───────────────────────────────────────────────┼──────────────────┘
+                                                                 ▼
+                                                React + Vite UI (live, timeline, stats)
+                                                remote access only via WireGuard/Tailscale
+```
+
+**Rules**
+1. **go2rtc is the only client of each camera.** Everything else reads go2rtc's loopback restream. This keeps the camera session count at most 2 (main plus sub) regardless of how many consumers exist.
+2. **Node owns SQLite and is its only writer.** The Rust daemon sends events with idempotency keys and spools them to disk if Node is down.
+3. **Only the Node app is exposed on the LAN, behind authentication.** go2rtc and the Rust daemon bind to 127.0.0.1. The browser reaches go2rtc live video through a Node reverse proxy.
+4. **Every analytic is tied to a camera pose.** It carries the PTZ preset id, and frames captured while the camera moves are skipped.
+
+### Repository layout (planned)
+
+```
+doggodash/
+├─ apps/
+│  ├─ server/          Node + TS (Fastify): API, SQLite, recorder supervisor, retention, PTZ, auth
+│  └─ web/             React + Vite: live view, timeline playback, stats dashboards, labelling
+├─ packages/
+│  ├─ shared/          TS types (incl. ts-rs generated types from Rust), zod schemas
+│  └─ db/              Drizzle schema + committed SQL migrations
+├─ crates/
+│  ├─ dd-ingest/       ffmpeg-sidecar frame/PCM readers, PTZ-motion gating
+│  ├─ dd-vision/       detector trait, RF-DETR (ort), ByteTrack, DINOv2 ID, posture
+│  ├─ dd-audio/        log-mel (realfft), audio tagger (ort), episode builder
+│  └─ dd-daemon/       axum service: WS event stream, control API, spool
+├─ models/             ONNX files + MODELS.md (source, licence, input spec, sha256)
+├─ tools/              offline Python: ONNX export, fine-tuning, mel parity fixtures
+├─ deploy/             go2rtc.yaml template, launchd/systemd units, compose file
+└─ docs/
+```
+
+pnpm workspaces for the TypeScript packages and a Cargo workspace for the Rust crates.
+
+---
+
+## 4. Phases
+
+Each phase ends in something usable. Detailed task breakdowns are written at the start of each phase.
+
+### Phase 0: Groundwork and spikes (about 1 week)
+
+Goal: replace every unverified assumption that affects phase 1 with a measurement.
+
+| # | Spike | Output |
+|---|---|---|
+| 0.1 | **Camera setup:** create the Camera Account, give each camera a DHCP reservation, disable Tapo Care, disable auto-track and patrol, choose H.264 if the option exists, note firmware versions. | `docs/cameras.md` |
+| 0.2 | **Probe streams:** run `ffprobe` on stream1 and stream2 of both cameras. Record codec, resolution, fps, bitrate (over 10 min), audio codec and sample rate. | Committed fixtures, `docs/cameras.md` |
+| 0.3 | **Session limit:** go2rtc (main + sub + `tapo://` talk-back session) plus the Tapo app plus VLC simultaneously. Note when the camera refuses. | Confirms or changes rule 1; confirms talk-back fits |
+| 0.4 | **Recording container (critical: audio is kept in all recordings):** does a G.711 track survive `-c copy` into fMP4? Compare video copy + `-c:a aac` (preferred) with MPEG-TS. Check playback with sound in Safari, Chrome and Firefox, and CPU cost of the audio transcode. | Decision on segment format |
+| 0.5 | **ONVIF from Node:** with the `onvif` npm package, test ContinuousMove, GotoPreset, GetStatus (is it moving?) and event PullPoint. Check which motion and pet topics exist. | Decision on PTZ adapter |
+| 0.5b | **Mac mini as a server:** auto-login, launchd KeepAlive, disable automatic OS update restarts, power-failure restart, disk choice for about 1–1.5 TB of footage. Install Tailscale. | `docs/host.md` |
+| 0.6 | **Offline network test:** block WAN for the cameras and cold-reboot them. Do they rejoin Wi-Fi and keep RTSP? Is NTP time correct? | Decision on firewall policy |
+| 0.7 | **Inference on the Mac mini:** RF-DETR N and S ONNX through `ort` on the CoreML execution provider versus CPU at 2 × 5 fps. Record latency, CPU usage and how much of the graph CoreML actually runs. | Detector confirmation (input to phase 2) |
+| 0.8 | **Scaffold the repository:** pnpm and Cargo workspaces, lint and format (Biome or ESLint + Prettier; rustfmt + clippy), CI, licence policy and the `MODELS.md` template. | Empty, building monorepo |
+
+**Exit:** real stream specs recorded, segment format chosen, host chosen, repository builds.
+
+### Phase 1: Live viewing and recording (about 3–4 weeks)
+
+Goal: a reliable, private NVR for the two cameras with live view, continuous recording, timeline playback and PTZ.
+
+**1A. Ingest**
+- go2rtc as a supervised sidecar, with its config generated by Node from SQLite camera records.
+- Secrets in a mode-0600 file and never in logs. go2rtc API and RTSP bound to 127.0.0.1.
+- Main and sub stream per camera. Optional `ffmpeg:` audio transcode source in go2rtc if phase 0.4 needs it.
+- Talk-back: a `tapo://` backchannel source per camera using the TP-Link cloud password *hash* (never the plaintext), stored in the 0600 secrets file. Video still comes from plain RTSP.
+
+**1B. Recorder**
+- One ffmpeg process per camera reading `rtsp://127.0.0.1:8554/<cam>_main`, copying video (`-c:v copy`) and keeping audio in every segment, with the segment muxer at 60 s. The format comes from phase 0.4: fMP4 with audio transcoded to AAC (expected), or MPEG-TS.
+- Node supervises each process. Exponential backoff on restart. A watchdog on segment file growth. Health heartbeats.
+- When a segment closes, Node indexes it in `recording_segments`: camera, start, end, path, bytes, codec and a `has_gap` flag.
+- Degraded mode: record the substream if the main stream keeps failing, which a firmware report suggests can happen.
+
+**1C. Retention and storage**
+- Continuous footage kept 14 days. From phase 2, segments containing dog events are kept 90 days. Both are settings.
+- A free-space guard deletes the oldest segments first when the disk drops below a threshold, whatever their age.
+- Expected disk use: about 0.6–1.2 TB for 14 days of both cameras at 2–4 Mbps, plus event footage. Confirm with phase 0.2 bitrates.
+- Disk usage dashboard: GB/day per camera and the projected number of days left.
+
+**1D. Live view**
+- WebRTC through go2rtc's player, falling back to MSE.
+- Grid of both cameras showing the substream. Click for the main stream.
+- Node proxies go2rtc's signalling so the browser never reaches go2rtc directly.
+
+**1E. Playback**
+- Timeline per camera: a canvas scrubber over the segment index that shows gaps.
+- Plays segments over HTTP range requests or a generated HLS VOD playlist.
+- Export a clip: concatenate segments and trim with `-c copy`.
+
+**1F. PTZ**
+- `PtzAdapter` interface implemented with the `onvif` npm package: move, stop, go to preset, save preset, status.
+- UI joystick and preset buttons.
+- Every PTZ move is logged to `camera_pose_log`, which phase 2 analytics need.
+
+**1G. Talk-back**
+- Push-to-talk button in the live view. The browser microphone goes over WebRTC to go2rtc, which sends it to the camera speaker through the `tapo://` backchannel.
+- Available only to the authenticated admin. Every talk-back session is logged.
+- If phase 0.3 shows the extra session breaks streaming, talk-back opens its session only while the button is held.
+
+**1H. Platform**
+- Fastify app, SQLite through better-sqlite3 and Drizzle with committed migrations, a backup before each migration, and a nightly `VACUUM INTO` backup.
+- Authentication: one admin account with an argon2 password hash and a session cookie, served on the LAN. Optional Caddy for TLS.
+- Camera health: online/offline, fps, bitrate and last-segment age, debounced so flaps don't spam. Alert through a self-hosted ntfy server on the Mac mini when a camera goes offline.
+- Remote access through Tailscale only. The app binds to the LAN and Tailscale interfaces; nothing is port-forwarded.
+- Deploy on the Mac mini: launchd plists for the Node app, go2rtc, ntfy and (from phase 2) the Rust daemon. All run natively; Docker is not needed.
+
+**Phase 1 data model (initial)**
+`cameras`, `camera_streams`, `camera_presets`, `camera_pose_log`, `recording_segments`, `stream_health`, `users`, `sessions`, `settings`.
+All tables STRICT, timestamps as UTC integer milliseconds. Pragmas: WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, `auto_vacuum=INCREMENTAL`.
+
+**Exit criteria**
+- 7 days of continuous recording on both cameras with under 1% gap time, and automatic recovery from camera reboots and Wi-Fi drops.
+- Live view under 1 s latency on the LAN and over Tailscale, in Safari and Chrome, with audio.
+- Push-to-talk reaches each camera speaker.
+- Scrub to any minute in the retention window and play it within 2 s.
+- Retention keeps disk usage under budget without manual action.
+
+### Phase 2: Vision analytics foundation (about 3–4 weeks)
+
+Goal: detect and track dogs, people and other animals, store them as events, and link events to recordings.
+
+- **Rust daemon (`dd-daemon`):**
+  - Reads each camera's substream from go2rtc loopback through `ffmpeg-sidecar` with hardware decode at 2–5 fps, scaled to the model's input size. Raised to about 10 fps while a dog track is active.
+  - Detector: RF-DETR N or S ONNX through `ort`, using the execution provider chosen in phase 0.7. It sits behind a `Detector` trait so RT-DETRv2 or D-FINE can be swapped in.
+  - Tracker: ByteTrack (a Rust port, or the `usls` `mot` feature).
+  - Motion gating: Node pushes PTZ status. Frames are skipped while the camera moves, and tracks reset after a move.
+  - Event stream to Node over WebSocket: `track.start`, `track.update` (1 Hz sample), `track.end`, `health`. Each carries a UUID idempotency key, and events are spooled to disk while Node is unreachable.
+- **Node:**
+  - Ingests events into `tracks`, `track_samples` and `events_in` (an idempotency log).
+  - Links each track to its recording segments.
+  - Event-aware retention: segments with dog events are kept longer than empty footage.
+- **UI:** event markers on the timeline, an event list with thumbnails (a cropped main-stream frame), and filters by class and camera.
+- **Zones:** polygons drawn per camera *preset*, so zones survive the camera returning to a preset.
+- **Filters** (from Frigate's experience): minimum score, a median-of-history threshold, minimum and maximum area, zone inertia, and a "stationary" state so resting dogs aren't lost.
+
+**Exit:** dogs detected and tracked in daylight with acceptable false positives on a labelled sample of the user's footage. The precision and recall target is set after measuring a baseline in the first week.
+
+### Phase 3: Audio and bark detection (about 2–3 weeks)
+
+Can run in parallel with phase 4 once phase 2's daemon exists.
+
+- **Audio ingest:** a second `ffmpeg-sidecar` per camera reading go2rtc loopback, producing mono 16-bit PCM resampled to the model rate. No extra camera session.
+- **Record a labelled sample first:** 1–2 weeks of audio with the user tagging real barks, howls and whines. This is used to choose the model and calibrate thresholds.
+- **Pipeline:**
+  1. Energy and spectral-flux gate.
+  2. Log-mel computed in Rust with `realfft` and a hand-written filterbank matching the model's preprocessing exactly.
+  3. YAMNet first, then EfficientAT mn10_as once its ONNX export spike succeeds.
+  4. Fine-tuned head on band-limited (4 kHz) data.
+- **Episode builder:** hysteresis with 3 of 5 windows to open and about 4 s of quiet to close. Drop episodes under 1 s and merge gaps under 5 s. Record start, end, kind, bark count, peak score and confidence, and save a 5–10 s clip.
+- **Attribution:** join each episode to vision tracks within ±N seconds and assign a dog with a confidence, otherwise "unattributed".
+- **Privacy:** audio stays in continuous recordings by user decision, so it follows the same 14-day retention. Bark analysis runs in memory on the live stream and does not need extra copies. A per-camera mute setting is kept for later.
+- **Parity tests:** compare Rust mel features and scores against a Python reference on fixture clips in CI.
+
+**Exit:** bark episodes per hour match the user's manual count within an agreed tolerance on a held-out day.
+
+### Phase 4: Dog identity and activity (about 3–4 weeks)
+
+- **Identity gallery:**
+  - The UI shows track crops and the user labels them "Dog A", "Dog B" or "not our dog".
+  - DINOv2-S embeddings are computed in Rust. Nearest-centroid with a minimum score and a minimum margin, otherwise "unknown". One majority vote per track.
+  - Separate galleries for day and IR night.
+- **Correction loop:** every per-track identity is correctable in the UI. Corrections are stored next to the model output, never overwriting it, and feed both gallery updates and rebuilt rollups.
+- **Activity:**
+  - Kinematics: speed in body lengths per second, bounding-box aspect ratio, and stationary time.
+  - A posture head on DINOv2 features (lying, sitting, standing, other), trained offline on labelled crops and exported to ONNX.
+  - Stored as `activity_segments` (dog, camera, pose, start, end, state).
+- **Zone visits:** `zone_visits` per dog, with dwell time and transitions.
+- **Interaction:** "playing" when both dogs are close and moving fast relative to each other.
+
+**Exit:** dog identity at least 90% correct per track on a held-out week, measured with the labelling UI. Below that, add a coloured collar as a fallback cue.
+
+### Phase 5: Statistics and dashboards (about 2–3 weeks)
+
+- **Rollups:** `rollup_minute`, updated as episodes and segments close; `rollup_day`, rebuilt nightly and for days touched by a correction; `heat_grid`, a 64×36 grid per camera preset, split day and night. Dashboards read rollups only.
+- **Statistics:**
+  - Per dog per day: active, resting and visible minutes, rest-to-active ratio, longest rest, first and last activity, distance proxy.
+  - Zones: time, visits, dwell and transitions.
+  - Barking: episodes and seconds per hour as a calendar heatmap, longest bout, kinds, and how much is attributed to each dog.
+  - Heatmaps per camera pose, time both dogs are visible together, and dog–person co-occurrence.
+  - Baselines over 7 and 28 days, with anomaly flags computed from the median and median absolute deviation, for example "barking 3× usual tonight".
+  - Data quality shown beside each statistic: camera uptime, share of tracks identified, number of corrections.
+- **Charts:** ECharts for heatmaps, calendars and polar charts; uPlot for long time series. Every data point links to the clip behind it.
+- **Notifications:** the self-hosted ntfy server, reached over Tailscale, for anomalies, long barking bouts, cameras offline and unknown animals.
+- **Retention of analytics data:** episodes, segments and rollups are kept forever. Raw 1 Hz samples are kept 30 days and health data 90 days, deleted in batches followed by incremental vacuum.
+
+### Phase 6: Advanced (optional, as needed)
+
+- **Pose keypoints:** RTMPose-m AP-10K ONNX added to the activity features.
+- **Behaviour model:** a temporal head (GRU or a small transformer over DINOv2 embeddings across 2–4 s) for eating, digging and toileting, trained on the user's clips with VLM output as weak labels.
+- **VLM captions:** Qwen3-VL 2B/4B or SmolVLM2 through llama.cpp or MLX, run on event clips only. Captions are annotations, never the source of truth.
+- **Fine-tune RF-DETR** on the user's own footage, especially IR night frames, offline in Python.
+- **Integrations:** a Home Assistant MQTT discovery bridge publishing dog presence, bark counts and camera health as entities.
+- **Model exploration:** since the project is for personal use, models under non-commercial or custom licences (DINOv3, DEIMv2, RF-DETR XL/2XL) may be benchmarked against the permissive defaults.
+- **Smarter retention:** keep active-object footage longest, like Frigate's retention modes.
+
+---
+
+## 5. Cross-cutting decisions
+
+| Area | Decision | Why |
+|---|---|---|
+| Camera ingest | Plain RTSP with the Camera Account, only through go2rtc; `tapo://` backchannel for talk-back only | Session limit; the cloud credential is used only as a hash for talk-back |
+| Recording | ffmpeg `-c copy` segments supervised by Node; format from phase 0.4 | No transcode cost; simple; full control |
+| Live view | go2rtc WebRTC with MSE fallback, proxied through Node | Sub-second latency; go2rtc stays private |
+| Node ↔ Rust | Separate daemon; HTTP + WebSocket; ts-rs types | Crash isolation; independent deploys |
+| Inference | `ort` with the host's execution provider; exact version pin | Covers CoreML, OpenVINO and CUDA from one codebase |
+| Detector | RF-DETR N/S (Apache-2.0); fallback RT-DETRv2 / D-FINE | Best licence-clean accuracy |
+| Dog identity | DINOv2 embeddings, gallery, per-track vote, "unknown" | Works with few labels; correctable |
+| Audio | YAMNet, then EfficientAT, plus a fine-tuned head; hysteresis episodes | Cheap; handles 8 kHz input with fine-tuning |
+| Database | SQLite (WAL, single writer), better-sqlite3, Drizzle | User decision; simple to back up |
+| Host | Mac mini, all services native under launchd | User decision; CoreML acceleration |
+| Remote access / alerts | Tailscale; self-hosted ntfy | User decision; nothing exposed to the internet |
+| Backend / frontend | Fastify + TS / React + Vite + TanStack Query | Mature; good typing |
+| Python | Offline only, under `tools/` | Model export, training and parity fixtures |
+| Licences | Personal use. Permissive models are the defaults; non-commercial and custom-licence models may be evaluated. AGPL Ultralytics is still avoided. `MODELS.md` records every model's licence | Keeps the option of switching back to permissive-only if the project is ever shared |
+
+---
+
+## 6. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Undocumented Tapo session limit | Streams refused | go2rtc is the only client; measured in phase 0.3 |
+| Firmware update breaks RTSP, ONVIF or the codec | Recording stops | Pin firmware, no auto-update, health alerts, stream fixtures, degraded substream mode |
+| G.711 audio doesn't fit fMP4 | Silent or broken recordings | Phase 0.4 spike; AAC transcode or MPEG-TS |
+| 8 kHz audio lowers classifier accuracy | Missed or false barks | Fine-tune on band-limited own data; per-camera thresholds |
+| CoreML runs RF-DETR partly on CPU | Slow inference on a Mac | Phase 0.7 benchmark; fallback detector; CPU is still enough at 10 inferences per second for small models |
+| `ort` / `usls` release-candidate churn | Build breaks | Exact version pins; thin own wrapper around ort |
+| PTZ movement invalidates zones and heatmaps | Wrong statistics | Presets, pose log, skip frames while moving, zones per preset |
+| Two dogs look alike, or IR at night | Wrong per-dog statistics | Per-track vote, "unknown" state, separate IR gallery, correction UI, collar fallback |
+| Neighbours' dogs, TV, wind | False barks | Vision fusion, "not our dog" label, thresholds, review UI |
+| Disk fills | Recording stops | Free-space guard, event-aware retention, usage dashboard |
+| Continuous household audio (kept by user decision) | Privacy | 14-day retention; recordings reachable only by the authenticated admin over LAN or Tailscale |
+| TP-Link cloud password hash stored for talk-back | Credential exposure | Hash only, 0600 secrets file, never logged; disabled with one setting |
+| Unauthenticated go2rtc and daemon ports | LAN exposure | Bind to 127.0.0.1; one authenticated app; VPN-only remote access |
+| macOS host running headless 24/7 | Downtime after OS updates | launchd KeepAlive, auto-login, disable auto-update restarts; or a Linux host |
+
+---
+
+## 7. Decisions (made by the user on 2026-11-27)
+
+| Decision | Choice | Effect on the plan |
+|---|---|---|
+| Relational storage | SQLite | Node is the only writer; better-sqlite3 + Drizzle |
+| 24/7 host | Mac mini (Apple Silicon) | Everything runs natively under launchd; CoreML benchmark in phase 0.7; server hardening in 0.5b |
+| Audio | Keep audio in all recordings | Phase 0.4 container spike is critical; AAC transcode of audio expected |
+| Retention | 14 days continuous, dog events longer (90 days) | About 0.6–1.2 TB disk; free-space guard always applies |
+| Remote access | Tailscale | No port forwarding; app bound to LAN and Tailscale |
+| Licensing | Personal use; any licence may be evaluated | Permissive defaults stay; non-commercial models allowed for benchmarking; AGPL still avoided |
+| Talk-back | Yes, plan for it | Phase 1G; cloud password hash in the secrets file; phase 0.3 tests the extra session |
+| Home Assistant | Later, optional | Phase 6 MQTT bridge |
+| Alerts | Self-hosted ntfy | ntfy runs on the Mac mini, reached over Tailscale |
+
+**Still open:** the detector size (RF-DETR N or S) and the segment format, both settled by phase 0 measurements.
+
+---
+
+## 8. Sources
+
+**Cameras**
+- TP-Link ONVIF/RTSP FAQ: https://www.tp-link.com/en/support/faq/4465/
+- C530WS product page: https://www.tp-link.com/en/home-networking/cloud-camera/tapo-c530ws/
+- C530WS downloads: https://www.tp-link.com/en/support/download/tapo-c530ws/
+- go2rtc Tapo source: https://github.com/AlexxIT/go2rtc/tree/master/internal/tapo
+- TP-Link community firmware and RTSP threads: topics 744616, 843644, 804690, 865578, 759928, 648604 on community.tp-link.com
+- `onvif` npm package: https://github.com/agsh/onvif
+
+**Recording and streaming**
+- go2rtc: https://github.com/AlexxIT/go2rtc (MIT, v1.10.0)
+- MediaMTX: https://github.com/bluenviron/mediamtx (MIT)
+- Frigate: https://github.com/blakeblackshear/frigate and https://docs.frigate.video
+- Moonfire NVR: https://github.com/scottlamb/moonfire-nvr
+- fluent-ffmpeg (archived): https://github.com/fluent-ffmpeg/node-fluent-ffmpeg
+
+**Vision**
+- RF-DETR: https://github.com/roboflow/rf-detr (1.12.1)
+- DINOv2: https://github.com/facebookresearch/dinov2
+- DINOv3 licence: https://github.com/facebookresearch/dinov3
+- usls: https://github.com/jamjamjon/usls
+- ort: https://github.com/pykeio/ort and https://ort.pyke.io/perf/execution-providers
+- RTMPose / MMPose: https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose
+- rtmlib: https://github.com/Tau-J/rtmlib
+- ByteTrack: https://github.com/ifzhang/ByteTrack
+- MegaDetector MDv1000: https://github.com/agentmorris/MegaDetector
+- Ultralytics licence: https://www.ultralytics.com/license
+- Qwen3-VL: https://github.com/QwenLM/Qwen3-VL
+- SmolVLM2: https://huggingface.co/HuggingFaceTB/SmolVLM2-2.2B-Instruct
+- llama.cpp multimodal: https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md
+
+**Audio**
+- YAMNet class map: https://github.com/tensorflow/models/tree/master/research/audioset/yamnet
+- EfficientAT: https://github.com/fschmid56/EfficientAT
+- PANNs: https://arxiv.org/abs/1912.10211
+- mel_spec crate: https://docs.rs/mel_spec
+
+**Rust and runtime**
+- retina: https://github.com/scottlamb/retina
+- ffmpeg-sidecar: https://github.com/nathanbabcock/ffmpeg-sidecar
+- Frigate hardware benchmarks: https://docs.frigate.video/frigate/hardware/
+- Frigate Apple Silicon detector: https://github.com/frigate-nvr/apple-silicon-detector
+
+**Prior art and stack**
+- OpenPetCam: https://github.com/crimeacs/OpenPetCam
+- pet-report: https://github.com/bolt12/pet-report
+- gd-25/ubuntu: https://github.com/gd-25/ubuntu
+- cat-id: https://github.com/JackNorthman/cat-id
+- better-sqlite3: https://github.com/WiseLibs/better-sqlite3
+- node:sqlite: https://nodejs.org/api/sqlite.html
+- Drizzle with SQLite: https://orm.drizzle.team/docs/get-started-sqlite
+- Litestream: https://github.com/benbjohnson/litestream

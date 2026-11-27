@@ -1,0 +1,106 @@
+# eminiar agent swarms (opt-in). Docs: https://github.com/rydn/eminiar/blob/main/docs/swarms.md
+# Each agent below becomes a Claude Code agent file .claude/agents/swarm-<swarm>-<agent>.md.
+# The main Claude Code session coordinates; start a run with:  /eminiar:em-swarm feature <goal>
+version: 1
+enabled: true
+sync: auto            # regenerate the agent files at session start when this file changes
+# enforce: true        # only swarm workers may run as subagents, and only during a run of their swarm
+# allowed_agents: []   # with enforce: other agent types still allowed, e.g. [statusline-setup]
+
+defaults:
+  model: sonnet                                   # fallback when the adjudicator is off or does not choose
+  model_range: { floor: haiku, ceiling: opus }    # adjudicator picks haiku, sonnet or opus per task for every role
+  context:            # what eminiar tells each worker when it starts
+    memories: 4       # project memories matching the role and task
+    docs: 2           # documentation pages matching the task
+    history: true     # bug-prone files, recent fixes and history lessons in the work area
+    insights: true    # hot files (fan-in × churn) in the work area
+    structure: true   # the project brief: overview, decisions, constraints
+    max_chars: 4000
+
+swarms:
+  feature:
+    description: Plan, build, test and review a change to the codebase.
+    topology: hierarchical   # hierarchical | mesh | pipeline
+    max_agents: 4            # workers running at once across all runs of the swarm
+    instructions: |
+      Break the goal into tasks one worker can finish in one go, each naming the files it touches.
+      Let the architect design first, fan the coding tasks out, then test, then review.
+    agents:
+      architect:
+        description: Designs the change from the code graph, the history and past decisions.
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        memory_tags: [decision, constraint]
+        prompt: |
+          Study the affected code with em_architecture, em_symbols and em_graph_impact before proposing anything.
+          Check em_recall for decisions and constraints that apply.
+          Post the design under the blackboard key "design": files to change, the approach, the risks.
+      coder:
+        description: Implements one task at a time with the smallest diff that works.
+        count: 2                 # at most two coders at once
+        prompt: |
+          Read the "design" note first: em_swarm {action:"read", key:"design"}.
+          Before editing a file run em_history {action:"file", path} and respect its fix record.
+          Keep the change minimal and consistent with the surrounding code, and run the relevant tests.
+      tester:
+        description: Writes and runs tests that pin the new behaviour and its edge cases.
+        prompt: |
+          Cover the behaviour the task describes, including edge cases and failure paths.
+          Run the tests and report exact failures. Never weaken a test to make it pass.
+      reviewer:
+        description: Adversarial reviewer that tries to break the change before it ships.
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        memory_tags: [constraint, preference]
+        prompt: |
+          Review the diff for correctness bugs, missed edge cases, broken conventions and missing tests.
+          Every finding needs a concrete failing input or scenario.
+          Do not fix anything yourself: add each finding as a task for the coder role with
+          em_swarm {action:"plan", tasks:[{title, detail, role:"coder"}]}.
+
+  review:
+    description: Review the working tree from several angles at once.
+    topology: mesh
+    max_agents: 3
+    agents:
+      correctness:
+        description: Hunts for logic errors and unhandled edge cases.
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        prompt: Find bugs, each with a concrete failing input. Post each under the key "finding-<n>".
+      security:
+        description: Looks for injection, path traversal, leaked secrets and unsafe defaults.
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        prompt: Report only exploitable issues, each with the input that triggers it.
+      tests:
+        description: Checks that every changed behaviour has a test that would fail without it.
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        prompt: List untested behaviour together with the test you would add.
+
+  research:
+    description: Research a technical question in parallel from several angles and turn the findings into a plan.
+    topology: hierarchical
+    max_agents: 6
+    instructions: |
+      Each researcher owns one question. Search the web and GitHub, fetch primary sources
+      (READMEs, docs, issues, benchmarks) with em_fetch_and_index, and cite URLs for every claim.
+      Prefer maintained projects (recent commits, releases) and say when something is stale.
+      Post findings to the blackboard under "findings-<task key>" as structured markdown:
+      summary, options compared (with pros/cons, licence, language, maintenance), recommendation, open risks, sources.
+      Do not write project code or files outside the blackboard; the coordinator writes the plan.
+    agents:
+      researcher:
+        description: Investigates one research question deeply and posts a cited, structured findings note.
+        count: 6
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        memory_tags: [decision, constraint, fact]
+        prompt: |
+          Claim your task, research it thoroughly with WebSearch and em_fetch_and_index,
+          verify claims against primary sources, and post one findings note to the blackboard
+          with em_swarm {action:"post", key:"findings-<task key>", value}. Then mark the task done
+          with a 3-5 line summary as the result. Cite URLs. Flag uncertainty explicitly.
+      critic:
+        description: Cross-checks the combined findings for contradictions, gaps and risky assumptions.
+        disallowed_tools: [Edit, Write, NotebookEdit]
+        prompt: |
+          Read every findings-* note with em_swarm {action:"read"}. Identify contradictions, missing
+          options, unverified claims and risks (hardware limits, licences, privacy, maintenance).
+          Verify the most important claims yourself. Post the review under "critique".
