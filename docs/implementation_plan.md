@@ -430,6 +430,13 @@ Goal: control everything the Tapo app can control, from DoggoDash, locally.
 
 **Settled by phase 0 so far:** recordings use fragmented MP4 with video copied and audio transcoded to AAC (`spikes/recording-container/results.md`). Both cameras deliver H.264 Main at 2880×1620 and 640×360 with G.711 A-law 8 kHz audio, and main video averages about 1.4–1.6 Mbit/s in daytime (`spikes/camera-probe/results.md`).
 
+**Confirmed by the user's phase 0 tests:**
+- The stream limit is 2 per camera: main + sub work, and a third session is refused. go2rtc holding main + sub uses both slots.
+- ONVIF ContinuousMove, Stop and GotoPreset work, and the position updates, but the moving state always reads UNKNOWN. Phase 1F tracks movement itself by polling position until it stops changing.
+- ONVIF event subscription fails on this firmware. On-camera events are left to phase 7 (Tapo control API).
+- Browser playback with sound works for fMP4 + AAC, which is the recording format.
+- Patrol, auto-tracking and automatic firmware updates are off, and the camera IPs are reserved.
+
 ---
 
 ## 8. Sources

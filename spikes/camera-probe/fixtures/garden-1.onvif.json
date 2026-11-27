@@ -3,18 +3,18 @@
   "kind": "onvif",
   "camera": "garden-1",
   "name": "Garden 1",
-  "measured_at": "2026-11-27T13:11:31.702Z",
+  "measured_at": "2026-11-27T13:43:56.080Z",
   "host": {
-    "git_sha": "9597aa0",
+    "git_sha": "babf84f",
     "os": "Darwin 25.5.0 arm64",
     "cpu": "Apple M4 Pro",
     "node": "v26.13.1"
   },
   "clock": {
     "ok": true,
-    "ms": 34,
-    "camera_utc": "2026-12-03T20:45:06.000Z",
-    "drift_s": 545614.2,
+    "ms": 53,
+    "camera_utc": "2026-12-03T21:17:30.000Z",
+    "drift_s": 545613.8,
     "date_time_type": "NTP",
     "timezone": "GMT-02:00"
   },
@@ -249,7 +249,36 @@
       "panTilt": "UNKNOWN"
     },
     "error": 0,
-    "utcTime": "2026-12-03T20:45:06.000Z"
+    "utcTime": "2026-12-03T21:17:31.000Z"
+  },
+  "move": {
+    "status_during_move": {
+      "position": {
+        "panTilt": {
+          "x": -0.277778,
+          "y": -0.53125
+        }
+      },
+      "moveStatus": {
+        "panTilt": "UNKNOWN"
+      },
+      "error": 0,
+      "utcTime": "2026-12-03T21:17:32.000Z"
+    },
+    "status_after_stop": {
+      "position": {
+        "panTilt": {
+          "x": -0.265873,
+          "y": -0.53125
+        }
+      },
+      "moveStatus": {
+        "panTilt": "UNKNOWN"
+      },
+      "error": 0,
+      "utcTime": "2026-12-03T21:17:33.000Z"
+    },
+    "returned_to": 1
   },
   "event_properties": {
     "fixed_topic_set": true,

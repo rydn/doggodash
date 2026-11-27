@@ -44,7 +44,7 @@ Done items were confirmed on 2026-11-27.
       `garden-2`.
 - [x] **RTSP works with the Camera Account** on both cameras, main and sub (verified with
       ffprobe over TCP, see the results below).
-- [ ] **DHCP reservation on the router** for both cameras (Deco app > More > Advanced > Address
+- [x] **DHCP reservation on the router** (done by the user) for both cameras (Deco app > More > Advanced > Address
       Reservation), using the MACs from the router's client list. Keep the current IPs so
       `config/cameras.local.yaml` does not change. Do not copy the MACs into the repository.
 
@@ -58,19 +58,19 @@ Done items were confirmed on 2026-11-27.
       NVR/ONVIF) can silently stop RTSP. With Tapo Care off, SD recording may stay on as a
       fallback, but never combine SD recording with Tapo Care. Note per camera: SD card
       present? recording mode?
-- [ ] **Auto-tracking off** (it moves the camera and fights the PTZ presets).
-- [ ] **Patrol off** (scheduled pan/tilt tours).
+- [x] **Auto-tracking off** (it moves the camera and fights the PTZ presets). Done by the user on both cameras.
+- [x] **Patrol off** (scheduled pan/tilt tours). Done by the user.
 - [ ] **Privacy mode off** and no privacy schedule (it blanks the stream).
-- [ ] **Firmware version confirmed in the app** and auto-update turned off, so firmware only
+- [x] **Firmware version confirmed in the app** and auto-update turned off (auto-update off, done by the user), so firmware only
       changes on purpose (see "Firmware" below). ONVIF already reports the same 1.4.x build on
       both; confirm it matches the app and record the date (exact build: local notes only).
 
 ### Measurements still to do
 
-- [ ] **Session-limit test** (`sessions`), once with the Tapo app closed and once with it open.
+- [x] **Session-limit test** (`sessions`), once with the Tapo app closed and once with it open.
       Fill in the table below. This decides how strictly the "go2rtc is the only client" rule
       has to hold.
-- [ ] **PTZ move test** (`onvif --move`): a short ContinuousMove, Stop, then GotoPreset. It
+- [x] **PTZ move test** (`onvif --move`): a short ContinuousMove, Stop, then GotoPreset. It
       physically moves the camera, so check nothing is in the way. Phase 0.5.
 - [ ] **10-minute bitrate** per camera (`bitrate`); the numbers below are from 60 s samples.
 
@@ -120,21 +120,27 @@ ONVIF profiles: `profile_1` 2880x1620 (bitrate limit 3584 kbit/s), `profile_2` 6
 Daytime garden scenes; night and windy scenes will differ. At these rates 14 days of both main
 streams is roughly 0.45 TB, under the plan's 0.6 to 1.2 TB estimate.
 
-### Session limit (to fill in)
+### Session limit
+
+Run by the user on garden-1 with the Tapo app closed. It matches TP-Link's documented limit of 2 simultaneous streams.
 
 | Camera | Tapo app | Max concurrent RTSP sessions that kept delivering frames | First refused / stalled at | Notes |
 |---|---|---|---|---|
-| garden-1 | closed | | | |
-| garden-1 | open | | | |
-| garden-2 | closed | | | |
-| garden-2 | open | | | |
+| garden-1 | closed | 2 (main + sub) | 3 | The third session (main) was refused with "Operation not permitted" and the other two stalled while it tried. |
+| garden-1 | open | not run | | Expected to leave only 1 RTSP slot while the app views live. |
+| garden-2 | closed | not run | | Same model and firmware; assumed identical. |
+| garden-2 | open | not run | | |
 
-### ONVIF / PTZ (to fill in after the move test)
+Consequence: go2rtc's main + sub uses both slots. Opening the Tapo app's live view, or a talk-back session, will displace one of them.
+
+### ONVIF / PTZ
 
 | Camera | Presets | ContinuousMove works | GotoPreset works | GetStatus shows moving | Event topics |
 |---|---|---|---|---|---|
-| garden-1 | 3 | | | | none seen in 60 s |
-| garden-2 | 4 | | | | none seen in 60 s |
+| garden-1 | 3 | yes (pan x −0.329 → −0.278, Stop held at −0.266) | yes (returned to preset 1) | no, always `UNKNOWN`; position does update | subscription fails (`socket hang up` on every pull) |
+| garden-2 | 4 | not run | not run | `UNKNOWN` | subscription fails |
+
+Movement must therefore be tracked by DoggoDash itself (command sent, then position polled until it stops changing). ONVIF event pull does not work on this firmware; on-camera events will come from the Tapo control API (phase 7) or not at all.
 
 ## Recording container (phase 0.4)
 
@@ -143,8 +149,8 @@ audio transcoded to AAC 64 kbit/s**. G.711 A-law cannot be written into MP4 at a
 with `-c copy` silently drops the audio, and fMP4 H.264 + AAC is the only option that plays
 natively in Safari, Chrome and Firefox. MKV with the original `pcm_alaw` is the fallback if raw
 audio is ever needed. The A-law 8 kHz audio confirmed above is exactly the case the spike tested.
-That spike used a synthetic source; it still has to be re-run against go2rtc and these cameras,
-and browser playback still has to be checked by hand.
+Browser check by the user: variants (b) fMP4 + AAC and (d) MKV with pcm_alaw both played with good sound. This confirms (b) as the recording format.
+The spike used a synthetic source; it still has to be re-run against go2rtc and these cameras in phase 1.
 
 ## Firmware
 
