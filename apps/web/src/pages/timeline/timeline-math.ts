@@ -1,6 +1,15 @@
 // Pure time/pixel math for the timeline scrubber and the wall-clock <-> media-time mapping of
 // the playback source. No DOM here so it can be unit tested.
-import { CLIP_MAX_SPAN_MS, type Gap, type TimelineSegment } from "@doggodash/shared/api";
+import {
+  CLIP_MAX_SPAN_MS,
+  type CoverageSpan,
+  type CoverageState,
+  type DetectionClass,
+  type Gap,
+  type TimelineSegment,
+  TRACK_PLAY_PREROLL_MS,
+  type TrackMarker,
+} from "@doggodash/shared/api";
 
 export const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
@@ -210,4 +219,212 @@ export function formatClock(t: number): string {
     second: "2-digit",
     hour12: false,
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Analytics marker lane: tracks as class-coloured blocks under the scrubber, and the time that
+// was not analysed (coverage), so an empty lane is only read as "no events" where it was.
+
+/** Blocks of the same class less than this many pixels apart are drawn (and hit) as one. */
+export const MARKER_MERGE_PX = 2;
+/** The narrowest block drawn, so a track of a few seconds stays visible on a day view. */
+export const MARKER_MIN_PX = 2;
+/** Drawing order: later classes are drawn on top and win hit tests where blocks overlap. */
+export const MARKER_CLASS_ORDER: readonly DetectionClass[] = ["bird", "cat", "person", "dog"];
+/**
+ * The newest "analysing" coverage row counts up to now when it ended at most this long ago
+ * (the server extends the open row every 60 s), so the present is not drawn as "not analysed".
+ */
+export const COVERAGE_GRACE_MS = 2 * MINUTE_MS;
+
+export interface MarkerBlock {
+  x: number;
+  width: number;
+  class: DetectionClass;
+  /** Earliest start and latest end of the tracks in the block (open tracks end now). */
+  startMs: number;
+  endMs: number;
+  /** Oldest first. */
+  trackIds: number[];
+}
+
+/** End of a track for drawing: open tracks (endMs null) last until now. */
+export function markerEndMs(marker: TrackMarker, nowMs: number): number {
+  return marker.endMs ?? Math.max(marker.startMs, nowMs);
+}
+
+/**
+ * Blocks for the tracks overlapping the view, per class in MARKER_CLASS_ORDER, each at least
+ * MARKER_MIN_PX wide and inside [0, width]; blocks of one class closer than `mergePx` merge.
+ */
+export function markerBlocks(
+  markers: readonly TrackMarker[],
+  view: Span,
+  width: number,
+  nowMs: number,
+  mergePx = MARKER_MERGE_PX,
+): MarkerBlock[] {
+  if (width <= 0 || view.endMs <= view.startMs) return [];
+  const blocks: MarkerBlock[] = [];
+  for (const cls of MARKER_CLASS_ORDER) {
+    const tracks = markers
+      .filter((m) => m.class === cls)
+      .map((m) => ({ id: m.id, startMs: m.startMs, endMs: markerEndMs(m, nowMs) }))
+      .filter(
+        (m) => m.startMs < view.endMs && (m.endMs > view.startMs || m.startMs >= view.startMs),
+      )
+      .sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+    let last: MarkerBlock | undefined;
+    for (const t of tracks) {
+      const w = Math.min(width, MARKER_MIN_PX);
+      const x0 = Math.min(clamp(timeToX(t.startMs, view, width), 0, width), width - w);
+      const x1 = clamp(timeToX(t.endMs, view, width), 0, width);
+      const right = Math.max(x1, x0 + w);
+      if (last && x0 - (last.x + last.width) < mergePx) {
+        last.width = Math.max(last.width, right - last.x);
+        last.endMs = Math.max(last.endMs, t.endMs);
+        last.trackIds.push(t.id);
+        continue;
+      }
+      last = {
+        x: x0,
+        width: right - x0,
+        class: cls,
+        startMs: t.startMs,
+        endMs: t.endMs,
+        trackIds: [t.id],
+      };
+      blocks.push(last);
+    }
+  }
+  return blocks;
+}
+
+/**
+ * The block under pixel x: one that contains x (the top-most class wins), else the nearest
+ * within `tolerancePx` (fingers and 2 px blocks), else null.
+ */
+export function markerAt(
+  blocks: readonly MarkerBlock[],
+  x: number,
+  tolerancePx = 4,
+): MarkerBlock | null {
+  let best: MarkerBlock | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (!b) continue;
+    const distance = x < b.x ? b.x - x : x > b.x + b.width ? x - (b.x + b.width) : 0;
+    if (distance === 0) return b;
+    if (distance <= tolerancePx && distance < bestDistance) {
+      best = b;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/** Where "play this event" seeks: TRACK_PLAY_PREROLL_MS before its start, inside `bounds`. */
+export function markerSeekMs(startMs: number, bounds: Span): number {
+  return clamp(startMs - TRACK_PLAY_PREROLL_MS, bounds.startMs, bounds.endMs);
+}
+
+/**
+ * The next (direction 1) or previous (-1) track from playhead t, by seek position, among the
+ * tracks overlapping `bounds`. Seek positions within 1 s of t count as "here", so pressing next
+ * right after jumping to a track moves on. Without a playhead, next is the first track and
+ * previous is null.
+ */
+export function adjacentMarker(
+  markers: readonly TrackMarker[],
+  t: number | null,
+  direction: 1 | -1,
+  bounds: Span,
+  nowMs: number,
+): { marker: TrackMarker; seekMs: number } | null {
+  const candidates = markers
+    .filter((m) => m.startMs < bounds.endMs && markerEndMs(m, nowMs) > bounds.startMs)
+    .map((m) => ({ marker: m, seekMs: markerSeekMs(m.startMs, bounds) }))
+    .sort((a, b) => a.seekMs - b.seekMs || a.marker.startMs - b.marker.startMs);
+  if (t === null) return direction === 1 ? (candidates[0] ?? null) : null;
+  if (direction === 1) return candidates.find((c) => c.seekMs > t + 1000) ?? null;
+  return candidates.findLast((c) => c.seekMs < t - 1000) ?? null;
+}
+
+/** Why a stretch of the lane was not analysed; "unknown" = no coverage row at all. */
+export type AnalyticsOffState = Exclude<CoverageState, "analysing"> | "unknown";
+
+export interface OffSpan extends Span {
+  state: AnalyticsOffState;
+}
+
+/**
+ * The parts of the view up to now that were NOT analysed, oldest first: coverage rows in any
+ * state but "analysing", and time no row covers ("unknown"). Touching spans of one state merge.
+ * The future is neither analysed nor off, so nothing after now is returned.
+ */
+export function analyticsOffSpans(
+  coverage: readonly CoverageSpan[],
+  view: Span,
+  nowMs: number,
+  graceMs = COVERAGE_GRACE_MS,
+): OffSpan[] {
+  const limit = Math.min(view.endMs, nowMs);
+  if (limit <= view.startMs) return [];
+  const rows = [...coverage].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  const newest = rows.reduce<CoverageSpan | undefined>(
+    (acc, r) => (acc && acc.endMs >= r.endMs ? acc : r),
+    undefined,
+  );
+  const out: OffSpan[] = [];
+  const push = (startMs: number, endMs: number, state: AnalyticsOffState) => {
+    const s = Math.max(startMs, view.startMs);
+    const e = Math.min(endMs, limit);
+    if (e <= s) return;
+    const prev = out.at(-1);
+    if (prev && prev.state === state && prev.endMs >= s) prev.endMs = Math.max(prev.endMs, e);
+    else out.push({ startMs: s, endMs: e, state });
+  };
+  let cursor = view.startMs;
+  for (const r of rows) {
+    const endMs =
+      r === newest && r.state === "analysing" && nowMs - r.endMs <= graceMs
+        ? Math.max(r.endMs, nowMs)
+        : r.endMs;
+    if (endMs <= cursor) continue;
+    if (r.startMs > cursor) push(cursor, r.startMs, "unknown");
+    if (r.state !== "analysing") push(Math.max(r.startMs, cursor), endMs, r.state);
+    cursor = Math.max(cursor, endMs);
+    if (cursor >= limit) break;
+  }
+  if (cursor < limit) push(cursor, limit, "unknown");
+  return out;
+}
+
+/** The off state at time t, or null where t was analysed (or is outside every span). */
+export function offStateAt(spans: readonly OffSpan[], t: number): AnalyticsOffState | null {
+  return spans.find((s) => t >= s.startMs && t < s.endMs)?.state ?? null;
+}
+
+/** Pixel runs of spans in the view: clipped, touching runs merged, at least 1 px wide. */
+export function spanBars(
+  spans: readonly Span[],
+  view: Span,
+  width: number,
+): { x: number; width: number }[] {
+  const bars: { x: number; width: number }[] = [];
+  const sorted = [...spans]
+    .filter((s) => s.endMs > view.startMs && s.startMs < view.endMs)
+    .sort((a, b) => a.startMs - b.startMs);
+  for (const s of sorted) {
+    const x0 = clamp(timeToX(s.startMs, view, width), 0, width);
+    const x1 = clamp(timeToX(s.endMs, view, width), 0, width);
+    const last = bars.at(-1);
+    if (last && x0 <= last.x + last.width + 0.5) {
+      last.width = Math.max(last.width, x1 - last.x);
+      continue;
+    }
+    bars.push({ x: x0, width: Math.max(1, x1 - x0) });
+  }
+  return bars;
 }

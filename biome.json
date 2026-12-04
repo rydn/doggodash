@@ -6,7 +6,15 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/target", "!**/out", "!.eminiar", "!.claude", "!apps/web/src/vendor"]
+    "includes": [
+      "**",
+      "!**/target",
+      "!**/out",
+      "!.eminiar",
+      "!.claude",
+      "!apps/web/src/vendor",
+      "!packages/shared/src/daemon/generated"
+    ]
   },
   "formatter": {
     "enabled": true,

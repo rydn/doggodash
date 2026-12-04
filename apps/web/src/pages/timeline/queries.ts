@@ -1,5 +1,5 @@
 // Recording queries. Keys live under ["recordings", cameraId] so the SSE segment.indexed event
-// (src/api/events.ts) refreshes them.
+// (src/api/events.ts) refreshes them; analytics markers under ["analytics", "markers", cameraId].
 import { apiRoutes, type ClipStatus } from "@doggodash/shared/api";
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client.js";
@@ -40,6 +40,22 @@ export const timelineQuery = (cameraId: string, span: Span) =>
         query: { from: span.startMs, to: span.endMs },
         signal,
       }),
+  });
+
+/** How often the marker lane refreshes while the view includes now (coverage grows every 60 s). */
+export const MARKERS_LIVE_REFRESH_MS = 60_000;
+
+/** Analytics markers and coverage of the span; SSE track.* events invalidate the camera's key. */
+export const markersQuery = (cameraId: string, span: Span) =>
+  queryOptions({
+    queryKey: [...queryKeys.analytics.markers(cameraId), span.startMs, span.endMs] as const,
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.analytics.markers, {
+        params: { cameraId },
+        query: { from: span.startMs, to: span.endMs },
+        signal,
+      }),
+    refetchInterval: () => (span.endMs > Date.now() ? MARKERS_LIVE_REFRESH_MS : false),
   });
 
 function clipDone(status: ClipStatus | undefined): boolean {

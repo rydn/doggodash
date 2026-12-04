@@ -1,0 +1,814 @@
+// Analytics area (phase 2, design-4 s14). Runs dd-daemon under the ProcessSupervisor (pidfile,
+// backoff 2 s -> 60 s, watchdog GET /v1/health with the per-start bearer token every 10 s), keeps
+// its config file and runtime config in step with settings, zones, detection settings, camera
+// enablement, PTZ poses and talk-back pauses, stores what it reports (ingest.ts) and records where
+// analysis ran (coverage.ts). A missing binary or model leaves the area degraded (checked again
+// on every tick); start() never throws for runtime trouble (go2rtc pattern).
+import { randomBytes, randomUUID } from "node:crypto";
+import { accessSync, constants as fsConstants, mkdirSync, statSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { cameraPoseLog, detectionSettings, zones as zonesTable } from "@doggodash/db";
+import {
+  type AnalyticsState,
+  type AnalyticsStatus,
+  type DetectionOverrides,
+  detectionOverridesSchema,
+  type ProcessStatus,
+} from "@doggodash/shared";
+import {
+  type CameraPose,
+  type CameraState,
+  type ConfigUpdate,
+  type DaemonEnvelope,
+  type EpStatus,
+  type Health,
+  type Hello,
+  type ModelInfo,
+  PROTOCOL_VERSION,
+} from "@doggodash/shared/daemon";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { enabledCameras, type Go2rtcService } from "../go2rtc/index.js";
+import type { PtzService } from "../ptz/index.js";
+import type { ScheduledTask } from "../scheduler.js";
+import type { Component, ComponentStatus, Core } from "../services.js";
+import { pidFilePath } from "../supervisor/pidfiles.js";
+import { type BackoffOptions, ProcessSupervisor, type SpawnFn } from "../supervisor/supervisor.js";
+import { DaemonClient, type DaemonClientOptions, type FrameResult } from "./client.js";
+import {
+  COVERAGE_EXTEND_MS,
+  CoverageTracker,
+  coverageStateOf,
+  DAEMON_DOWN_AFTER_MS,
+} from "./coverage.js";
+import {
+  buildDaemonConfigFile,
+  buildRuntimeConfig,
+  DAEMON_CONFIG_FILE,
+  DAEMON_TOKEN_ENV,
+  runtimeConfigKey,
+  SUB_INPUT_QUERY,
+  serializeDaemonConfigFile,
+  writeDaemonConfigFile,
+} from "./daemon-config.js";
+import { createIngest, type IngestOutcome } from "./ingest.js";
+
+export { CoverageTracker, coverageStateOf } from "./coverage.js";
+export {
+  DAEMON_CONFIG_FILE,
+  DAEMON_TOKEN_ENV,
+  type DaemonConfigFile,
+} from "./daemon-config.js";
+
+/** pauseForTalk waits at most this long for the daemon's `paused` (design-3 s13). */
+export const PAUSE_FOR_TALK_MAX_MS = 2000;
+/** Housekeeping: coverage, daemon_down, pose reconciliation, the missing-file re-check. */
+export const ANALYTICS_TICK_MS = 10_000;
+/** Open tracks the daemon cannot own are closed at least this often while connected. */
+export const CLOSE_OUT_INTERVAL_MS = 60_000;
+/** The runtime config is rebuilt this often even without a change notification. */
+const CONFIG_RECHECK_MS = 60_000;
+/** dd-daemon restarts (design-1 s1). */
+export const DAEMON_BACKOFF: Partial<BackoffOptions> = { initialMs: 2000, maxMs: 60_000 };
+/** SIGTERM, then SIGKILL after this long (the daemon flushes its spool within 5 s). */
+export const DAEMON_STOP_TIMEOUT_MS = 8000;
+
+export interface AnalyticsDeps extends Core {
+  go2rtc: Pick<Go2rtcService, "rtspUrl">;
+  ptz: Pick<PtzService, "isMoving" | "onPoseChange">;
+}
+
+/** Test seams; production uses the defaults. */
+export interface AnalyticsOptions {
+  spawn?: SpawnFn;
+  fetch?: typeof fetch;
+  /** pauseForTalk cap (default PAUSE_FOR_TALK_MAX_MS). */
+  pauseMaxMs?: number;
+  tickMs?: number;
+  /** WebSocket down this long: daemon_down coverage (default DAEMON_DOWN_AFTER_MS). */
+  daemonDownAfterMs?: number;
+  watchdogIntervalMs?: number;
+  backoff?: Partial<BackoffOptions>;
+  client?: Pick<
+    DaemonClientOptions,
+    "backoff" | "pingIntervalMs" | "pongTimeoutMs" | "ackIntervalMs"
+  >;
+}
+
+/**
+ * The analytics area. status() is the ComponentStatus for /api/system/status; analyticsStatus()
+ * is GET /api/analytics/status.
+ */
+export interface AnalyticsService extends Component {
+  /** GET /api/analytics/status (analyticsStatusSchema). */
+  analyticsStatus(): AnalyticsStatus;
+  /**
+   * Talk-back needs the camera's sub stream free (design-3 s13): pause analytics on the camera
+   * and wait until the daemon replied `paused` (its tracks there ended with reason "paused" and
+   * its ffmpeg on <camera>_sub exited), at most PAUSE_FOR_TALK_MAX_MS. Resolves at once when
+   * the daemon is not connected; the pause is also kept in the config file, so a daemon
+   * (re)started during the talk leaves the stream alone. Never rejects. Call resume() when the
+   * talk session ends, on every path.
+   */
+  pauseForTalk(cameraId: string): Promise<void>;
+  /** End the talk-back pause of the camera (idempotent). */
+  resume(cameraId: string): void;
+  isPaused(cameraId: string): boolean;
+  /** The daemon's last health message while connected, else null. */
+  daemonHealth(): Health | null;
+  /**
+   * Re-read settings, zones and detection settings and push them to the daemon if they changed.
+   * Call after creating, changing or deleting zones and after detection changes (settings
+   * changes are picked up on their own).
+   */
+  reloadConfig(): void;
+  /** Supervisor status of the dd-daemon child; null until it was launched. */
+  processStatus(): ProcessStatus | null;
+}
+
+interface CameraDaemonState {
+  state: CameraState;
+  reason: string | null;
+  sinceMs: number;
+}
+
+interface PauseWaiter {
+  cameraId: string;
+  done: () => void;
+}
+
+/** True when `binary` (a path, or a bare name looked up in PATH) is an executable file. */
+function isExecutable(binary: string): boolean {
+  const candidates = binary.includes("/")
+    ? [binary]
+    : (process.env["PATH"] ?? "")
+        .split(delimiter)
+        .filter(Boolean)
+        .map((dir) => join(dir, binary));
+  return candidates.some((file) => {
+    try {
+      accessSync(file, fsConstants.X_OK);
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function createAnalytics(
+  deps: AnalyticsDeps,
+  options: AnalyticsOptions = {},
+): AnalyticsService {
+  const log = deps.log.child({ area: "analytics" });
+  const cfg = deps.config.analytics;
+  const doFetch = options.fetch ?? fetch;
+  const pauseMaxMs = options.pauseMaxMs ?? PAUSE_FOR_TALK_MAX_MS;
+  const daemonDownAfterMs = options.daemonDownAfterMs ?? DAEMON_DOWN_AFTER_MS;
+  const configFile = join(deps.paths.runDir, DAEMON_CONFIG_FILE);
+  const cameraIds = deps.cameras.cameras.map((cam) => cam.id);
+  const known = new Set(cameraIds);
+  // One bearer token per server start, handed to the daemon only through its env (design-1 s1).
+  const token = randomBytes(32).toString("base64url");
+  const authorization = `Bearer ${token}`;
+
+  const coverage = new CoverageTracker(deps.db, log);
+  const ingest = createIngest({ db: deps.db, log, clock: deps.clock });
+
+  let started = false;
+  let launched = false;
+  let client: DaemonClient | null = null;
+  let tickTask: ScheduledTask | null = null;
+  const unsubscribe: (() => void)[] = [];
+
+  let state: AnalyticsState = "starting";
+  let detail: string | null = null;
+  let sinceMs = deps.clock.now();
+  /** The daemon reported no usable model (ep none): state error while connected. */
+  let epError = false;
+
+  let hello: Hello | null = null;
+  let model: ModelInfo | null = null;
+  let connectedSinceMs: number | null = null;
+  let disconnectedSinceMs: number | null = null;
+  let spawnedAtMs: number | null = null;
+  let lastHealth: Health | null = null;
+  let lastHealthMs: number | null = null;
+  let lastExtendMs = 0;
+  let lastCloseOutMs = 0;
+  let lastConfigCheckMs = 0;
+  const cameraStates = new Map<string, CameraDaemonState>();
+
+  let rev = 0;
+  let contentKey: string | null = null;
+  let fileText: string | null = null;
+  /** The runtime config last built (and written). */
+  let runtime: ConfigUpdate | null = null;
+  const warned = new Set<string>();
+  const poses = new Map<string, CameraPose>();
+  const paused = new Set<string>();
+  const waiters = new Map<string, PauseWaiter>();
+
+  // ---- state ----------------------------------------------------------------------------------
+
+  function setState(next: AnalyticsState, nextDetail: string | null): void {
+    if (next === state && nextDetail === detail) return;
+    if (next !== state) sinceMs = deps.clock.now();
+    state = next;
+    detail = nextDetail;
+    log.info({ state, detail }, "analytics state");
+    deps.events.emit({ type: "analytics.status", state, detail });
+  }
+
+  function evaluateEp(ep: EpStatus): void {
+    if (ep.active === "none") {
+      epError = true;
+      setState("error", ep.error ? `dd-daemon: ${ep.error}` : "dd-daemon has no usable model");
+    } else if (epError || state !== "running") {
+      epError = false;
+      setState("running", null);
+    }
+  }
+
+  // ---- runtime config and the config file -----------------------------------------------------
+
+  function parseOverrides(cameraId: string, json: string | null): DetectionOverrides | null {
+    if (json === null) return null;
+    try {
+      const parsed = detectionOverridesSchema.safeParse(JSON.parse(json));
+      if (parsed.success) return parsed.data;
+    } catch {
+      // fall through
+    }
+    warnOnce(`camera ${cameraId}: invalid detection overrides ignored`);
+    return null;
+  }
+
+  function warnOnce(message: string): void {
+    if (warned.has(message)) return;
+    warned.add(message);
+    log.warn(message);
+  }
+
+  /** The camera's latest settled preset from the pose log (startup or move_end), else null. */
+  function settledPreset(cameraId: string): number | null {
+    const row = deps.db.db
+      .select({ event: cameraPoseLog.event, presetId: cameraPoseLog.presetId })
+      .from(cameraPoseLog)
+      .where(eq(cameraPoseLog.cameraId, cameraId))
+      .orderBy(desc(cameraPoseLog.tsMs), desc(cameraPoseLog.id))
+      .limit(1)
+      .get();
+    return row && (row.event === "startup" || row.event === "move_end") ? row.presetId : null;
+  }
+
+  function poseOf(cameraId: string): CameraPose {
+    return poses.get(cameraId) ?? { moving: false, presetId: null, poseEpoch: 0 };
+  }
+
+  function buildRuntime(): ConfigUpdate {
+    const enabled = new Set(enabledCameras(deps).map((cam) => cam.id));
+    const detection = new Map(
+      deps.db.db
+        .select()
+        .from(detectionSettings)
+        .all()
+        .map((row) => [row.cameraId, row]),
+    );
+    const zoneRows = deps.db.db
+      .select()
+      .from(zonesTable)
+      .where(and(eq(zonesTable.enabled, true), isNull(zonesTable.deletedMs)))
+      .all();
+    const { config, warnings } = buildRuntimeConfig({
+      rev,
+      settings: deps.settings.get().analytics,
+      idleFps: cfg.idle_fps,
+      activeFps: cfg.active_fps,
+      cameras: cameraIds.map((cameraId) => {
+        const row = detection.get(cameraId);
+        return {
+          cameraId,
+          inputUrl: `${deps.go2rtc.rtspUrl(cameraId, "sub")}${SUB_INPUT_QUERY}`,
+          cameraEnabled: enabled.has(cameraId),
+          detectionEnabled: row?.enabled ?? true,
+          overrides: row ? parseOverrides(cameraId, row.overrides) : null,
+          paused: paused.has(cameraId),
+          pose: poseOf(cameraId),
+        };
+      }),
+      zones: zoneRows,
+    });
+    for (const warning of warnings) warnOnce(warning);
+    return config;
+  }
+
+  /**
+   * Rebuild the runtime config; send it when settings, zones or cameras changed (`always`: in
+   * any case, e.g. after a hello), and rewrite the config file when anything in it changed
+   * (poses and pauses too: they have their own messages but must survive a daemon restart).
+   */
+  function applyConfig(send: "changed" | "always" = "changed"): void {
+    if (!launched) return;
+    lastConfigCheckMs = deps.clock.now();
+    let next: ConfigUpdate;
+    try {
+      next = buildRuntime();
+    } catch (err) {
+      log.error({ err }, "could not build the dd-daemon config");
+      return;
+    }
+    const key = runtimeConfigKey(next, false);
+    const changed = key !== contentKey;
+    if (changed) {
+      rev++;
+      contentKey = key;
+    }
+    next.rev = rev;
+    runtime = next;
+    const text = serializeDaemonConfigFile(buildDaemonConfigFile(deps.config, deps.paths, next));
+    if (text !== fileText) {
+      try {
+        writeDaemonConfigFile(configFile, text);
+        fileText = text;
+      } catch (err) {
+        log.error({ err }, "could not write the dd-daemon config file");
+      }
+    }
+    if (changed || send === "always") client?.send({ type: "config", ...next });
+  }
+
+  function safely(what: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      log.error({ err }, what);
+    }
+  }
+
+  // ---- poses ------------------------------------------------------------------------------------
+
+  function setPose(cameraId: string, moving: boolean, presetId: number | null): void {
+    const pose: CameraPose = {
+      moving,
+      presetId: moving ? null : presetId,
+      poseEpoch: poseOf(cameraId).poseEpoch + 1,
+    };
+    poses.set(cameraId, pose);
+    client?.send({ type: "pose", cameraId, ...pose });
+    applyConfig();
+  }
+
+  function initPoses(): void {
+    for (const cameraId of cameraIds) {
+      if (poses.has(cameraId)) continue;
+      const moving = deps.ptz.isMoving(cameraId);
+      poses.set(cameraId, {
+        moving,
+        presetId: moving ? null : settledPreset(cameraId),
+        poseEpoch: 0,
+      });
+    }
+  }
+
+  /** PTZ logs its startup pose without a pose change: pick up settled poses from the pose log. */
+  function reconcilePoses(): void {
+    for (const cameraId of cameraIds) {
+      if (deps.ptz.isMoving(cameraId)) continue;
+      const current = poseOf(cameraId);
+      const presetId = settledPreset(cameraId);
+      if (current.moving || current.presetId !== presetId) setPose(cameraId, false, presetId);
+    }
+  }
+
+  // ---- daemon messages --------------------------------------------------------------------------
+
+  function applyCameraState(
+    cameraId: string,
+    cameraState: CameraState,
+    reason: string | null,
+    atMs: number,
+    nowMs: number,
+  ): void {
+    if (!known.has(cameraId)) return;
+    cameraStates.set(cameraId, { state: cameraState, reason, sinceMs: atMs });
+    coverage.set(cameraId, coverageStateOf(cameraState), atMs, nowMs);
+  }
+
+  /**
+   * Close open tracks the connected boot cannot own (design-3 s12). Runs on live messages only,
+   * which the daemon sends after its replay, so a replayed real end comes first.
+   */
+  function closeOut(nowMs: number): void {
+    const bootId = hello?.bootId;
+    if (!bootId) return;
+    lastCloseOutMs = nowMs;
+    safely("could not close tracks of a previous daemon run", () => {
+      for (const event of ingest.closeStaleTracks(bootId, spawnedAtMs ?? 0)) {
+        deps.events.emit(event);
+      }
+    });
+  }
+
+  function onHealth(health: Health, nowMs: number): void {
+    lastHealth = health;
+    lastHealthMs = nowMs;
+    for (const cam of health.cameras) {
+      if (cameraStates.get(cam.cameraId)?.state !== cam.state) {
+        applyCameraState(cam.cameraId, cam.state, null, nowMs, nowMs);
+      }
+    }
+    evaluateEp(health.ep);
+    closeOut(nowMs);
+  }
+
+  function onReady(daemonHello: Hello, envelope: DaemonEnvelope): void {
+    const now = deps.clock.now();
+    hello = daemonHello;
+    model = daemonHello.model;
+    connectedSinceMs = now;
+    disconnectedSinceMs = null;
+    lastHealth = null;
+    lastExtendMs = now;
+    // The replay comes first: close-out waits for a live message (or the interval).
+    lastCloseOutMs = now;
+    log.info(
+      {
+        bootId: daemonHello.bootId,
+        daemonVersion: daemonHello.daemonVersion,
+        ep: daemonHello.ep.active,
+      },
+      "dd-daemon connected",
+    );
+    const reported = new Set<string>();
+    for (const cam of daemonHello.cameras) {
+      reported.add(cam.cameraId);
+      applyCameraState(cam.cameraId, cam.state, null, envelope.tsMs, now);
+    }
+    for (const cameraId of cameraIds) {
+      if (!reported.has(cameraId)) {
+        cameraStates.delete(cameraId);
+        coverage.set(cameraId, null, now, now);
+      }
+    }
+    evaluateEp(daemonHello.ep);
+    applyConfig("always");
+  }
+
+  function onEnvelopes(envelopes: DaemonEnvelope[]): FrameResult {
+    const bootId = hello?.bootId;
+    if (!bootId) return { ok: true, upToSeq: null };
+    let outcome: IngestOutcome;
+    try {
+      outcome = ingest.ingest(envelopes, bootId);
+    } catch (err) {
+      log.error({ err }, "could not store dd-daemon messages; reconnecting so they are replayed");
+      return { ok: false, upToSeq: null };
+    }
+    const now = deps.clock.now();
+    for (const change of outcome.cameraStates) {
+      applyCameraState(change.cameraId, change.state, change.reason, change.sinceMs, now);
+    }
+    for (const event of outcome.events) deps.events.emit(event);
+    for (const { body } of envelopes) {
+      if (body.type === "health") {
+        onHealth(body, now);
+      } else if (body.type === "paused") {
+        waiters.get(body.requestId)?.done();
+        closeOut(now);
+      }
+    }
+    return { ok: true, upToSeq: outcome.upToSeq };
+  }
+
+  function resolveWaiters(cameraId?: string): void {
+    for (const waiter of [...waiters.values()]) {
+      if (cameraId === undefined || waiter.cameraId === cameraId) waiter.done();
+    }
+  }
+
+  function onDisconnect(info: { wasReady: boolean }): void {
+    hello = null;
+    connectedSinceMs = null;
+    lastHealth = null;
+    resolveWaiters();
+    if (!started) return;
+    if (info.wasReady) {
+      const now = deps.clock.now();
+      disconnectedSinceMs = now;
+      coverage.extend(now);
+      lastExtendMs = now;
+    }
+    if (state === "running" || epError) {
+      epError = false;
+      setState("disconnected", "dd-daemon connection lost");
+    }
+  }
+
+  function onMismatch(daemonHello: Hello): void {
+    setState(
+      "error",
+      `daemon protocol mismatch (daemon ${daemonHello.protocolVersion}, server ${PROTOCOL_VERSION})`,
+    );
+  }
+
+  // ---- supervision ------------------------------------------------------------------------------
+
+  async function probe(): Promise<boolean> {
+    try {
+      const res = await doFetch(`http://127.0.0.1:${cfg.port}/v1/health`, {
+        headers: { authorization },
+        signal: AbortSignal.timeout(3000),
+      });
+      await res.body?.cancel();
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  const supervisor = new ProcessSupervisor({
+    spec: {
+      name: "dd-daemon",
+      command: cfg.binary,
+      args: ["--config", configFile],
+      env: { [DAEMON_TOKEN_ENV]: token },
+    },
+    log,
+    redact: (text) => deps.secrets.redact(text),
+    pidFile: pidFilePath(deps.paths.runDir, "dd-daemon"),
+    watchdog: { intervalMs: options.watchdogIntervalMs ?? 10_000, failures: 3, probe },
+    backoff: { ...DAEMON_BACKOFF, ...options.backoff },
+    stopTimeoutMs: DAEMON_STOP_TIMEOUT_MS,
+    ...(options.spawn ? { spawn: options.spawn } : {}),
+  });
+  supervisor.on("state", (next) => {
+    if (!started || !launched) return;
+    if (next === "running") {
+      spawnedAtMs = deps.clock.now();
+      if (state !== "running") setState("starting", null);
+      client?.reconnectNow();
+    } else if (next === "backoff") {
+      const why = supervisor.lastError;
+      setState("disconnected", why ? `dd-daemon ${why}; restarting` : "dd-daemon restarting");
+    } else if (next === "failed") {
+      setState("error", supervisor.lastError ?? "dd-daemon could not be started");
+    }
+  });
+
+  function missingFiles(): string[] {
+    const missing: string[] = [];
+    if (!isExecutable(cfg.binary)) missing.push("dd-daemon binary (analytics.binary)");
+    if (!isFile(cfg.model)) missing.push("model file (analytics.model)");
+    return missing;
+  }
+
+  /** Launch the daemon once its binary and model exist; until then the area is degraded. */
+  function launchIfReady(): void {
+    const missing = missingFiles();
+    if (missing.length > 0) {
+      const why = `${missing.join(" and ")} not found`;
+      if (detail !== why) log.warn({ binary: cfg.binary, model: cfg.model }, why);
+      setState("degraded", why);
+      return;
+    }
+    try {
+      for (const dir of [
+        deps.paths.analyticsDir,
+        deps.paths.analyticsSpoolDir,
+        deps.paths.coremlCacheDir,
+      ]) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+    } catch (err) {
+      log.error({ err }, "could not create the analytics data directories");
+      setState("error", "could not create the analytics data directories");
+      return;
+    }
+    deps.secrets.add(token);
+    launched = true;
+    initPoses();
+    applyConfig();
+    disconnectedSinceMs = deps.clock.now();
+    client = new DaemonClient({
+      url: `ws://127.0.0.1:${cfg.port}/v1/ws`,
+      token,
+      log,
+      handlers: { onReady, onEnvelopes, onDisconnect, onMismatch },
+      ...options.client,
+    });
+    setState("starting", null);
+    supervisor.start();
+    client.start();
+  }
+
+  function tick(): void {
+    if (!started) return;
+    if (!launched) {
+      launchIfReady();
+      return;
+    }
+    const now = deps.clock.now();
+    if (client?.ready) {
+      if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
+        coverage.extend(now);
+        lastExtendMs = now;
+      }
+      if (now - lastCloseOutMs >= CLOSE_OUT_INTERVAL_MS) closeOut(now);
+    } else {
+      const downSince = disconnectedSinceMs;
+      if (downSince !== null && now - downSince >= daemonDownAfterMs) {
+        for (const cam of runtime?.cameras ?? []) {
+          coverage.set(cam.cameraId, cam.enabled ? "daemon_down" : "disabled", downSince, now);
+        }
+        if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
+          coverage.extend(now);
+          lastExtendMs = now;
+        }
+        if (state === "starting") setState("disconnected", "dd-daemon is not reachable");
+      }
+    }
+    reconcilePoses();
+    if (now - lastConfigCheckMs >= CONFIG_RECHECK_MS) applyConfig();
+  }
+
+  // ---- status -----------------------------------------------------------------------------------
+
+  function detectionEnabled(): Map<string, boolean> {
+    return new Map(
+      deps.db.db
+        .select({ cameraId: detectionSettings.cameraId, enabled: detectionSettings.enabled })
+        .from(detectionSettings)
+        .all()
+        .map((row) => [row.cameraId, row.enabled]),
+    );
+  }
+
+  function analyticsStatus(): AnalyticsStatus {
+    const now = deps.clock.now();
+    const ready = client?.ready === true && hello !== null;
+    // The host's local midnight, like the web app's day filters.
+    const dayStart = new Date(now).setHours(0, 0, 0, 0);
+    const switches = detectionEnabled();
+    return {
+      state: started ? state : "disabled",
+      detail: started ? detail : "not started",
+      sinceMs,
+      daemon:
+        ready && hello && connectedSinceMs !== null
+          ? {
+              version: hello.daemonVersion,
+              bootId: hello.bootId,
+              protocolVersion: hello.protocolVersion,
+              connectedSinceMs,
+            }
+          : null,
+      ep: ready ? (lastHealth?.ep ?? hello?.ep ?? null) : null,
+      model: model
+        ? { name: model.name, sha256: model.sha256, inputSize: Math.max(1, model.input.width) }
+        : null,
+      rssBytes: ready ? (lastHealth?.rssBytes ?? null) : null,
+      spool: ready ? (lastHealth?.spool ?? null) : null,
+      lastHealthMs,
+      cameras: cameraIds.map((cameraId) => {
+        const daemonState = ready ? cameraStates.get(cameraId) : undefined;
+        const health = ready ? lastHealth?.cameras.find((c) => c.cameraId === cameraId) : undefined;
+        return {
+          cameraId,
+          enabled: switches.get(cameraId) ?? true,
+          state: daemonState?.state ?? null,
+          reason: daemonState?.reason ?? null,
+          sinceMs: daemonState?.sinceMs ?? null,
+          health: health
+            ? {
+                fpsIn: health.fpsIn,
+                fpsInferred: health.fpsInferred,
+                framesDropped: health.framesDropped,
+                decodeRestarts: health.decodeRestarts,
+                inferMsP50: health.inferMsP50,
+                inferMsP95: health.inferMsP95,
+                lastFrameMs: health.lastFrameMs,
+              }
+            : null,
+          coverageToday: coverage.fraction(cameraId, dayStart, now, ready ? now : undefined),
+        };
+      }),
+    };
+  }
+
+  function status(): ComponentStatus {
+    const name = "analytics";
+    if (!started) return { name, state: "stopped", detail: null };
+    switch (state) {
+      case "disabled":
+        return { name, state: "stopped", detail: "disabled (analytics.enabled is false)" };
+      case "starting":
+        return { name, state: "starting", detail };
+      case "running":
+        return { name, state: "running", detail };
+      case "disconnected":
+        return { name, state: "degraded", detail: detail ?? "dd-daemon disconnected" };
+      case "degraded":
+        return { name, state: "degraded", detail };
+      case "error":
+        return { name, state: "error", detail };
+    }
+  }
+
+  return {
+    name: "analytics",
+    async start() {
+      if (started) return;
+      started = true;
+      if (!cfg.enabled) {
+        setState("disabled", null);
+        return;
+      }
+      unsubscribe.push(
+        deps.ptz.onPoseChange((change) => {
+          if (!known.has(change.cameraId)) return;
+          safely("could not forward a pose change", () =>
+            setPose(change.cameraId, change.moving, change.presetId),
+          );
+        }),
+        deps.settings.onChange(() => safely("could not apply settings", () => applyConfig())),
+        // Enabling or disabling a camera restarts its recorder (system.updateCamera).
+        deps.events.on("recorder.state", () =>
+          safely("could not apply a camera change", () => applyConfig()),
+        ),
+      );
+      tickTask = deps.scheduler.every("analytics.tick", options.tickMs ?? ANALYTICS_TICK_MS, tick);
+      launchIfReady();
+    },
+    async stop() {
+      if (!started) return;
+      started = false;
+      tickTask?.cancel();
+      tickTask = null;
+      for (const off of unsubscribe.splice(0)) off();
+      resolveWaiters();
+      if (launched) {
+        // The daemon ends its tracks ("shutdown") and flushes its spool on SIGTERM; what reaches
+        // Node before it exits is still stored and acked, the rest is replayed next start.
+        await supervisor.stop();
+        await client?.stop();
+        coverage.closeAll(deps.clock.now());
+      }
+      launched = false;
+      client = null;
+      hello = null;
+      connectedSinceMs = null;
+      lastHealth = null;
+    },
+    status,
+    analyticsStatus,
+    async pauseForTalk(cameraId) {
+      if (!known.has(cameraId)) return;
+      paused.add(cameraId);
+      safely("could not record the talk-back pause", () => applyConfig());
+      const ready = client;
+      if (!ready?.ready) return;
+      const requestId = randomUUID();
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          if (!waiters.delete(requestId)) return;
+          log.warn(
+            { cameraId, waitedMs: pauseMaxMs },
+            "dd-daemon did not confirm the pause; continuing",
+          );
+          resolve();
+        }, pauseMaxMs);
+        const waiter: PauseWaiter = {
+          cameraId,
+          done: () => {
+            clearTimeout(timer);
+            waiters.delete(requestId);
+            resolve();
+          },
+        };
+        waiters.set(requestId, waiter);
+        if (!ready.send({ type: "pause", requestId, cameraId, reason: "talk" })) waiter.done();
+      });
+    },
+    resume(cameraId) {
+      if (!known.has(cameraId)) return;
+      resolveWaiters(cameraId);
+      if (paused.delete(cameraId)) safely("could not record the resume", () => applyConfig());
+      client?.send({ type: "resume", cameraId });
+    },
+    isPaused: (cameraId) => paused.has(cameraId),
+    daemonHealth: () => (client?.ready ? lastHealth : null),
+    reloadConfig() {
+      safely("could not reload the dd-daemon config", () => applyConfig());
+    },
+    processStatus: () => (launched ? supervisor.status() : null),
+  };
+}
+
+export { registerAnalyticsRoutes } from "./routes.js";

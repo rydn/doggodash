@@ -1,5 +1,5 @@
 import { settings as settingsTable } from "@doggodash/db";
-import { parseCameraConfig } from "@doggodash/shared";
+import { defaultAnalyticsSettings, parseCameraConfig } from "@doggodash/shared";
 import { describe, expect, it } from "vitest";
 import { SettingsStore } from "../src/config.js";
 import { collectSecrets, Secrets } from "../src/secrets.js";
@@ -15,7 +15,28 @@ describe("SettingsStore", () => {
       minFreeGib: 100,
       minFreePercent: 10,
       notify: { cameraOffline: true, diskLow: true, recorderDegraded: true },
+      analytics: defaultAnalyticsSettings(),
     });
+  });
+
+  it("stores analytics leaves as rows", () => {
+    const db = memoryDb();
+    const store = new SettingsStore(db, config, { now: () => 5 });
+    const next = store.patch({ analytics: { threshold: 0.8, protectedClasses: ["dog", "cat"] } });
+    expect(next.analytics).toEqual({
+      ...defaultAnalyticsSettings(),
+      threshold: 0.8,
+      protectedClasses: ["dog", "cat"],
+    });
+    const rows = db.db.select().from(settingsTable).all();
+    expect(rows.map((r) => [r.key, r.value]).sort()).toEqual([
+      ["analytics.protectedClasses", '["dog","cat"]'],
+      ["analytics.threshold", "0.8"],
+    ]);
+    expect(store.reset("analytics.threshold").analytics.threshold).toBe(0.7);
+    // The yaml layer is never mutated through a returned value.
+    store.get().analytics.classes.pop();
+    expect(store.defaults.analytics.classes).toHaveLength(4);
   });
 
   it("stores patches as rows that override the yaml, and notifies listeners", () => {

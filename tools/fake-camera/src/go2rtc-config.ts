@@ -8,18 +8,26 @@ import { join } from "node:path";
 import { stringify } from "yaml";
 import { type FakeCameraSpec, type FakePorts, type FakeStream, FPS, GOP } from "./cameras.js";
 import { clockFilters } from "./clock.js";
+import { dogWalkFilters, GARDEN_COLOUR } from "./scenes.js";
 
-/** lavfi graph for one stream: test picture with the UTC clock, plus a sine tone, both real time. */
+/**
+ * lavfi graph for one stream: test picture with the UTC clock (and the dog-walk scene when the
+ * camera has a dog image), plus a sine tone, both real time.
+ */
 export function filterGraph(camera: FakeCameraSpec, stream: FakeStream): string {
-  const video = [
-    `${camera.pattern}=size=${stream.width}x${stream.height}:rate=${FPS}`,
+  const size = `size=${stream.width}x${stream.height}:rate=${FPS}`;
+  const source = [
+    camera.dogImage ? `color=c=${GARDEN_COLOUR}:${size}` : `${camera.pattern}=${size}`,
     "format=yuv420p",
-    // Shift timestamps to Unix time so the clock's `t` is wall-clock seconds, then back to 0.
+    // Shift timestamps to Unix time so the clock's (and scene's) `t` is wall-clock seconds,
+    // then back to 0.
     "setpts=PTS+RTCSTART/(1000000*TB)",
-    clockFilters(stream.height),
-    "setpts=PTS-STARTPTS",
-    "realtime",
   ].join(",");
+  const finish = [clockFilters(stream.height), "setpts=PTS-STARTPTS", "realtime"].join(",");
+  const video = camera.dogImage
+    ? `${source}[bg];\n${dogWalkFilters(camera.dogImage, stream.height, "bg", "scene")};\n` +
+      `[scene]format=yuv420p,${finish}`
+    : `${source},${finish}`;
   const audio = `sine=frequency=${camera.toneHz}:sample_rate=8000:samples_per_frame=320,arealtime`;
   return `${video}[v];\n${audio}[a]\n`;
 }

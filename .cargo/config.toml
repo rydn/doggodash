@@ -1,0 +1,11 @@
+# Environment for every cargo command run in this workspace (ts-rs 12 reads it at test time).
+[env]
+# ts-rs writes the daemon protocol types (crates/dd-daemon/src/protocol.rs) here when the
+# export tests run: `pnpm bindings`, or any `cargo test` of dd-daemon. The files are committed
+# and CI fails when they drift.
+TS_RS_EXPORT_DIR = { value = "packages/shared/src/daemon/generated", relative = true }
+# packages/shared uses NodeNext resolution, so relative imports need the .js extension.
+TS_RS_IMPORT_EXTENSION = "js"
+# u64/i64 become `number`, not `bigint`: JSON.parse yields numbers, and every 64-bit value in
+# the protocol (UTC ms, seq, byte counts) stays below 2^53.
+TS_RS_LARGE_INT = "number"

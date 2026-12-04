@@ -68,6 +68,35 @@ The exporter freezes the backbone's interpolated position embeddings for the sta
 because transformers re-interpolates them with antialiased bicubic resize when tracing and ONNX
 has no such op (rfdetr's own export mode does the same).
 
+## At run time: location and hash checks
+
+`dd-daemon` (phase 2) runs RF-DETR N. RF-DETR S is not wired up: dd-ingest scales every frame
+to RF-DETR N's 384 x 384 (`FRAME_WIDTH`/`FRAME_HEIGHT` in `crates/dd-ingest/src/frame.rs`), so
+using S would need a code change, not just config.
+
+- **Location:** `analytics.model` in the server config, default
+  `<data_dir>/models/rfdetr-n.onnx`. `deploy/install.sh` copies `models/rfdetr-n.onnx` there
+  (or the file given with `--model FILE`). The dev config uses `models/rfdetr-n.onnx` in place.
+- **Expected hash:** `analytics.model_sha256`, default `RFDETR_N_SHA256` in
+  `packages/shared/src/server-config.ts`. The same value is the RF-DETR N sha256 above and
+  `model_sha256` in `config/server.example.yaml`; `deploy/test.sh` fails when the three differ.
+- **Install check:** `install.sh` hashes the source before it builds anything and refuses a
+  mismatch without writing a file. It then copies the model next to the destination, hashes the
+  copy again and renames it into place (mode 0644). An installed model that already has the
+  hash needs no source, so a checkout without the gitignored `.onnx` can still upgrade.
+- **Start-up check:** the daemon hashes the file every time it starts. On a mismatch it keeps
+  running without a detector and the health page shows analytics as `error`
+  (`model hash mismatch: expected ..., got ...`). When the file is missing, the server does not
+  start the daemon and shows analytics as `degraded`.
+- **CoreML cache:** `<data_dir>/analytics/coreml-cache/<first 16 hex digits of the
+  sha256>-ort-rc15/`, about 483 MB for RF-DETR N. The first start compiles it (about 32 s on an
+  M4 Pro, while the CPU execution provider already analyses); later starts load it in about
+  6 s. Another model or ort version gets its own directory, and the daemon deletes the other
+  ones when it loads a model.
+
+A re-export with a different hash means updating the sha256 in its section here,
+`RFDETR_N_SHA256` and the example config together, then running `deploy/install.sh`.
+
 ## Template (copy one section per model)
 
 ### <Model name>

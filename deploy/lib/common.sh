@@ -77,3 +77,65 @@ render_template() {
 node_major() {
   "$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true
 }
+
+# sha256 of a file as 64 lowercase hex digits (read from stdin, so no name escaping).
+sha256_of() {
+  shasum -a 256 <"$1" | awk '{ print $1 }'
+}
+
+# install_file <src> <dest> <mode> [sha256]
+# Copies src to a temporary name next to dest and renames it over dest: a running process
+# keeps its old file and nothing ever sees a half-written one. With a sha256, src must have
+# that hash before anything is written, and so must the copy; otherwise dest stays untouched.
+# A dest that already holds the same bytes is left in place.
+install_file() {
+  local src="$1" dest="$2" mode="$3" sha="${4:-}" staged
+  [ -f "$src" ] || die "not found: $src"
+  if [ -n "$sha" ] && [ "$(sha256_of "$src")" != "$sha" ]; then
+    die "sha256 mismatch for $src: refusing to install it (expected $sha)"
+  fi
+  if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+    chmod "$mode" "$dest"
+    log "up to date: $dest"
+    return 0
+  fi
+  staged="$(dirname "$dest")/.$(basename "$dest").install.$$"
+  (
+    trap 'rm -f "$staged"' EXIT
+    install -m "$mode" "$src" "$staged" &&
+      { [ -z "$sha" ] || [ "$(sha256_of "$staged")" = "$sha" ]; } &&
+      mv -f "$staged" "$dest"
+  ) || die "could not install $dest"
+  log "installed $dest"
+}
+
+# rfdetr_n_sha256 <repo>: RFDETR_N_SHA256 from packages/shared, the hash the server expects of
+# analytics.model by default (the same value as models/MODELS.md and the example config).
+rfdetr_n_sha256() {
+  local file="$1/packages/shared/src/server-config.ts" sha
+  sha="$(sed -n 's/^export const RFDETR_N_SHA256 = "\([0-9a-f]\{64\}\)";$/\1/p' "$file" 2>/dev/null || true)"
+  case "$sha" in
+  "" | *[!0-9a-f]*) die "cannot read RFDETR_N_SHA256 from $file" ;;
+  esac
+  printf '%s\n' "$sha"
+}
+
+# check_system_linkage <binary>: fails unless every library the binary loads ships with macOS
+# (/usr/lib, /System/Library). install.sh copies dd-daemon on its own, so a dynamically linked
+# onnxruntime (@rpath/libonnxruntime*.dylib) or a Homebrew library would be missing at run
+# time. The release build links onnxruntime statically (ort's download-binaries feature).
+check_system_linkage() {
+  local bin="$1" out lib bad=""
+  out="$(otool -L "$bin" 2>/dev/null)" ||
+    die "otool -L failed for $bin (Xcode command line tools: xcode-select --install)"
+  out="$(printf '%s\n' "$out" |
+    sed -n 's/^[[:space:]]\{1,\}\(.*[^[:space:]]\) (compatibility version .*/\1/p')"
+  [ -n "$out" ] || die "otool -L lists no libraries for $bin"
+  while IFS= read -r lib; do
+    case "$lib" in
+    /usr/lib/* | /System/Library/*) ;;
+    *) bad="$bad $lib" ;;
+    esac
+  done <<<"$out"
+  [ -z "$bad" ] || die "$(basename "$bin") loads libraries that macOS does not ship:$bad"
+}

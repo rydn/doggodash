@@ -1,13 +1,21 @@
 // Canvas scrubber: recorded segments (degraded ones in another colour), hatched gaps, local-time
 // ticks, the playhead and the clip selection. Click or drag to pick a time; arrow keys step by
-// a minute (shift: 10 minutes).
-import type { Gap, TimelineSegment } from "@doggodash/shared/api";
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+// a minute (shift: 10 minutes). With markers, a lane under the bar shows analytics tracks in
+// class colours and hatches the time that was not analysed; clicking a track calls onMarker.
+import type { Gap, Markers, TimelineSegment } from "@doggodash/shared/api";
+import { type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { CLASS_COLORS, CLASS_LABELS, OFF_STATE_LABELS } from "../events/labels.js";
 import styles from "./Timeline.module.css";
 import {
+  analyticsOffSpans,
   formatClock,
+  type MarkerBlock,
   MINUTE_MS,
+  markerAt,
+  markerBlocks,
+  offStateAt,
   type Span,
+  spanBars,
   timelineBars,
   timelineTicks,
   timeToX,
@@ -17,6 +25,9 @@ import {
 const HEIGHT = 64;
 const BAR_TOP = 22;
 const BAR_HEIGHT = 30;
+const LANE_TOP = 60;
+const LANE_HEIGHT = 12;
+const HEIGHT_WITH_LANE = LANE_TOP + LANE_HEIGHT + 4;
 
 export interface ScrubberProps {
   view: Span;
@@ -25,17 +36,72 @@ export interface ScrubberProps {
   playheadMs: number | null;
   selection: Span | null;
   onSeek(t: number): void;
+  /** Analytics markers: undefined hides the lane, null shows it empty (loading or failed). */
+  markers?: Markers | null | undefined;
+  /** "Now" for open tracks and coverage (default Date.now()). */
+  nowMs?: number | undefined;
+  onMarker?: ((block: MarkerBlock) => void) | undefined;
 }
 
 function cssVar(el: Element, name: string, fallback: string): string {
   return getComputedStyle(el).getPropertyValue(name).trim() || fallback;
 }
 
-export function Scrubber({ view, segments, gaps, playheadMs, selection, onSeek }: ScrubberProps) {
+/** Diagonal hatching over each bar, clipped to it. */
+function hatch(
+  ctx: CanvasRenderingContext2D,
+  bars: readonly { x: number; width: number }[],
+  top: number,
+  height: number,
+  color: string,
+): void {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  for (const bar of bars) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bar.x, top, bar.width, height);
+    ctx.clip();
+    for (let x = bar.x - height; x < bar.x + bar.width; x += 6) {
+      ctx.moveTo(x, top + height);
+      ctx.lineTo(x + height, top);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+export function Scrubber({
+  view,
+  segments,
+  gaps,
+  playheadMs,
+  selection,
+  onSeek,
+  markers,
+  nowMs,
+  onMarker,
+}: ScrubberProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
+  const [hoverLabel, setHoverLabel] = useState<string | null>(null);
   const dragging = useRef(false);
+  const downInLane = useRef(false);
+
+  const lane = markers !== undefined;
+  const height = lane ? HEIGHT_WITH_LANE : HEIGHT;
+  const now = nowMs ?? Date.now();
+  const blocks = useMemo(
+    () => (markers ? markerBlocks(markers.tracks, view, width, now) : []),
+    [markers, view, width, now],
+  );
+  const offSpans = useMemo(
+    () => (markers ? analyticsOffSpans(markers.coverage, view, now) : []),
+    [markers, view, now],
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -54,9 +120,9 @@ export function Scrubber({ view, segments, gaps, playheadMs, selection, onSeek }
     if (!canvas || !ctx) return;
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * dpr);
-    canvas.height = HEIGHT * dpr;
+    canvas.height = height * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, HEIGHT);
+    ctx.clearRect(0, 0, width, height);
 
     const colors = {
       track: cssVar(canvas, "--surface-2", "#222631"),
@@ -78,23 +144,23 @@ export function Scrubber({ view, segments, gaps, playheadMs, selection, onSeek }
       ctx.fillRect(bar.x, BAR_TOP, bar.width, BAR_HEIGHT);
     }
     // Gaps last, hatched, so they stay visible over neighbouring segments.
-    ctx.save();
-    ctx.strokeStyle = colors.gap;
-    ctx.lineWidth = 1;
-    for (const bar of bars) {
-      if (bar.kind !== "gap") continue;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(bar.x, BAR_TOP, bar.width, BAR_HEIGHT);
-      ctx.clip();
-      for (let x = bar.x - BAR_HEIGHT; x < bar.x + bar.width; x += 6) {
-        ctx.moveTo(x, BAR_TOP + BAR_HEIGHT);
-        ctx.lineTo(x + BAR_HEIGHT, BAR_TOP);
+    hatch(
+      ctx,
+      bars.filter((bar) => bar.kind === "gap"),
+      BAR_TOP,
+      BAR_HEIGHT,
+      colors.gap,
+    );
+
+    if (lane) {
+      ctx.fillStyle = colors.track;
+      ctx.fillRect(0, LANE_TOP, width, LANE_HEIGHT);
+      hatch(ctx, spanBars(offSpans, view, width), LANE_TOP, LANE_HEIGHT, colors.text);
+      for (const block of blocks) {
+        ctx.fillStyle = CLASS_COLORS[block.class];
+        ctx.fillRect(block.x, LANE_TOP + 1, block.width, LANE_HEIGHT - 2);
       }
-      ctx.stroke();
-      ctx.restore();
     }
-    ctx.restore();
 
     if (selection) {
       const x0 = timeToX(selection.startMs, view, width);
@@ -119,12 +185,29 @@ export function Scrubber({ view, segments, gaps, playheadMs, selection, onSeek }
     ] as const) {
       if (t === null || t < view.startMs || t > view.endMs) continue;
       ctx.fillStyle = color;
-      ctx.fillRect(Math.round(timeToX(t, view, width)) - 1, BAR_TOP - 6, 2, BAR_HEIGHT + 12);
+      const bottom = lane ? LANE_TOP + LANE_HEIGHT : BAR_TOP + BAR_HEIGHT + 6;
+      ctx.fillRect(Math.round(timeToX(t, view, width)) - 1, BAR_TOP - 6, 2, bottom - BAR_TOP + 6);
     }
-  }, [width, view, segments, gaps, playheadMs, selection, hoverMs]);
+  }, [width, height, view, segments, gaps, playheadMs, selection, hoverMs, lane, blocks, offSpans]);
 
-  const timeAt = (e: PointerEvent<HTMLCanvasElement>) =>
-    xToTime(e.clientX - e.currentTarget.getBoundingClientRect().left, view, width);
+  const pointAt = (e: PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  const timeAt = (e: PointerEvent<HTMLCanvasElement>) => xToTime(pointAt(e).x, view, width);
+  const inLane = (e: PointerEvent<HTMLCanvasElement>) => lane && pointAt(e).y >= LANE_TOP - 2;
+
+  const laneLabel = (e: PointerEvent<HTMLCanvasElement>): string | null => {
+    if (!inLane(e)) return null;
+    const { x } = pointAt(e);
+    const block = markerAt(blocks, x);
+    if (block) {
+      const more = block.trackIds.length - 1;
+      return `${CLASS_LABELS[block.class]} from ${formatClock(block.startMs)}${more > 0 ? ` (+${more} more)` : ""}`;
+    }
+    const state = offStateAt(offSpans, xToTime(x, view, width));
+    return state ? OFF_STATE_LABELS[state] : null;
+  };
 
   const onKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     const step = (e.shiftKey ? 10 : 1) * MINUTE_MS;
@@ -140,7 +223,7 @@ export function Scrubber({ view, segments, gaps, playheadMs, selection, onSeek }
       <canvas
         ref={canvasRef}
         className={styles["canvas"]}
-        style={{ height: HEIGHT }}
+        style={{ height }}
         role="slider"
         tabIndex={0}
         aria-label="Timeline"
@@ -151,23 +234,36 @@ export function Scrubber({ view, segments, gaps, playheadMs, selection, onSeek }
         onKeyDown={onKeyDown}
         onPointerDown={(e) => {
           dragging.current = true;
+          downInLane.current = inLane(e);
           e.currentTarget.setPointerCapture?.(e.pointerId);
           setHoverMs(timeAt(e));
         }}
-        onPointerMove={(e) => setHoverMs(timeAt(e))}
+        onPointerMove={(e) => {
+          setHoverMs(timeAt(e));
+          setHoverLabel(laneLabel(e));
+        }}
         onPointerUp={(e) => {
           if (!dragging.current) return;
           dragging.current = false;
-          onSeek(timeAt(e));
+          const block = downInLane.current && inLane(e) ? markerAt(blocks, pointAt(e).x) : null;
+          if (block && onMarker) onMarker(block);
+          else onSeek(timeAt(e));
         }}
         onPointerCancel={() => {
           dragging.current = false;
         }}
         onPointerLeave={() => {
-          if (!dragging.current) setHoverMs(null);
+          if (dragging.current) return;
+          setHoverMs(null);
+          setHoverLabel(null);
         }}
       />
-      {hoverMs !== null && <span className={styles["hover"]}>{formatClock(hoverMs)}</span>}
+      {hoverMs !== null && (
+        <span className={styles["hover"]}>
+          {formatClock(hoverMs)}
+          {hoverLabel && ` · ${hoverLabel}`}
+        </span>
+      )}
     </div>
   );
 }

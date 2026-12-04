@@ -26,3 +26,22 @@
   gap: 8px;
   margin-top: 8px;
 }
+
+.classes {
+  margin: 0 0 12px;
+  padding: 0;
+  border: none;
+  font-size: 0.9rem;
+}
+
+.classes legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.classes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 16px;
+}

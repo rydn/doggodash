@@ -13,6 +13,7 @@ import {
   serverDataPaths,
   settingsFromServerConfig,
 } from "../src/index.js";
+import { RFDETR_N_SHA256 } from "../src/server-config.js";
 
 const CONFIG_DIR = fileURLToPath(new URL("../../../config/", import.meta.url));
 const read = (name: string) => readFileSync(join(CONFIG_DIR, name), "utf8");
@@ -57,6 +58,13 @@ describe("parseServerConfig", () => {
     expect(config.go2rtc.binary).toBe(join(devData, "bin", "go2rtc"));
     expect(config.http.host).toBe("127.0.0.1");
     expect(config.ffmpeg).toEqual({ ffmpeg: "ffmpeg", ffprobe: "ffprobe" });
+    const repo = (p: string) => fileURLToPath(new URL(`../../../${p}`, import.meta.url));
+    expect(config.analytics).toMatchObject({
+      enabled: true,
+      binary: repo("target/debug/dd-daemon"),
+      model: repo("models/rfdetr-n.onnx"),
+      port: 21986,
+    });
   });
 
   it("the committed dev cameras parse and point at the fake camera on loopback", () => {
@@ -96,6 +104,17 @@ describe("parseServerConfig", () => {
         webrtc_candidates: [],
       },
       ffmpeg: { ffmpeg: "/opt/homebrew/bin/ffmpeg", ffprobe: "/opt/homebrew/bin/ffprobe" },
+      analytics: {
+        enabled: true,
+        binary: `${HOME}/Library/Application Support/DoggoDash/bin/dd-daemon`,
+        port: 1986,
+        model: `${HOME}/Library/Application Support/DoggoDash/models/rfdetr-n.onnx`,
+        model_sha256: RFDETR_N_SHA256,
+        execution_provider: "auto",
+        hwaccel: "none",
+        idle_fps: 5,
+        active_fps: 10,
+      },
       health: { offline_after_s: 60, online_after_s: 30, notify_after_s: 120 },
       notify: {
         ntfy_url: null,
@@ -138,6 +157,44 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     expect(config.go2rtc.binary).toBe("/data/dd/bin/go2rtc");
   });
 
+  it("defaults the analytics binary and model under data_dir and resolves given paths", () => {
+    const defaults = parse("version: 1\ndata_dir: /data/dd\nrecordings: { dir: /data/rec }\n");
+    expect(defaults.analytics.binary).toBe("/data/dd/bin/dd-daemon");
+    expect(defaults.analytics.model).toBe("/data/dd/models/rfdetr-n.onnx");
+    const given = parse(`${MINIMAL}analytics: { binary: dd-daemon, model: ./m/n.onnx }\n`);
+    expect(given.analytics.binary).toBe("dd-daemon"); // bare name: PATH lookup
+    expect(given.analytics.model).toBe(`${BASE}/m/n.onnx`);
+    const home = parse(`${MINIMAL}analytics: { binary: ~/bin/dd-daemon, model: ~/n.onnx }\n`);
+    expect(home.analytics.binary).toBe(`${HOME}/bin/dd-daemon`);
+    expect(home.analytics.model).toBe(`${HOME}/n.onnx`);
+  });
+
+  it("the default model hash is RF-DETR N's in models/MODELS.md", () => {
+    const models = readFileSync(new URL("../../../models/MODELS.md", import.meta.url), "utf8");
+    const section = models.slice(models.indexOf("### RF-DETR N"), models.indexOf("### RF-DETR S"));
+    expect(section).toContain("`models/rfdetr-n.onnx`");
+    expect(section).toContain(`\`${RFDETR_N_SHA256}\``);
+  });
+
+  it("accepts the analytics options", () => {
+    const config = parse(`${MINIMAL}analytics:
+  enabled: false
+  execution_provider: cpu
+  hwaccel: videotoolbox
+  idle_fps: 2.5
+  active_fps: 2.5
+  model_sha256: "${"0".repeat(64)}"
+`);
+    expect(config.analytics).toMatchObject({
+      enabled: false,
+      execution_provider: "cpu",
+      hwaccel: "videotoolbox",
+      idle_fps: 2.5,
+      active_fps: 2.5,
+      model_sha256: "0".repeat(64),
+    });
+  });
+
   it("rejects ~user paths", () => {
     expect(() => parse("version: 1\nrecordings: { dir: ~other/rec }\n")).toThrow(
       /recordings\.dir: only ~ and ~\/ are expanded/,
@@ -156,6 +213,7 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     expect(() => parse(`${MINIMAL}http: { prot: 80 }\n`)).toThrow(/http: Unrecognized key/);
     expect(() => parse(`${MINIMAL}go2rtc: { webrtc_port: 8555 }\n`)).toThrow(/go2rtc/);
     expect(() => parse(`${MINIMAL}notify: { ntfy_token: x }\n`)).toThrow(/notify/);
+    expect(() => parse(`${MINIMAL}analytics: { token: x }\n`)).toThrow(/analytics/);
   });
 
   it.each([
@@ -179,6 +237,15 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     ['recordings: { dir: r }\ngo2rtc: { webrtc_candidates: ["stun:8555"] }', "webrtc_candidates"],
     ["recordings: { dir: r }\nhealth: { offline_after_s: 0 }", "health.offline_after_s"],
     ["recordings: { dir: r }\nlog_level: loud", "log_level"],
+    ["recordings: { dir: r }\nanalytics: { enabled: 1 }", "analytics.enabled"],
+    ["recordings: { dir: r }\nanalytics: { port: 0 }", "analytics.port"],
+    ["recordings: { dir: r }\nanalytics: { model_sha256: ABC }", "analytics.model_sha256"],
+    [`recordings: { dir: r }\nanalytics: { model_sha256: ${"A".repeat(64)} }`, "model_sha256"],
+    ["recordings: { dir: r }\nanalytics: { execution_provider: gpu }", "analytics.execution_pr"],
+    ["recordings: { dir: r }\nanalytics: { hwaccel: cuda }", "analytics.hwaccel"],
+    ["recordings: { dir: r }\nanalytics: { idle_fps: 3 }", "analytics.idle_fps"],
+    ["recordings: { dir: r }\nanalytics: { active_fps: 20 }", "analytics.active_fps"],
+    ["recordings: { dir: r }\nanalytics: { idle_fps: 10, active_fps: 5 }", "analytics.active_fps"],
   ])("rejects %s", (body, path) => {
     expect(errorOf(() => parse(`version: 1\n${body}\n`))).toContain(path);
   });
@@ -204,6 +271,9 @@ go2rtc:
     );
     expect(message).toContain("go2rtc.api_port: port clashes with http.port");
     expect(message).toContain("go2rtc.webrtc_listen: port clashes with go2rtc.rtsp_port");
+    expect(errorOf(() => parse(`${MINIMAL}analytics: { port: 8080 }\n`))).toContain(
+      "analytics.port: port clashes with http.port",
+    );
   });
 
   it("requires ntfy_url and ntfy_topic together, without credentials in the URL", () => {
@@ -235,6 +305,8 @@ go2rtc:
       `recordings: { dir: r }\nhttp: { public_origins: ["http://${secret}/x"] }`,
       `recordings: { dir: r }\ngo2rtc: { webrtc_candidates: ["${secret}"] }`,
       `recordings: { dir: "~${secret}" }`,
+      `recordings: { dir: r }\nanalytics: { model_sha256: "${secret}" }`,
+      `recordings: { dir: r }\nanalytics: { binary: "~${secret}/dd-daemon" }`,
     ];
     for (const body of cases) {
       const message = errorOf(() => parse(`version: 1\n${body}\n`));
@@ -299,19 +371,40 @@ describe("derived values", () => {
       runDir: "/d/run",
       exportsDir: "/d/exports",
       binDir: "/d/bin",
+      modelsDir: "/d/models",
+      analyticsDir: "/d/analytics",
+      analyticsSpoolDir: "/d/analytics/spool",
+      coremlCacheDir: "/d/analytics/coreml-cache",
+      thumbnailsDir: "/d/thumbnails",
     });
   });
 
   it("maps the yaml to runtime settings", () => {
     const config = parse(`version: 1
-recordings: { dir: r, retention_days: 30, min_free_gib: 50, min_free_percent: 5 }
+recordings: { dir: r, retention_days: 30, event_retention_days: 120, min_free_gib: 50, min_free_percent: 5 }
 notify: { disk_low: false }
 `);
-    expect(settingsFromServerConfig(config)).toEqual({
+    const settings = settingsFromServerConfig(config);
+    expect(settings).toEqual({
       retentionDays: 30,
       minFreeGib: 50,
       minFreePercent: 5,
       notify: { cameraOffline: true, diskLow: false, recorderDegraded: true },
+      analytics: {
+        classes: ["dog", "cat", "person", "bird"],
+        minScore: 0.5,
+        threshold: 0.7,
+        minArea: 0.0004,
+        maxArea: 0.6,
+        eventRetentionDays: 120,
+        protectedClasses: ["dog"],
+        trackRetentionDays: 365,
+        sampleRetentionDays: 30,
+        spoolMaxMb: 256,
+      },
     });
+    // Each call returns fresh arrays.
+    settings.analytics.protectedClasses.push("cat");
+    expect(settingsFromServerConfig(config).analytics.protectedClasses).toEqual(["dog"]);
   });
 });

@@ -1,22 +1,27 @@
-// Recorded footage of one camera: day picker, canvas scrubber over the day (zoom to one hour),
-// player (HLS VOD around the chosen time), +/-10 s, speed, and clip export.
-import { apiPath, apiRoutes } from "@doggodash/shared/api";
+// Recorded footage of one camera: day picker, canvas scrubber over the day (zoom to one hour)
+// with the analytics marker lane, player (HLS VOD around the chosen time), +/-10 s, previous /
+// next event, speed, and clip export.
+import { apiPath, apiRoutes, type DetectionClass } from "@doggodash/shared/api";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { cameraQuery } from "../../api/queries.js";
+import { CLASS_COLORS, CLASS_LABELS } from "../events/labels.js";
 import { PlaybackPlayer, type SeekRequest } from "./PlaybackPlayer.js";
 import type { PlaybackStatus } from "./playback-source.js";
-import { clipStatusQuery, recordingDaysQuery, timelineQuery } from "./queries.js";
+import { clipStatusQuery, markersQuery, recordingDaysQuery, timelineQuery } from "./queries.js";
 import { Scrubber } from "./Scrubber.js";
 import styles from "./Timeline.module.css";
 import {
+  adjacentMarker,
   clipRange,
   formatClock,
   HOUR_MS,
   localDayBounds,
   localDayKey,
+  MARKER_CLASS_ORDER,
+  markerSeekMs,
   type Span,
   zoomView,
 } from "./timeline-math.js";
@@ -29,6 +34,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const bounds = useMemo(() => localDayBounds(day), [day]);
   const timeline = useQuery(timelineQuery(cameraId, bounds));
   const days = useQuery(recordingDaysQuery(cameraId));
+  const markers = useQuery(markersQuery(cameraId, bounds));
 
   const [zoomed, setZoomed] = useState(false);
   const [playheadMs, setPlayheadMs] = useState<number | null>(t ?? null);
@@ -44,6 +50,13 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
     : bounds;
   const segments = timeline.data?.segments ?? [];
   const gaps = timeline.data?.gaps ?? [];
+  const nowMs = Date.now();
+  const trackMarkers = markers.data?.tracks ?? [];
+  const markerClasses = [...MARKER_CLASS_ORDER]
+    .reverse()
+    .filter((c) => trackMarkers.some((m) => m.class === c));
+  const prevEvent = adjacentMarker(trackMarkers, playheadMs, -1, bounds, nowMs);
+  const nextEvent = adjacentMarker(trackMarkers, playheadMs, 1, bounds, nowMs);
 
   const goTo = (ms: number) => {
     setPlayheadMs(ms);
@@ -69,6 +82,9 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
       <header className={styles["header"]}>
         <h1>{camera.data?.name ?? cameraId} recordings</h1>
         <span className={styles["spacer"]} />
+        <Link to="/events" search={{ camera: cameraId }}>
+          Events
+        </Link>
         <Link to="/camera/$cameraId" params={{ cameraId }}>
           Live view
         </Link>
@@ -117,8 +133,14 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         playheadMs={playheadMs}
         selection={range.ok ? { startMs: range.fromMs, endMs: range.toMs } : null}
         onSeek={goTo}
+        markers={markers.data ?? null}
+        nowMs={nowMs}
+        onMarker={(block) => goTo(markerSeekMs(block.startMs, bounds))}
       />
-      <Legend />
+      <Legend classes={markerClasses} />
+      {markers.isError && (
+        <p className={styles["muted"]}>Events could not be loaded: {errorMessage(markers.error)}</p>
+      )}
       {timeline.isSuccess && segments.length === 0 && (
         <p className={styles["muted"]}>Nothing recorded on this day.</p>
       )}
@@ -170,6 +192,20 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           onClick={() => playheadMs !== null && goTo(playheadMs + 10_000)}
         >
           +10 s
+        </button>
+        <button
+          type="button"
+          disabled={prevEvent === null}
+          onClick={() => prevEvent && goTo(prevEvent.seekMs)}
+        >
+          Previous event
+        </button>
+        <button
+          type="button"
+          disabled={nextEvent === null}
+          onClick={() => nextEvent && goTo(nextEvent.seekMs)}
+        >
+          Next event
         </button>
         <label>
           Speed{" "}
@@ -238,7 +274,13 @@ function shiftDay(day: string, delta: number): string {
   return localDayKey(d.getTime());
 }
 
-function Legend() {
+/** The "not analysed" hatching of the marker lane, as a CSS swatch. */
+const NOT_ANALYSED_SWATCH = {
+  background: "repeating-linear-gradient(135deg, var(--text-muted) 0 1px, transparent 1px 5px)",
+  border: "1px solid var(--text-muted)",
+};
+
+function Legend({ classes }: { classes: readonly DetectionClass[] }) {
   return (
     <ul className={styles["legend"]} aria-label="Legend">
       <li>
@@ -249,6 +291,14 @@ function Legend() {
       </li>
       <li>
         <i className={styles["swatchGap"]} /> Gap
+      </li>
+      {classes.map((c) => (
+        <li key={c}>
+          <i style={{ background: CLASS_COLORS[c] }} /> {CLASS_LABELS[c]}
+        </li>
+      ))}
+      <li>
+        <i style={NOT_ANALYSED_SWATCH} /> Not analysed
       </li>
     </ul>
   );

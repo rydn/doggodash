@@ -1,0 +1,10 @@
+---
+name: deploy/dd-daemon-install
+kind: decision
+tags: [deploy, dd-daemon, model, sha256, otool, onnxruntime]
+related: [file:deploy/install.sh, file:deploy/lib/common.sh, file:deploy/test.sh, file:deploy/README.md, file:docs/host.md, file:models/MODELS.md]
+created: 2026-12-04T02:46:39.095Z
+updated: 2026-12-04T02:46:39.095Z
+---
+
+dd-daemon deploy (phase 2 P15, swarm run 20261204-137eb2 task #71, 2026-12-04). deploy/install.sh builds `cargo build --release --locked -p dd-daemon` (after the pnpm builds; cargo and pnpm are both checked before any build) and installs <data_dir>/bin/dd-daemon (0755) and <data_dir>/models/rfdetr-n.onnx (0644), the server's analytics.binary/analytics.model defaults. The model's expected sha256 is read at install time from RFDETR_N_SHA256 in packages/shared/src/server-config.ts (single source; deploy/test.sh fails unless models/MODELS.md's RF-DETR N sha256 and config/server.example.yaml's model_sha256 equal it). The model is checked BEFORE the build (wrong file = no build, nothing written); an installed model with the right hash needs no source (the .onnx is gitignored); `--model FILE` names another source path. Files are copied next to the destination and renamed into place (running daemon keeps its inode), copy re-hashed, idempotent (cmp -s -> "up to date"). The release binary must load only /usr/lib and /System/Library libraries (check_system_linkage via otool -L): ort's download-binaries links ONNX Runtime statically on macOS (prebuilt cached in ~/Library/Caches/ort.pyke.io, ~80 MB), so no dylib is shipped; a dynamic onnxruntime or Homebrew lib makes install.sh refuse. Helpers live in deploy/lib/common.sh (sha256_of, install_file, rfdetr_n_sha256, check_system_linkage) so deploy/test.sh tests them directly (stub otool via PATH). The daemon has no plist: the server supervises it; its per-start token stays env-only (nothing in deploy/ carries it). Docs: deploy/README.md "Vision daemon (dd-daemon)", docs/host.md "Memory and CPU for the vision daemon" (peak ~2 GB cold CoreML compile / ~1.8 GB warm start, ~0.7 GB steady for 2 cams; 8 GB Macs: watch memory pressure, fall back to execution_provider cpu).

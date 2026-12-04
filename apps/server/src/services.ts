@@ -1,5 +1,6 @@
 import type { DbHandle } from "@doggodash/db";
 import type { CameraConfig, ServerConfig, ServerDataPaths } from "@doggodash/shared";
+import { type AnalyticsService, createAnalytics } from "./analytics/index.js";
 import { type AuthService, createAuth } from "./auth/index.js";
 import { type BackupService, createBackup } from "./backup/index.js";
 import type { SettingsStore } from "./config.js";
@@ -64,6 +65,7 @@ export interface Areas {
   ptz: PtzService;
   live: LiveService;
   talkback: TalkbackService;
+  analytics: AnalyticsService;
 }
 
 export type AreaName = keyof Areas;
@@ -73,7 +75,7 @@ export type Services = Core & Areas;
 
 /**
  * Start order (design-1): go2rtc must be up before the recorders, timers after them; HTTP
- * listens after all of these.
+ * listens after all of these. Analytics last: it needs go2rtc and is not on the critical path.
  */
 export const START_ORDER: readonly AreaName[] = [
   "notify",
@@ -88,15 +90,18 @@ export const START_ORDER: readonly AreaName[] = [
   "ptz",
   "live",
   "talkback",
+  "analytics",
 ];
 
 /**
- * Stop order after HTTP has stopped accepting: client sessions first, then timers, then the
- * recorders (ffmpeg finalises the open segment, the last one is indexed) and go2rtc last.
+ * Stop order after HTTP has stopped accepting: client sessions first, then the vision daemon,
+ * then timers, then the recorders (ffmpeg finalises the open segment, the last one is indexed)
+ * and go2rtc last.
  */
 export const STOP_ORDER: readonly AreaName[] = [
   "live",
   "talkback",
+  "analytics",
   "ptz",
   "playback",
   "system",
@@ -121,7 +126,10 @@ export function createAreas(core: Core): Areas {
   const playback = createPlayback(core);
   const ptz = createPtz(core);
   const live = createLive({ ...core, go2rtc });
-  const talkback = createTalkback({ ...core, go2rtc, live });
+  const analytics = createAnalytics({ ...core, go2rtc, ptz });
+  // Talk-back pauses analytics on its camera before freeing the sub stream (design-3 s13).
+  const talkbackDeps = { ...core, go2rtc, live, analytics };
+  const talkback = createTalkback(talkbackDeps);
   const system = createSystem({
     ...core,
     go2rtc,
@@ -145,6 +153,7 @@ export function createAreas(core: Core): Areas {
     ptz,
     live,
     talkback,
+    analytics,
   };
 }
 

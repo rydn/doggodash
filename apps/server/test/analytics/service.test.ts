@@ -1,0 +1,594 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  analyticsCoverage,
+  cameraPoseLog,
+  cameraPresets,
+  detectionSettings,
+  tracks,
+  zones,
+} from "@doggodash/db";
+import { analyticsStatusSchema, type ServerEvent } from "@doggodash/shared";
+import { configUpdateSchema } from "@doggodash/shared/daemon";
+import { asc, eq } from "drizzle-orm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type AnalyticsOptions,
+  type AnalyticsService,
+  createAnalytics,
+  type DaemonConfigFile,
+  PAUSE_FOR_TALK_MAX_MS,
+} from "../../src/analytics/index.js";
+import { reconcileCameras } from "../../src/cameras/reconcile.js";
+import type { PoseChange } from "../../src/ptz/index.js";
+import type { Services } from "../../src/services.js";
+import { readPidFile } from "../../src/supervisor/pidfiles.js";
+import { tempDir, testServices } from "../helpers.js";
+import {
+  cameraState,
+  FakeDaemon,
+  type FakeDaemonOptions,
+  fakeDaemonSpawn,
+  health,
+  trackEnd,
+  trackStart,
+  waitFor,
+} from "./fake-daemon.js";
+
+const BOTH = [
+  { cameraId: "fake-1", state: "analysing" as const },
+  { cameraId: "fake-2", state: "analysing" as const },
+];
+
+/** PtzService's analytics side; like CameraPtz it logs the pose row before announcing a change. */
+function fakePtz(services: Services) {
+  const listeners = new Set<(change: PoseChange) => void>();
+  const moving = new Set<string>();
+  return {
+    isMoving: (cameraId: string) => moving.has(cameraId),
+    onPoseChange(listener: (change: PoseChange) => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emit(change: Omit<PoseChange, "position">) {
+      if (change.moving) moving.add(change.cameraId);
+      else moving.delete(change.cameraId);
+      services.db.db
+        .insert(cameraPoseLog)
+        .values({
+          cameraId: change.cameraId,
+          tsMs: Date.now(),
+          event: change.moving ? "move_start" : "move_end",
+          presetId: change.presetId,
+          source: "user",
+        })
+        .run();
+      for (const listener of listeners) listener({ ...change, position: null });
+    },
+  };
+}
+
+interface Harness {
+  dir: string;
+  services: Services;
+  analytics: AnalyticsService;
+  daemon: FakeDaemon;
+  spawn: ReturnType<typeof fakeDaemonSpawn>;
+  ptz: ReturnType<typeof fakePtz>;
+  events: ServerEvent[];
+  binary: string;
+  model: string;
+  configFile: string;
+  readConfig(): DaemonConfigFile;
+  cleanup(): Promise<void>;
+}
+
+const open: Harness[] = [];
+
+async function harness(
+  options: {
+    binary?: boolean;
+    model?: boolean;
+    enabled?: boolean;
+    analytics?: AnalyticsOptions;
+    daemon?: FakeDaemonOptions;
+  } = {},
+): Promise<Harness> {
+  const { dir, cleanup } = tempDir("dd-analytics-");
+  const daemon = await FakeDaemon.start({ cameras: BOTH, ...options.daemon });
+  const binary = join(dir, "bin", "dd-daemon");
+  const model = join(dir, "models", "rfdetr-n.onnx");
+  if (options.binary !== false) {
+    mkdirSync(join(dir, "bin"), { recursive: true });
+    writeFileSync(binary, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  if (options.model !== false) {
+    mkdirSync(join(dir, "models"), { recursive: true });
+    writeFileSync(model, "not really a model");
+  }
+  const services = testServices(dir, {
+    extraServerYaml: `analytics:
+  enabled: ${options.enabled ?? true}
+  binary: ${binary}
+  model: ${model}
+  port: ${daemon.port}
+`,
+  });
+  reconcileCameras(services.db.db, services.cameras, Date.now());
+  const ptz = fakePtz(services);
+  const spawn = fakeDaemonSpawn(daemon);
+  const events: ServerEvent[] = [];
+  services.events.subscribe((event) => events.push(event));
+  const analytics = createAnalytics(
+    { ...services, ptz },
+    {
+      spawn: spawn.spawn,
+      tickMs: 25,
+      watchdogIntervalMs: 50,
+      pauseMaxMs: 300,
+      daemonDownAfterMs: 100,
+      backoff: { initialMs: 20, maxMs: 100 },
+      client: { backoff: { initialMs: 20, maxMs: 100 }, ackIntervalMs: 20 },
+      ...options.analytics,
+    },
+  );
+  const configFile = join(services.paths.runDir, "dd-daemon.json");
+  const h: Harness = {
+    dir,
+    services,
+    analytics,
+    daemon,
+    spawn,
+    ptz,
+    events,
+    binary,
+    model,
+    configFile,
+    readConfig: () => JSON.parse(readFileSync(configFile, "utf8")) as DaemonConfigFile,
+    async cleanup() {
+      await analytics.stop();
+      await services.scheduler.stop();
+      services.db.sqlite.close();
+      await daemon.close();
+      cleanup();
+    },
+  };
+  open.push(h);
+  return h;
+}
+
+async function running(h: Harness): Promise<void> {
+  await h.analytics.start();
+  await waitFor(() => h.analytics.analyticsStatus().state === "running", 3000, "running");
+}
+
+function coverageRows(h: Harness, cameraId: string) {
+  return h.services.db.db
+    .select({ state: analyticsCoverage.state, startMs: analyticsCoverage.startMs })
+    .from(analyticsCoverage)
+    .where(eq(analyticsCoverage.cameraId, cameraId))
+    .orderBy(asc(analyticsCoverage.id))
+    .all();
+}
+
+afterEach(async () => {
+  for (const h of open.splice(0)) await h.cleanup();
+});
+
+describe("analytics supervision", () => {
+  it("is degraded without the binary or the model, and launches once both exist", async () => {
+    const h = await harness({ binary: false, model: false });
+    const secretsBefore = h.services.secrets.values.length;
+    await h.analytics.start();
+    expect(h.analytics.status()).toEqual({
+      name: "analytics",
+      state: "degraded",
+      detail: "dd-daemon binary (analytics.binary) and model file (analytics.model) not found",
+    });
+    const status = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(status.state).toBe("degraded");
+    expect(status.cameras.map((c) => c.cameraId)).toEqual(["fake-1", "fake-2"]);
+    expect(h.spawn.calls).toEqual([]);
+    expect(existsSync(h.configFile)).toBe(false);
+    expect(h.services.secrets.values).toHaveLength(secretsBefore);
+    expect(h.analytics.processStatus()).toBeNull();
+
+    mkdirSync(join(h.dir, "bin"), { recursive: true });
+    writeFileSync(h.binary, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await waitFor(() => h.analytics.status().detail?.startsWith("model file"), 3000, "model only");
+    mkdirSync(join(h.dir, "models"), { recursive: true });
+    writeFileSync(h.model, "x");
+    await waitFor(() => h.analytics.analyticsStatus().state === "running", 3000, "launched");
+    expect(h.spawn.calls).toHaveLength(1);
+    expect(h.events).toContainEqual({ type: "analytics.status", state: "running", detail: null });
+  });
+
+  it("stays off when analytics is disabled in the config", async () => {
+    const h = await harness({ enabled: false });
+    await h.analytics.start();
+    expect(h.analytics.status()).toMatchObject({ state: "stopped" });
+    expect(h.analytics.analyticsStatus().state).toBe("disabled");
+    expect(h.spawn.calls).toEqual([]);
+  });
+
+  it("runs the daemon with the token only in its env, a pidfile and a 0600 config file", async () => {
+    const h = await harness();
+    await running(h);
+    const [call] = h.spawn.calls;
+    expect(call?.command).toBe(h.binary);
+    expect(call?.args).toEqual(["--config", h.configFile]);
+    const token = call?.env?.["DD_DAEMON_TOKEN"] ?? "";
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(call?.args.join(" ")).not.toContain(token);
+    // Registered for redaction once it is handed out.
+    expect(h.services.secrets.values).toContain(token);
+    expect(h.services.secrets.redact(`token=${token}`)).not.toContain(token);
+    // The fake daemon only accepted requests with that bearer: health probes and the socket.
+    expect(h.daemon.upgrades[0]?.authorization).toBe(`Bearer ${token}`);
+    await waitFor(() => h.daemon.healthHits >= 2, 3000, "watchdog probes");
+    expect(h.daemon.refused).toEqual([]);
+
+    expect(statSync(h.configFile).mode & 0o777).toBe(0o600);
+    const text = readFileSync(h.configFile, "utf8");
+    expect(text).not.toContain(token);
+    expect(text).not.toContain("devpass-secret");
+    const file = h.readConfig();
+    expect(file.listen).toEqual({ host: "127.0.0.1", port: h.daemon.port });
+    expect(file.model.path).toBe(h.model);
+    expect(file.runtime.cameras.map((c) => c.inputUrl)).toEqual([
+      "rtsp://127.0.0.1:28554/fake-1_sub?video",
+      "rtsp://127.0.0.1:28554/fake-2_sub?video",
+    ]);
+    expect(configUpdateSchema.safeParse(file.runtime).success).toBe(true);
+
+    const pid = readPidFile(join(h.services.paths.runDir, "dd-daemon.pid"));
+    expect(pid).toEqual({ pid: h.spawn.last()?.pid, command: h.binary });
+    expect(h.analytics.processStatus()).toMatchObject({ name: "dd-daemon", state: "running" });
+
+    // After the hello: the full config, then the status shows the daemon.
+    const [config] = h.daemon.messages("config");
+    expect(config).toMatchObject({ type: "config", rev: file.runtime.rev });
+    const status = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(status.daemon).toMatchObject({ bootId: h.daemon.bootId, protocolVersion: 1 });
+    expect(status.model).toEqual({ name: "rfdetr-n", sha256: "a".repeat(64), inputSize: 384 });
+    expect(status.cameras[0]).toMatchObject({
+      cameraId: "fake-1",
+      enabled: true,
+      state: "analysing",
+    });
+    expect(h.analytics.status()).toEqual({ name: "analytics", state: "running", detail: null });
+  });
+
+  it("restarts a crashed daemon and reconnects to the new boot", async () => {
+    const h = await harness();
+    await running(h);
+    const firstBoot = h.daemon.bootId;
+    h.spawn.last()?.crash();
+    await waitFor(() => h.spawn.calls.length === 2, 3000, "respawn");
+    await waitFor(
+      () =>
+        h.analytics.analyticsStatus().daemon?.bootId !== firstBoot &&
+        h.analytics.analyticsStatus().state === "running",
+      3000,
+      "the new boot",
+    );
+    expect(h.events.map((e) => (e.type === "analytics.status" ? e.state : null))).toContain(
+      "disconnected",
+    );
+  });
+
+  it("reports a protocol mismatch as an error and sends the daemon nothing", async () => {
+    const h = await harness({ daemon: { protocolVersion: 2 } });
+    await h.analytics.start();
+    await waitFor(() => h.analytics.analyticsStatus().state === "error", 3000, "error");
+    expect(h.analytics.analyticsStatus().detail).toMatch(/protocol mismatch/);
+    expect(h.analytics.status().state).toBe("error");
+    expect(h.daemon.received).toEqual([]);
+  });
+
+  it("reports a daemon without a usable model as an error", async () => {
+    const h = await harness({
+      daemon: { ep: { active: "none", coreml: "off", error: "model hash mismatch" } },
+    });
+    await h.analytics.start();
+    await waitFor(() => h.analytics.analyticsStatus().state === "error", 3000, "error");
+    expect(h.analytics.analyticsStatus().detail).toBe("dd-daemon: model hash mismatch");
+  });
+
+  it("stops the daemon with SIGTERM and closes the coverage rows", async () => {
+    const h = await harness();
+    await running(h);
+    await h.analytics.stop();
+    expect(h.spawn.last()?.signals).toEqual(["SIGTERM"]);
+    expect(h.analytics.status()).toEqual({ name: "analytics", state: "stopped", detail: null });
+    expect(existsSync(join(h.services.paths.runDir, "dd-daemon.pid"))).toBe(false);
+    const rows = coverageRows(h, "fake-1");
+    expect(rows.map((r) => r.state)).toEqual(["analysing"]);
+  });
+});
+
+describe("analytics ingest and coverage", () => {
+  it("stores tracks, emits their events and acks them", async () => {
+    const h = await harness();
+    await running(h);
+    const id = randomUUID();
+    const start = Date.now();
+    const [, end] = [
+      ...h.daemon.send(trackStart(id, "fake-1", start)),
+      ...h.daemon.send(trackEnd(id, start + 5000)),
+    ];
+    await waitFor(() => h.daemon.ackedSeq === end?.seq, 3000, "ack");
+    const row = h.services.db.db.select().from(tracks).where(eq(tracks.uuid, id)).get();
+    expect(row).toMatchObject({ cameraId: "fake-1", endReason: "lost", bootId: h.daemon.bootId });
+    expect(h.events).toContainEqual({
+      type: "track.started",
+      cameraId: "fake-1",
+      trackId: row?.id,
+      class: "dog",
+      startMs: start,
+    });
+    expect(h.events).toContainEqual({ type: "track.ended", cameraId: "fake-1", trackId: row?.id });
+  });
+
+  it("closes the tracks of a previous daemon run once the new one is live", async () => {
+    const h = await harness();
+    const t0 = Date.now() - 60_000;
+    const stale = h.services.db.db
+      .insert(tracks)
+      .values({
+        uuid: randomUUID(),
+        cameraId: "fake-2",
+        class: "dog",
+        bootId: "old-boot",
+        startMs: t0,
+        lastSeenMs: t0 + 4000,
+        maxScore: 0.9,
+        bestTsMs: t0,
+        bestX: 0.1,
+        bestY: 0.1,
+        bestW: 0.1,
+        bestH: 0.1,
+        createdMs: t0,
+      })
+      .returning({ id: tracks.id })
+      .get();
+    await running(h);
+    // Still open during the replay; closed on the first live message.
+    expect(h.services.db.db.select().from(tracks).get()?.endMs).toBeNull();
+    h.daemon.send(health(BOTH));
+    await waitFor(
+      () => h.services.db.db.select().from(tracks).get()?.endReason === "daemon_restart",
+      3000,
+      "close-out",
+    );
+    expect(h.services.db.db.select().from(tracks).get()?.endMs).toBe(t0 + 4000);
+    expect(h.events).toContainEqual({ type: "track.ended", cameraId: "fake-2", trackId: stale.id });
+  });
+
+  it("records coverage from camera states and marks cameras daemon_down while it is gone", async () => {
+    const h = await harness({ analytics: { backoff: { initialMs: 10_000, maxMs: 10_000 } } });
+    await running(h);
+    h.daemon.send(cameraState("fake-1", "stream_error", "Failed reading RTSP data"));
+    await waitFor(() => coverageRows(h, "fake-1").length === 2, 3000, "stream_error row");
+    const status = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(status.cameras[0]).toMatchObject({
+      state: "stream_error",
+      reason: "Failed reading RTSP data",
+    });
+    h.spawn.last()?.crash();
+    await waitFor(
+      () => coverageRows(h, "fake-2").at(-1)?.state === "daemon_down",
+      3000,
+      "daemon_down",
+    );
+    expect(coverageRows(h, "fake-1").map((r) => r.state)).toEqual([
+      "analysing",
+      "stream_error",
+      "daemon_down",
+    ]);
+    expect(h.analytics.status()).toMatchObject({ state: "degraded" });
+    const down = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(down).toMatchObject({ state: "disconnected", daemon: null, ep: null });
+    expect(down.cameras[0]).toMatchObject({ state: null, health: null });
+  });
+
+  it("reports health per camera and today's coverage", async () => {
+    const h = await harness();
+    await running(h);
+    h.daemon.send(health(BOTH));
+    await waitFor(() => h.analytics.daemonHealth() !== null, 3000, "health");
+    const status = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(status.rssBytes).toBe(250_000_000);
+    expect(status.spool).toEqual({ bytes: 0, oldestMs: null, droppedUpdates: 0 });
+    expect(status.cameras[1]?.health).toMatchObject({
+      fpsIn: 10,
+      fpsInferred: 5,
+      framesDropped: 3,
+    });
+    expect(status.cameras[1]?.coverageToday).toBeGreaterThanOrEqual(0);
+    expect(status.lastHealthMs).not.toBeNull();
+  });
+
+  it("measures 'analysed today' from the host's local midnight, not UTC", async () => {
+    const h = await harness();
+    await running(h);
+    const realNow = h.services.clock.now;
+    vi.stubEnv("TZ", "Pacific/Auckland"); // UTC+12 in June
+    try {
+      const now = Date.UTC(2026, 5, 15, 6, 0, 0); // 18:00 local; local midnight is 12:00Z the day before
+      const localMidnight = Date.UTC(2026, 5, 14, 12, 0, 0);
+      h.services.clock.now = () => now;
+      h.services.db.db
+        .insert(analyticsCoverage)
+        .values({
+          cameraId: "fake-1",
+          startMs: localMidnight,
+          endMs: localMidnight + 9 * 3_600_000,
+          state: "analysing",
+        })
+        .run();
+      const cam = h.analytics.analyticsStatus().cameras.find((c) => c.cameraId === "fake-1");
+      expect(cam?.coverageToday).toBeCloseTo(0.5, 5);
+    } finally {
+      h.services.clock.now = realNow;
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("analytics config, poses and talk-back", () => {
+  it("forwards PTZ poses and keeps them in the config file", async () => {
+    const h = await harness();
+    await running(h);
+    const configs = h.daemon.messages("config").length;
+    const door = h.services.db.db
+      .insert(cameraPresets)
+      .values({ cameraId: "fake-1", onvifToken: "1", name: "door", createdMs: 1, updatedMs: 1 })
+      .returning({ id: cameraPresets.id })
+      .get();
+    h.ptz.emit({ cameraId: "fake-1", moving: true, presetId: null });
+    h.ptz.emit({ cameraId: "fake-1", moving: false, presetId: door.id });
+    await waitFor(() => h.daemon.messages("pose").length === 2, 3000, "poses");
+    expect(h.daemon.messages("pose")).toEqual([
+      { type: "pose", cameraId: "fake-1", moving: true, presetId: null, poseEpoch: 1 },
+      { type: "pose", cameraId: "fake-1", moving: false, presetId: door.id, poseEpoch: 2 },
+    ]);
+    expect(h.readConfig().runtime.cameras[0]?.pose).toEqual({
+      moving: false,
+      presetId: door.id,
+      poseEpoch: 2,
+    });
+    // Poses have their own message: no new config revision for them.
+    expect(h.daemon.messages("config")).toHaveLength(configs);
+
+    // PTZ logs its startup pose without a pose change: the tick picks it up.
+    const preset = h.services.db.db
+      .insert(cameraPresets)
+      .values({ cameraId: "fake-2", onvifToken: "2", name: "garden", createdMs: 1, updatedMs: 1 })
+      .returning({ id: cameraPresets.id })
+      .get();
+    h.services.db.db
+      .insert(cameraPoseLog)
+      .values({
+        cameraId: "fake-2",
+        tsMs: Date.now(),
+        event: "startup",
+        presetId: preset.id,
+        source: "system",
+      })
+      .run();
+    await waitFor(
+      () => h.daemon.messages("pose").find((p) => p.cameraId === "fake-2"),
+      3000,
+      "reconciled pose",
+    );
+    expect(h.daemon.messages("pose").at(-1)).toEqual({
+      type: "pose",
+      cameraId: "fake-2",
+      moving: false,
+      presetId: preset.id,
+      poseEpoch: 1,
+    });
+  });
+
+  it("sends settings, zone and detection changes as a new config revision", async () => {
+    const h = await harness();
+    await running(h);
+    const rev = () => h.daemon.messages("config").at(-1)?.rev ?? 0;
+    const first = rev();
+    h.services.settings.patch({ analytics: { threshold: 0.9 } });
+    await waitFor(() => rev() === first + 1, 3000, "settings revision");
+    expect(h.daemon.messages("config").at(-1)?.settings.threshold).toBe(0.9);
+
+    const now = Date.now();
+    h.services.db.db
+      .insert(zones)
+      .values({
+        cameraId: "fake-1",
+        name: "bed",
+        kind: "include",
+        polygon: "[[0.1,0.1],[0.5,0.1],[0.3,0.4]]",
+        createdMs: now,
+        updatedMs: now,
+      })
+      .run();
+    h.services.db.db
+      .insert(detectionSettings)
+      .values({ cameraId: "fake-2", enabled: false, overrides: '{"minScore":0.6}', updatedMs: now })
+      .run();
+    h.analytics.reloadConfig();
+    await waitFor(() => rev() === first + 2, 3000, "zone revision");
+    const config = h.daemon.messages("config").at(-1);
+    expect(config?.zones.map((z) => z.cameraId)).toEqual(["fake-1"]);
+    expect(config?.cameras[1]).toMatchObject({ enabled: false, detection: { minScore: 0.6 } });
+    expect(h.readConfig().runtime.rev).toBe(first + 2);
+    // Nothing changed: no new revision.
+    h.analytics.reloadConfig();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rev()).toBe(first + 2);
+    expect(analyticsStatusSchema.parse(h.analytics.analyticsStatus()).cameras[1]?.enabled).toBe(
+      false,
+    );
+  });
+
+  it("pauses for talk-back until the daemon confirms, and resumes", async () => {
+    const h = await harness({ daemon: { pauseReplyMs: 50 } });
+    await running(h);
+    const t0 = Date.now();
+    await h.analytics.pauseForTalk("fake-1");
+    const waited = Date.now() - t0;
+    expect(waited).toBeGreaterThanOrEqual(40);
+    expect(waited).toBeLessThan(300);
+    expect(h.daemon.messages("pause")).toMatchObject([{ cameraId: "fake-1", reason: "talk" }]);
+    expect(h.analytics.isPaused("fake-1")).toBe(true);
+    // In the file too, so a daemon restarted during the talk leaves the sub stream alone.
+    expect(h.readConfig().runtime.cameras[0]?.paused).toBe(true);
+    await waitFor(() => coverageRows(h, "fake-1").at(-1)?.state === "paused_talk", 3000, "gap");
+
+    h.analytics.resume("fake-1");
+    await waitFor(() => h.daemon.messages("resume").length === 1, 3000, "resume");
+    expect(h.analytics.isPaused("fake-1")).toBe(false);
+    expect(h.readConfig().runtime.cameras[0]?.paused).toBe(false);
+    await waitFor(() => coverageRows(h, "fake-1").at(-1)?.state === "analysing", 3000, "back");
+  });
+
+  it("gives up waiting for the pause after the cap", async () => {
+    expect(PAUSE_FOR_TALK_MAX_MS).toBe(2000);
+    const h = await harness({ daemon: { pauseReplyMs: null } });
+    await running(h);
+    const t0 = Date.now();
+    await h.analytics.pauseForTalk("fake-2");
+    const waited = Date.now() - t0;
+    expect(waited).toBeGreaterThanOrEqual(290);
+    expect(waited).toBeLessThan(1500);
+    expect(h.analytics.isPaused("fake-2")).toBe(true);
+  });
+
+  it("does not wait when the daemon is not connected", async () => {
+    const h = await harness({ model: false });
+    await h.analytics.start();
+    const t0 = Date.now();
+    await h.analytics.pauseForTalk("fake-1");
+    expect(Date.now() - t0).toBeLessThan(50);
+    expect(h.analytics.isPaused("fake-1")).toBe(true);
+    h.analytics.resume("fake-1");
+    expect(h.analytics.isPaused("fake-1")).toBe(false);
+    // Unknown cameras are ignored.
+    await h.analytics.pauseForTalk("nope");
+    expect(h.analytics.isPaused("nope")).toBe(false);
+  });
+
+  it("releases a waiting pause when the connection drops", async () => {
+    const h = await harness({ daemon: { pauseReplyMs: null }, analytics: { pauseMaxMs: 5000 } });
+    await running(h);
+    const t0 = Date.now();
+    const pause = h.analytics.pauseForTalk("fake-1");
+    await waitFor(() => h.daemon.messages("pause").length === 1, 3000, "pause sent");
+    h.daemon.disconnect();
+    await pause;
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});

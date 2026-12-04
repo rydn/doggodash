@@ -47,17 +47,24 @@ describe("migrations", () => {
     );
     expect(user.map((t) => t.name).sort()).toEqual(
       [
+        "analytics_coverage",
         "audit_log",
         "camera_pose_log",
         "camera_presets",
         "camera_streams",
         "cameras",
+        "detection_settings",
+        "events_in",
         "notifications",
         "recording_segments",
         "sessions",
         "settings",
         "stream_health",
+        "track_samples",
+        "track_zones",
+        "tracks",
         "users",
+        "zones",
       ].sort(),
     );
     for (const t of user)

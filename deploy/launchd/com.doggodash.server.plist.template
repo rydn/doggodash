@@ -3,7 +3,7 @@
 <!--
   DoggoDash server (LaunchAgent of the auto-login user). Rendered by deploy/install.sh; the
   placeholders are filled there and the result never goes back into the repo.
-  The server supervises go2rtc and the ffmpeg recorders itself, so they have no plists.
+  The server supervises go2rtc, the ffmpeg recorders and dd-daemon itself, so they have no plists.
 -->
 <plist version="1.0">
 <dict>
@@ -38,7 +38,7 @@
   <integer>10</integer>
   <key>ProcessType</key>
   <string>Standard</string>
-  <!-- Shutdown stops recorders (5 s each to finalise a segment), go2rtc and the database. -->
+  <!-- Shutdown stops dd-daemon, the recorders (5 s each to finalise a segment), go2rtc and the database. -->
   <key>ExitTimeOut</key>
   <integer>30</integer>
   <!-- launchd's default soft limit of 256 open files is too low for recorders plus clients. -->

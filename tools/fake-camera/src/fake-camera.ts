@@ -41,6 +41,8 @@ export interface FakeCameraOptions {
   /** Seconds the fake ONVIF clock is off (default 6 days, like the measured cameras). */
   clockSkewS?: number;
   go2rtcLogLevel?: "trace" | "debug" | "info" | "warn" | "error";
+  /** The dog-walk scene (scenes.ts) with this photo (fixtures.ts), on fake-1 unless `cameras`. */
+  dogWalk?: { image: string; cameras?: string[] };
   log?: (line: string) => void;
 }
 
@@ -121,7 +123,11 @@ async function consumerCount(apiPort: number, stream: string): Promise<number> {
 export async function startFakeCamera(options: FakeCameraOptions = {}): Promise<FakeCamera> {
   const log = options.log ?? ((line: string) => console.log(line));
   const ports: FakePorts = { ...DEFAULT_PORTS, ...options.ports };
-  const cameras = fakeCameras({ light: options.light ?? false, ports });
+  const cameras = fakeCameras({
+    light: options.light ?? false,
+    ports,
+    ...(options.dogWalk ? { dogWalk: options.dogWalk } : {}),
+  });
   const go2rtcBin =
     options.go2rtcBin ??
     process.env["FAKE_CAMERA_GO2RTC"] ??

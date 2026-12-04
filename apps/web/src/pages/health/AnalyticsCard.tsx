@@ -1,0 +1,218 @@
+// Analytics card of the health page: the vision daemon's state, execution provider, model and
+// outbox, and per camera what the daemon reports (state, frame rates, inference time, today's
+// coverage). Polled every 10 s (the daemon's health interval); the SSE analytics.status event
+// invalidates it sooner.
+import {
+  type AnalyticsCameraState,
+  type AnalyticsCameraStatus,
+  type AnalyticsState,
+  type AnalyticsStatus,
+  apiRoutes,
+  type CameraSummary,
+} from "@doggodash/shared/api";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { apiRequest, errorMessage } from "../../api/client.js";
+import { formatBytes, formatDateTime, formatDuration } from "../storage/format.js";
+import common from "../storage/Storage.module.css";
+import styles from "./Health.module.css";
+
+export const analyticsKeys = {
+  status: () => ["analytics", "status"] as const,
+};
+
+export const analyticsStatusQuery = () =>
+  queryOptions({
+    queryKey: analyticsKeys.status(),
+    queryFn: ({ signal }) => apiRequest(apiRoutes.analytics.status, { signal }),
+    refetchInterval: 10_000,
+  });
+
+type Tone = "ok" | "warn" | "bad" | "muted";
+
+const STATE_TONE: Record<AnalyticsState, Tone> = {
+  running: "ok",
+  starting: "muted",
+  disconnected: "warn",
+  degraded: "warn",
+  error: "bad",
+  disabled: "muted",
+};
+
+const STATE_LABEL: Record<AnalyticsState, string> = {
+  running: "running",
+  starting: "starting",
+  disconnected: "disconnected",
+  degraded: "degraded",
+  error: "error",
+  disabled: "turned off",
+};
+
+const CAMERA_TONE: Record<AnalyticsCameraState, Tone> = {
+  analysing: "ok",
+  starting: "muted",
+  paused: "muted",
+  ptz_moving: "muted",
+  stream_error: "warn",
+  disabled: "muted",
+  error: "bad",
+};
+
+const CAMERA_LABEL: Record<AnalyticsCameraState, string> = {
+  analysing: "analysing",
+  starting: "starting",
+  paused: "paused",
+  ptz_moving: "PTZ moving",
+  stream_error: "stream error",
+  disabled: "off",
+  error: "error",
+};
+
+/** "CoreML", "CPU (CoreML compiling)", "CPU (CoreML failed: …)". */
+export function describeEp(ep: AnalyticsStatus["ep"]): string {
+  if (!ep) return "-";
+  if (ep.active === "coreml") return "CoreML";
+  if (ep.active === "none") return ep.error ? `none (${ep.error})` : "none";
+  switch (ep.coreml) {
+    case "compiling":
+      return "CPU (CoreML compiling)";
+    case "failed":
+      return ep.error ? `CPU (CoreML failed: ${ep.error})` : "CPU (CoreML failed)";
+    case "ready":
+      return "CPU (CoreML ready)";
+    case "off":
+      return "CPU";
+  }
+}
+
+/** The camera's state with its reason, or why there is none. */
+export function cameraStateText(c: AnalyticsCameraStatus): { text: string; tone: Tone } {
+  if (!c.enabled) return { text: "detection off", tone: "muted" };
+  if (c.state === null) return { text: "not reported yet", tone: "muted" };
+  const label = CAMERA_LABEL[c.state];
+  return { text: c.reason ? `${label} (${c.reason})` : label, tone: CAMERA_TONE[c.state] };
+}
+
+export function formatCoverage(fraction: number | null): string {
+  return fraction === null ? "-" : `${Math.round(fraction * 100)}%`;
+}
+
+function formatMs(ms: number | null): string {
+  return ms === null ? "-" : `${Math.round(ms)} ms`;
+}
+
+function formatAge(ms: number | null, nowMs: number): string {
+  return ms === null ? "-" : `${formatDuration(Math.max(0, nowMs - ms))} ago`;
+}
+
+export function AnalyticsCard({ cameras }: { cameras: readonly CameraSummary[] | undefined }) {
+  const status = useQuery(analyticsStatusQuery());
+  return (
+    <section className={common["card"]} aria-label="Analytics">
+      <h2>Analytics</h2>
+      {status.isPending && <p className={common["muted"]}>Loading…</p>}
+      {status.isError && (
+        <p role="alert" className={common["error"]}>
+          Could not load analytics status: {errorMessage(status.error)}
+        </p>
+      )}
+      {status.data && (
+        <AnalyticsDetails
+          status={status.data}
+          cameras={cameras}
+          nowMs={status.dataUpdatedAt || Date.now()}
+        />
+      )}
+    </section>
+  );
+}
+
+function AnalyticsDetails({
+  status: s,
+  cameras,
+  nowMs,
+}: {
+  status: AnalyticsStatus;
+  cameras: readonly CameraSummary[] | undefined;
+  nowMs: number;
+}) {
+  const nameOf = (id: string) => cameras?.find((c) => c.id === id)?.name ?? id;
+  return (
+    <>
+      <p>
+        <span className={styles["state"]} data-tone={STATE_TONE[s.state]}>
+          {STATE_LABEL[s.state]}
+        </span>{" "}
+        <span className={common["muted"]}>since {formatDateTime(s.sinceMs)}</span>
+      </p>
+      {s.detail && <p className={common["muted"]}>{s.detail}</p>}
+      <dl className={common["facts"]}>
+        <dt>Daemon</dt>
+        <dd>
+          {s.daemon
+            ? `${s.daemon.version}, protocol ${s.daemon.protocolVersion}, connected ${formatDateTime(s.daemon.connectedSinceMs)}`
+            : "not connected"}
+        </dd>
+        <dt>Inference</dt>
+        <dd>{describeEp(s.ep)}</dd>
+        <dt>Model</dt>
+        <dd>
+          {s.model
+            ? `${s.model.name} (${s.model.inputSize} px, sha256 ${s.model.sha256.slice(0, 12)}…)`
+            : "-"}
+        </dd>
+        <dt>Memory (RSS)</dt>
+        <dd>{formatBytes(s.rssBytes)}</dd>
+        <dt>Outbox</dt>
+        <dd>
+          {s.spool
+            ? `${formatBytes(s.spool.bytes)}, oldest ${formatDateTime(s.spool.oldestMs)}, ${s.spool.droppedUpdates} position updates dropped`
+            : "-"}
+        </dd>
+        <dt>Last report</dt>
+        <dd>{formatAge(s.lastHealthMs, nowMs)}</dd>
+      </dl>
+
+      {s.cameras.length > 0 && (
+        <div className={styles["scroll"]}>
+          <table className={common["table"]} aria-label="Analytics per camera">
+            <thead>
+              <tr>
+                <th>Camera</th>
+                <th>State</th>
+                <th>Frames in / analysed</th>
+                <th>Dropped / decoder restarts</th>
+                <th>Inference p50 / p95</th>
+                <th>Last frame</th>
+                <th>Analysed today</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.cameras.map((c) => {
+                const state = cameraStateText(c);
+                const h = c.health;
+                return (
+                  <tr key={c.cameraId}>
+                    <td>{nameOf(c.cameraId)}</td>
+                    <td>
+                      <span className={styles["state"]} data-tone={state.tone}>
+                        {state.text}
+                      </span>
+                      {c.sinceMs !== null && (
+                        <div className={common["muted"]}>{formatAge(c.sinceMs, nowMs)}</div>
+                      )}
+                    </td>
+                    <td>{h ? `${h.fpsIn.toFixed(1)} / ${h.fpsInferred.toFixed(1)} fps` : "-"}</td>
+                    <td>{h ? `${h.framesDropped} / ${h.decodeRestarts}` : "-"}</td>
+                    <td>{h ? `${formatMs(h.inferMsP50)} / ${formatMs(h.inferMsP95)}` : "-"}</td>
+                    <td>{formatAge(h?.lastFrameMs ?? null, nowMs)}</td>
+                    <td>{formatCoverage(c.coverageToday)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

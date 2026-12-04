@@ -21,9 +21,11 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 cast_precision_loss = "allow"
 
-# Only what phase 0 uses. ndarray must match the version ort's ndarray feature pulls in
-# (check with `cargo tree -i ndarray`) when the inference bench adds it.
+# Versions checked on crates.io 2026-12-04 (phase 2 design, versions list).
 [workspace.dependencies]
+dd-ingest = { path = "crates/dd-ingest" }
+dd-vision = { path = "crates/dd-vision" }
+
 ort = { version = "=2.0.0-rc.15", default-features = false, features = [
   "std",
   "ndarray",
@@ -33,11 +35,41 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
   "tracing",
   "api-31",
 ] }
+# Must equal the version ort's ndarray feature resolves (`cargo tree -i ndarray`).
+ndarray = "0.17.2"
+# No downloader: ffmpeg comes from the host (Homebrew in production, apt/brew in CI).
+ffmpeg-sidecar = { version = "2.7.1", default-features = false }
+tokio = { version = "1.54.1", features = [
+  "rt-multi-thread",
+  "macros",
+  "net",
+  "sync",
+  "time",
+  "signal",
+  "fs",
+  "io-util",
+] }
+# `ws` brings axum's own tokio-tungstenite (^0.29); never add tokio-tungstenite 0.30 next to it.
+axum = { version = "0.8.9", default-features = false, features = ["ws", "http1", "tokio", "json"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+ts-rs = { version = "12.0.1", features = ["uuid-impl", "serde-compat"] }
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+thiserror = "2.0.21"
+subtle = "2.6.1"
+# 0.10 (not 0.11.3) shares digest 0.10 with axum's sha1, so the graph has one RustCrypto stack.
+sha2 = "0.10.9"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 nix = { version = "0.32.0", default-features = false, features = ["resource"] }
+memory-stats = "1.2.0"
+
+# Test-only. tokio-tungstenite stays on axum's minor so the graph has one copy.
+tempfile = "3.27.0"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+http-body-util = "0.1.5"

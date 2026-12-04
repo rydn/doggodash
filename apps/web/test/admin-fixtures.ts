@@ -1,6 +1,7 @@
 // Fixture responses for the timeline, storage, health and settings pages, parsed with the shared
 // schemas so they cannot drift from the contracts.
 import {
+  defaultAnalyticsSettings,
   type Notification,
   notificationSchema,
   type Settings,
@@ -41,6 +42,7 @@ export function settingsFixture(overrides: Partial<Settings> = {}): Settings {
     minFreeGib: 50,
     minFreePercent: 5,
     notify: { cameraOffline: true, diskLow: true, recorderDegraded: true },
+    analytics: defaultAnalyticsSettings(),
     ...overrides,
   });
 }

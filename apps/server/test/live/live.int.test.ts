@@ -84,7 +84,10 @@ log_level: silent
               : null;
           },
         };
-        return { go2rtc, live, talkback: createTalkback({ ...c, go2rtc, live }), auth };
+        // Not connected: pauseForTalk resolves at once (design-3 s13).
+        const analytics = { pauseForTalk: async () => {}, resume: () => {} };
+        const talkback = createTalkback({ ...c, go2rtc, live, analytics });
+        return { go2rtc, live, talkback, auth };
       },
     });
     Object.assign(services, { config, cameras });

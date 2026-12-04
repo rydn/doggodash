@@ -1,6 +1,6 @@
-// System health: supervised processes (state, restarts, recent log lines), a 24 h minute strip
-// of stream health per camera and stream, and the notifications list (refreshed by the SSE
-// notification.created event).
+// System health: supervised processes (state, restarts, recent log lines), the analytics daemon,
+// a 24 h minute strip of stream health per camera and stream, and the notifications list
+// (refreshed by the SSE notification.created event).
 import {
   apiRoutes,
   type ProcessStatus,
@@ -14,6 +14,7 @@ import { queryKeys } from "../../api/keys.js";
 import { camerasQuery } from "../../api/queries.js";
 import { formatBytes, formatDateTime, formatDuration } from "../storage/format.js";
 import common from "../storage/Storage.module.css";
+import { AnalyticsCard } from "./AnalyticsCard.js";
 import styles from "./Health.module.css";
 
 const MINUTE_MS = 60_000;
@@ -154,6 +155,8 @@ export function HealthPage() {
           </>
         )}
       </section>
+
+      <AnalyticsCard cameras={cameras.data} />
 
       <section className={common["card"]} aria-label="Stream health">
         <h2>Stream health, last 24 hours</h2>

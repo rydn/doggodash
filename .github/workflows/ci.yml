@@ -50,9 +50,31 @@ jobs:
       # rust-toolchain.toml pins the toolchain; this installs it.
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+      # dd-ingest and dd-daemon reader tests decode an ffmpeg lavfi input; they skip without
+      # ffmpeg. Model tests skip too: models are not committed or downloaded in CI.
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - run: ffmpeg -hide_banner -version
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # dd-daemon: CPU EP on ubuntu, CoreML EP compiled in on macOS (target cfg).
+      - run: cargo build -p dd-daemon --locked
       - run: cargo test --workspace --locked
+      # ts-rs regenerates packages/shared/src/daemon/generated during the dd-daemon tests
+      # (.cargo/config.toml); the committed files must match, with no stale ones left over
+      # (same as `pnpm bindings:check`).
+      - name: Daemon protocol bindings are up to date
+        run: |
+          rm -rf packages/shared/src/daemon/generated
+          cargo test -p dd-daemon --locked export_bindings
+          git status --porcelain -- packages/shared/src/daemon/generated | awk '{ print } END { exit NR > 0 }'
 
   deny:
     name: cargo-deny

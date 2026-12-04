@@ -1,0 +1,13 @@
+---
+name: web/events-page-and-timeline-markers
+kind: decision
+tags: [phase2, web, analytics, timeline]
+related: [file:apps/web/src/api/keys.ts, file:apps/web/src/api/events.ts, file:apps/web/src/pages/events/index.tsx, file:apps/web/src/pages/events/filters.ts, file:apps/web/src/pages/events/labels.ts, file:apps/web/src/pages/timeline/timeline-math.ts, file:apps/web/src/pages/timeline/Scrubber.tsx, file:apps/web/src/pages/timeline/index.tsx]
+created: 2026-12-04T01:45:59.206Z
+updated: 2026-12-04T01:45:59.206Z
+---
+
+Phase 2 web events page and timeline marker lane (swarm run 20261204-137eb2, task #65 P12, 2026-12-04, apps/web).
+Query keys (apps/web/src/api/keys.ts): queryKeys.analytics = all ["analytics"], status, zones(cameraId), detection(cameraId) (P13 uses these literal arrays), tracks() ["analytics","tracks"] = prefix of every list (trackList(filters)) and detail (track(id)), markers(cameraId) ["analytics","markers",cameraId] (+ [from,to] in timeline/queries.ts markersQuery). SSE (api/events.ts): analytics.status -> status; track.started/ended -> markers(cameraId) + tracks(); track.thumbnail -> tracks(); EventSource onopen also invalidates analytics.all(). Infinite list refetch is safe with keyset cursors because TanStack v5 recomputes page params from the fresh pages.
+/events route: filters live in the URL search (camera, class, from/to = inclusive LOCAL day keys, zone (only with camera, include zones only), minDuration seconds, track = open drawer), parsed leniently by parseEventsSearch (bad values dropped); trackFilterQuery maps them to GET /api/analytics/tracks (from = local day start, to = local day end). Page size 48, IntersectionObserver sentinel plus a "Load more" button. Card "Play" and drawer "Play from" link to /timeline/$cameraId?t=startMs - TRACK_PLAY_PREROLL_MS.
+Timeline marker lane (Scrubber.tsx, pure math appended to timeline-math.ts, existing functions untouched): markerBlocks per class in MARKER_CLASS_ORDER (bird, cat, person, dog: dog drawn last and wins hit tests), min 2 px, same-class blocks < 2 px apart merge; open tracks run to now. analyticsOffSpans hatches every non-"analysing" coverage state plus time with no coverage ("unknown"), only up to now; the newest analysing row counts up to now if it ended within COVERAGE_GRACE_MS (2 min; the server extends the open row every 60 s). Clicking a block seeks to markerSeekMs = start - 5 s clamped to the day; "Previous/Next event" buttons (adjacentMarker, 1 s "here" tolerance) give keyboard access. Markers query refetches every 60 s while the day includes now. Class colours/labels and off-state labels live in apps/web/src/pages/events/labels.ts (shared with the timeline).

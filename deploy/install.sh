@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds DoggoDash and installs it as LaunchAgents of the current (auto-login) user.
-# Re-running it upgrades in place: the agents are reloaded with the new build.
+# Builds DoggoDash (web app, server, dd-daemon) and installs it as LaunchAgents of the current
+# (auto-login) user. Re-running it upgrades in place: the agents are reloaded with the new build.
 #
 # Usage: deploy/install.sh [options]
 #   --data-dir DIR          server data dir; must match data_dir in the server config
@@ -10,7 +10,9 @@
 #   --server-config FILE    default: <repo>/config/server.local.yaml
 #   --cameras FILE          default: <repo>/config/cameras.local.yaml
 #   --node PATH             Node 26 binary (default: node on PATH)
-#   --skip-build            install the existing build
+#   --model FILE            RF-DETR N model to install as <data dir>/models/rfdetr-n.onnx; its
+#                           sha256 must be RFDETR_N_SHA256 (default: <repo>/models/rfdetr-n.onnx)
+#   --skip-build            install the existing build (including target/release/dd-daemon)
 #   --ntfy                  also install the ntfy agent; needs --ntfy-base-url
 #   --ntfy-bin PATH         default: ntfy on PATH
 #   --ntfy-base-url URL     the URL phones use, e.g. https://<mac>.<tailnet>.ts.net:8443
@@ -35,6 +37,7 @@ log_dir="$HOME/Library/Logs/DoggoDash"
 server_config="$REPO/config/server.local.yaml"
 cameras="$REPO/config/cameras.local.yaml"
 node=""
+model="$REPO/models/rfdetr-n.onnx"
 skip_build=0
 with_ntfy=0
 ntfy_bin=""
@@ -44,7 +47,7 @@ ntfy_token_file=""
 with_newsyslog=0
 render_only=""
 
-usage() { sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -55,6 +58,7 @@ while [ $# -gt 0 ]; do
   --server-config) need_arg "$1" $# && server_config="$2" && shift 2 ;;
   --cameras) need_arg "$1" $# && cameras="$2" && shift 2 ;;
   --node) need_arg "$1" $# && node="$2" && shift 2 ;;
+  --model) need_arg "$1" $# && model="$2" && shift 2 ;;
   --skip-build) skip_build=1 && shift ;;
   --ntfy) with_ntfy=1 && shift ;;
   --ntfy-bin) need_arg "$1" $# && ntfy_bin="$2" && shift 2 ;;
@@ -75,10 +79,16 @@ data_dir="$(abs_path "$data_dir")"
 log_dir="$(abs_path "$log_dir")"
 server_config="$(abs_path "$server_config")"
 cameras="$(abs_path "$cameras")"
+model="$(abs_path "$model")"
 for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_config" \
-  "cameras file=$cameras" "repo=$REPO"; do
+  "cameras file=$cameras" "model=$model" "repo=$REPO"; do
   check_path_chars "${pair%%=*}" "${pair#*=}"
 done
+# Where the server looks for them by default (analytics.binary and analytics.model).
+daemon_dest="$data_dir/bin/dd-daemon"
+model_dest="$data_dir/models/rfdetr-n.onnx"
+# cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in (the repo).
+daemon_build="$(cd "$REPO" && abs_path "${CARGO_TARGET_DIR:-target}")/release/dd-daemon"
 case "$log_dir" in
 *" "*) die "log dir must not contain spaces (newsyslog cannot quote file names)" ;;
 esac
@@ -166,23 +176,47 @@ if [ ! -x "$data_dir/bin/go2rtc" ]; then
   log "warning: no go2rtc at $data_dir/bin/go2rtc; run deploy/install-go2rtc.sh unless"
   log "         go2rtc.binary in the server config points elsewhere"
 fi
+# The model is checked before the build: a wrong file should not cost a build first. An
+# installed model with the right hash needs no source (the .onnx files are gitignored).
+model_sha="$(rfdetr_n_sha256 "$REPO")" || exit 1
+if [ -f "$model_dest" ] && [ "$(sha256_of "$model_dest")" = "$model_sha" ]; then
+  model=""
+else
+  [ ! -e "$model_dest" ] || log "warning: $model_dest has another sha256; it will be replaced"
+  [ -f "$model" ] || die "model not found at $model; export it (models/MODELS.md) or pass --model"
+  [ "$(sha256_of "$model")" = "$model_sha" ] ||
+    die "sha256 mismatch for $model: refusing to install it (expected RFDETR_N_SHA256 $model_sha)"
+fi
 
 # ---- build ----
 if [ "$skip_build" -eq 0 ]; then
   command -v pnpm >/dev/null || die "pnpm not found (corepack enable)"
-  log "building (pnpm install, web, server)"
+  command -v cargo >/dev/null || die "cargo not found; install Rust with rustup (docs/host.md)"
+  log "building (pnpm install, web, server, dd-daemon)"
   (
     cd "$REPO"
     pnpm install --frozen-lockfile
     pnpm --filter ./apps/web run build
     pnpm --filter ./apps/server run build
+    cargo build --release --locked -p dd-daemon
   )
 fi
 [ -f "$REPO/apps/server/dist/main.js" ] || die "apps/server/dist/main.js missing; build failed?"
+[ -x "$daemon_build" ] || die "$daemon_build missing; build failed?"
+check_system_linkage "$daemon_build"
 
 # ---- files ----
 mkdir -p "$data_dir" "$log_dir"
 chmod 700 "$data_dir" "$log_dir"
+(umask 077 && mkdir -p "$data_dir/bin" "$data_dir/models")
+# Renamed into place, so a running daemon keeps its old file until the server reload below
+# restarts it with the new one.
+install_file "$daemon_build" "$daemon_dest" 755
+if [ -n "$model" ]; then
+  install_file "$model" "$model_dest" 644 "$model_sha"
+else
+  log "up to date: $model_dest"
+fi
 rendered="$data_dir/deploy"
 rm -rf "$rendered"
 mkdir -p "$rendered"

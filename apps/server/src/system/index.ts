@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { cameraStreams, cameras } from "@doggodash/db";
 import {
+  analyticsSettingsSchema,
   type CameraPatch,
   type CameraSummary,
   cameraRoutes,
@@ -281,6 +282,11 @@ export function settingsChanges(
       changes[`notify.${key}`] = { from: before.notify[key], to: after.notify[key] };
     }
   }
+  for (const key of Object.keys(after.analytics) as (keyof Settings["analytics"])[]) {
+    const from = before.analytics[key];
+    const to = after.analytics[key];
+    if (JSON.stringify(from) !== JSON.stringify(to)) changes[`analytics.${key}`] = { from, to };
+  }
   return changes;
 }
 
@@ -313,6 +319,18 @@ export function registerSystemRoutes(app: FastifyInstance, services: Services): 
   registerRoute(app, systemRoutes.patchSettings, (request) => {
     const before = services.settings.get();
     const patch: SettingsPatch = request.body;
+    if (patch.analytics) {
+      // Cross-field rules (track >= event retention) apply to the merged result.
+      const merged = analyticsSettingsSchema.safeParse({ ...before.analytics, ...patch.analytics });
+      if (!merged.success) {
+        const issue = merged.error.issues[0];
+        throw new HttpError(
+          400,
+          "invalid_request",
+          `analytics.${issue?.path.join(".") ?? ""}: ${issue?.message ?? "invalid"}`,
+        );
+      }
+    }
     const after = services.settings.patch(patch);
     const changes = settingsChanges(before, after);
     if (Object.keys(changes).length > 0) {

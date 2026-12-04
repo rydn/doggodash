@@ -1,9 +1,29 @@
 [package]
 name = "dd-vision"
+description = "Vision analytics: RF-DETR detection through ort, filters, ByteTrack tracking and zones"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ndarray.workspace = true
+ort.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+# CoreML only exists on Apple platforms; ubuntu CI builds the crate with the CPU EP only.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { workspace = true, features = ["coreml"] }
+
+[dev-dependencies]
+image.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

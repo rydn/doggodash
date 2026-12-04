@@ -7,7 +7,7 @@ launchd runs two LaunchAgents of the auto-login user:
 
 | Label | Runs | Logs |
 |---|---|---|
-| `com.doggodash.server` | `node apps/server/dist/main.js`; the server starts and supervises go2rtc and one ffmpeg recorder per camera, so they have no plists of their own | `server.log` (written by the server), `server.out.log` (launchd stdout/stderr: startup errors, crashes) |
+| `com.doggodash.server` | `node apps/server/dist/main.js`; the server starts and supervises go2rtc, one ffmpeg recorder per camera and the vision daemon `dd-daemon`, so they have no plists of their own | `server.log` (written by the server, including its children's output, redacted), `server.out.log` (launchd stdout/stderr: startup errors, crashes) |
 | `com.doggodash.ntfy` | `ntfy serve` for alerts (optional) | `ntfy.log` |
 
 Nothing here contains host-specific values. `install.sh` fills the templates with your paths
@@ -16,47 +16,57 @@ and writes the results outside the repo.
 | File | Purpose |
 |---|---|
 | `install-go2rtc.sh` | installs the pinned go2rtc release, verifying its sha256 |
-| `install.sh` | builds the web app and server, renders and loads the LaunchAgents |
+| `install.sh` | builds the web app, server and `dd-daemon`, installs the daemon and its model (sha256 checked), renders and loads the LaunchAgents |
 | `uninstall.sh` | stops and removes the LaunchAgents (keeps data, logs, recordings) |
-| `test.sh` | self-test: shellcheck, rendering, plist lint, tampered-archive refusal |
+| `test.sh` | self-test: shellcheck, rendering, plist lint, model hash and daemon linkage checks, tampered-archive refusal |
+| `lib/common.sh` | helpers shared by the scripts (path checks, templating, verified installs) |
 | `launchd/*.plist.template` | LaunchAgent templates |
 | `ntfy/server.yml.template` | ntfy config: loopback only, deny-all, no attachments or relay |
 | `newsyslog.d/doggodash.conf.template` | rotation of the log files, 10 MB x 5 |
 
 Defaults: data dir `~/Library/Application Support/DoggoDash` (database, backups, `run/`,
-exports, `bin/go2rtc`), log dir `~/Library/Logs/DoggoDash`. The log dir is separate because
-newsyslog cannot handle file names with spaces. Pass `--data-dir` / `--log-dir` to change them;
-the data dir must match `data_dir` in the server config.
+exports, `bin/go2rtc`, `bin/dd-daemon`, `models/rfdetr-n.onnx`, `analytics/` with the daemon's
+spool and CoreML cache, `thumbnails/`), log dir `~/Library/Logs/DoggoDash`. The log dir is
+separate because newsyslog cannot handle file names with spaces. Pass `--data-dir` /
+`--log-dir` to change them; the data dir must match `data_dir` in the server config.
 
 ## Install
 
 1. **Host checklist** in `docs/host.md` (auto-login user, no sleep, footage disk mounted).
 2. **Tools**: Node 26 (`.node-version`), pnpm via `corepack enable`, `brew install ffmpeg`,
-   and for alerts `brew install ntfy`.
+   Rust via rustup (`rust-toolchain.toml` pins the version; the Xcode command line tools
+   provide the linker and `otool`), and for alerts `brew install ntfy`.
 3. **go2rtc**: `deploy/install-go2rtc.sh` installs v1.10.0 to
    `~/Library/Application Support/DoggoDash/bin/go2rtc` (the default `go2rtc.binary`). It
    downloads the release archive, refuses it unless the sha256 matches the pinned value,
    installs the binary 0755, clears the quarantine flag and prints `go2rtc -version`. Running
    it again is a no-op; `--force` reinstalls, `--dest` picks another path.
-4. **Config**: copy `config/server.example.yaml` to `config/server.local.yaml` and
+4. **Model**: the RF-DETR N file `models/rfdetr-n.onnx` is gitignored. Export it with the
+   command in `models/MODELS.md`, or copy it from another machine (into `models/`, or anywhere
+   and pass `--model FILE` in step 6). Its sha256 must be the one in `models/MODELS.md`.
+5. **Config**: copy `config/server.example.yaml` to `config/server.local.yaml` and
    `config/cameras.example.yaml` to `config/cameras.local.yaml`, fill them in, then
    `chmod 600 config/*.local.yaml`. Both are gitignored; the server refuses a cameras file
    that is not 0600.
-5. **Install**: `deploy/install.sh --newsyslog` (add the ntfy options below if wanted). It
-   checks Node 26 and the config file modes, runs `pnpm install --frozen-lockfile` and the web
-   and server builds, renders everything into `<data dir>/deploy/`, copies the plists to
-   `~/Library/LaunchAgents/` and loads them with `launchctl bootstrap gui/<uid>`. With
-   `--newsyslog` it installs the rotation file into `/etc/newsyslog.d/` with sudo; without it
-   it prints the command.
-6. **First login**: on first start (no user yet) the server writes a one-time setup token to
+6. **Install**: `deploy/install.sh --newsyslog` (add the ntfy options below if wanted). It
+   checks Node 26, the config file modes and the model's sha256 (before building anything),
+   runs `pnpm install --frozen-lockfile`, the web and server builds and
+   `cargo build --release --locked -p dd-daemon`, then installs `<data dir>/bin/dd-daemon` and
+   `<data dir>/models/rfdetr-n.onnx` (see [Vision daemon](#vision-daemon-dd-daemon)). It
+   renders everything into `<data dir>/deploy/`, copies the plists to `~/Library/LaunchAgents/`
+   and loads them with `launchctl bootstrap gui/<uid>`. With `--newsyslog` it installs the
+   rotation file into `/etc/newsyslog.d/` with sudo; without it it prints the command.
+7. **First login**: on first start (no user yet) the server writes a one-time setup token to
    `<data dir>/run/setup-token` (0600; the log shows the path, never the token). Open the app
    and enter it to create the account; the file is deleted afterwards.
-7. **HTTPS over Tailscale** (needed for push-to-talk, which browsers allow only in a secure
+8. **HTTPS over Tailscale** (needed for push-to-talk, which browsers allow only in a secure
    context): `tailscale serve --bg --https=443 http://127.0.0.1:8080`, then add
    `https://<mac>.<tailnet>.ts.net` to `http.public_origins` in the server config.
-8. **Verify**: `launchctl print gui/$(id -u)/com.doggodash.server | grep state`, the app's
+9. **Verify**: `launchctl print gui/$(id -u)/com.doggodash.server | grep state`, the app's
    health page shows both cameras online and recording, and a new segment appears every
-   minute.
+   minute. The health page's Analytics card shows the daemon running, Inference
+   `CPU (CoreML compiling)` for about 30 s after the first start and then `CoreML`, and each
+   camera `analysing`.
 
 ### Alerts (ntfy, optional)
 
@@ -84,17 +94,59 @@ user. Binding ntfy to the Tailscale address instead would fail at boot whenever 
 before tailscaled has the interface up. iOS instant delivery normally relays through ntfy.sh
 (`upstream-base-url`); that is left off so nothing leaves the tailnet.
 
+## Vision daemon (dd-daemon)
+
+`dd-daemon` (phase 2, `crates/dd-daemon`) reads each camera's substream from go2rtc's loopback
+RTSP, runs RF-DETR N and reports tracks to the server. It has no plist: the server starts it
+as a child with `--config <data dir>/run/dd-daemon.json` (0600, no secrets), checks
+`/v1/health` every 10 s and restarts it after 3 misses, and stops it on shutdown. If the server
+dies, the daemon notices within a second and exits.
+
+- **Install**: `install.sh` installs the release build as `<data dir>/bin/dd-daemon` (0755)
+  and the model as `<data dir>/models/rfdetr-n.onnx` (0644), the server's defaults for
+  `analytics.binary` and `analytics.model`. The model must have the sha256 `RFDETR_N_SHA256`
+  (`models/MODELS.md`); a mismatch is refused before the build starts and nothing is written.
+  Both files are copied next to their destination and renamed into place, so a running daemon
+  keeps its old files until the reload restarts it. If the server config points
+  `analytics.binary` or `analytics.model` elsewhere, keep those files up to date yourself.
+- **Linkage**: only the binary is installed, so `install.sh` refuses a build that loads a
+  library macOS does not ship (`otool -L`). The release build links ONNX Runtime statically
+  (ort's `download-binaries` feature): `otool -L` lists only `/usr/lib` libraries and the
+  Foundation, CoreFoundation and CoreML frameworks, so there is no dylib to ship. The first
+  `cargo build` downloads the prebuilt ONNX Runtime (about 80 MB) into
+  `~/Library/Caches/ort.pyke.io`; later builds reuse it.
+- **Token**: the server makes a new random token for every daemon start and passes it only in
+  the child's environment, never on a command line or in a file. The daemon listens on
+  `127.0.0.1:1986` (`analytics.port`) and refuses requests without the token or with an
+  `Origin` header.
+- **State** in `<data dir>/analytics/`: `spool/` keeps messages until the server has stored
+  them, so nothing is lost while the server restarts (over the `spoolMaxMb` setting, 256 MB by
+  default, only per-second track samples are dropped; spool files older than 7 days are deleted);
+  `coreml-cache/` holds the compiled CoreML model, about 483 MB per model. Track thumbnails are
+  in `<data dir>/thumbnails/`.
+- **Start-up**: the daemon analyses on the CPU at once and switches to CoreML when it is
+  compiled: about 32 s on the first start with a new model or ort version, about 6 s after
+  that. Memory peaks at about 1.8 GB during that start (about 2 GB while compiling) and settles
+  at about 0.7 GB for two cameras. Sizing is in `docs/host.md`.
+- **Logs**: the daemon's output is in `server.log`, tagged `"child":"dd-daemon"`.
+- **Health page, Analytics card**: `degraded` means the binary or the model is missing (run
+  `install.sh`); `error` with `model hash mismatch` means another model file is in place
+  (reinstall it). A daemon from another commit than the server may speak another protocol
+  version and is refused; `install.sh` always installs both from the same checkout.
+
 ## Upgrade
 
 ```sh
 git pull
-deploy/install.sh            # pnpm install, build, reload both agents
+deploy/install.sh            # pnpm install, builds (web, server, dd-daemon), reload both agents
 ```
 
 For a server-only restart without rebuilding: `launchctl kickstart -k
-gui/$(id -u)/com.doggodash.server`. The server backs up the database before applying pending
-migrations (`<data dir>/backups/`). After a go2rtc version bump in `install-go2rtc.sh`, run
-it before `install.sh`; the server warns at startup when the binary's version differs.
+gui/$(id -u)/com.doggodash.server` (restarts dd-daemon too). The server backs up the database
+before applying pending migrations (`<data dir>/backups/`). After a go2rtc version bump in
+`install-go2rtc.sh`, run it before `install.sh`; the server warns at startup when the binary's
+version differs. After an ort upgrade or a new model, the daemon's first start compiles CoreML
+again (about 30 s on the CPU meanwhile) and deletes the old cache.
 
 ## Rollback
 
@@ -103,6 +155,9 @@ it before `install.sh`; the server warns at startup when the binary's version di
    (`launchctl bootout gui/$(id -u)/com.doggodash.server`), copy the pre-migration backup from
    `<data dir>/backups/` over the database file in `<data dir>/db/` (and remove its
    `-wal`/`-shm` files), then run `deploy/install.sh --skip-build` to load it again.
+3. Rolling back to before phase 2: the analytics migration only added tables, so step 2 is
+   optional. `bin/dd-daemon`, `models/`, `analytics/` and `thumbnails/` in the data dir are
+   then unused; delete them by hand if wanted.
 
 ## Logs and rotation
 
@@ -114,16 +169,20 @@ newsyslog job: 10 MB x 5 per file, uncompressed.
 
 ## Uninstall
 
-`deploy/uninstall.sh` stops and removes both agents. Data, logs, recordings, config and the
-go2rtc binary stay; it prints where they are.
+`deploy/uninstall.sh` stops and removes both agents (the server stops dd-daemon). Data, logs,
+recordings, config, the go2rtc and dd-daemon binaries and the model stay; it prints where they
+are.
 
 ## Self-test
 
 `deploy/test.sh` (needs `brew install shellcheck`) runs shellcheck, renders every template into
-a temp dir with awkward paths and checks the output with `plutil -lint`, checks that a
-tampered go2rtc archive is refused, then installs the real release into the temp dir
-(`--offline` skips that step; `GO2RTC_TEST_ARCHIVE=<file>` uses a local copy). It never calls
-launchctl or sudo.
+a temp dir with awkward paths and checks the output with `plutil -lint`. It checks that the
+model hash is the same in `packages/shared`, `models/MODELS.md` and the example config, that a
+model with another sha256 is refused and leaves nothing behind, that installs rename a new file
+into place and are idempotent, and that the linkage check refuses non-system libraries (and
+passes `target/release/dd-daemon` when it is built). Then it checks that a tampered go2rtc
+archive is refused and installs the real release into the temp dir (`--offline` skips that
+step; `GO2RTC_TEST_ARCHIVE=<file>` uses a local copy). It never calls launchctl or sudo.
 
 For development, install go2rtc into the gitignored `.dev-data/bin/` that the dev config and
 the integration tests use: `deploy/install-go2rtc.sh --dest .dev-data/bin/go2rtc`.

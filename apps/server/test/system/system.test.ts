@@ -1,5 +1,10 @@
 import { auditLog, cameraStreams, cameras, settings } from "@doggodash/db";
-import type { CameraSummary, ProcessStatus, RecorderState } from "@doggodash/shared";
+import {
+  type CameraSummary,
+  defaultAnalyticsSettings,
+  type ProcessStatus,
+  type RecorderState,
+} from "@doggodash/shared";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -95,7 +100,12 @@ describe("system area", () => {
           runNow: async () => "",
           lastBackupMs: () => T0 - 3_600_000,
         };
-        const talkback = createTalkback({ ...core, go2rtc, live: base.live });
+        const talkback = createTalkback({
+          ...core,
+          go2rtc,
+          live: base.live,
+          analytics: base.analytics,
+        });
         const system = createSystem(
           { ...core, go2rtc, recorder, health, ptz, talkback, notify: base.notify, backup },
           { ffmpegVersion: async () => "8.0.1" },
@@ -294,6 +304,7 @@ describe("system area", () => {
       minFreeGib: 100,
       minFreePercent: 10,
       notify: { cameraOffline: true, diskLow: false, recorderDegraded: true }, // diskLow: yaml
+      analytics: defaultAnalyticsSettings(),
     });
 
     const res = await patch("/api/settings", {
@@ -306,6 +317,7 @@ describe("system area", () => {
       minFreeGib: 100,
       minFreePercent: 10,
       notify: { cameraOffline: false, diskLow: false, recorderDegraded: true },
+      analytics: defaultAnalyticsSettings(),
     };
     expect(res.json()).toEqual(expected);
     expect((await get("/api/settings")).json()).toEqual(expected);
@@ -337,11 +349,28 @@ describe("system area", () => {
       ["settings.update", { changes: { "notify.diskLow": { from: false, to: true } } }],
     ]);
 
+    await patch("/api/settings", { analytics: { classes: ["dog", "cat"] } });
+    expect(services.settings.get().analytics.classes).toEqual(["dog", "cat"]);
+    expect(
+      auditRows()
+        .map((r) => JSON.parse(r.detail ?? "null"))
+        .at(-1),
+    ).toEqual({
+      changes: {
+        "analytics.classes": { from: ["dog", "cat", "person", "bird"], to: ["dog", "cat"] },
+      },
+    });
+
     for (const body of [
       {},
       { retentionDays: 0 },
       { minFreePercent: 95 },
       { notify: { x: true } },
+      { analytics: {} },
+      { analytics: { minScore: 2 } },
+      // Merged with the stored defaults (event 90, track 365): track < event is refused.
+      { analytics: { trackRetentionDays: 30 } },
+      { analytics: { eventRetentionDays: 400 } },
     ]) {
       expect((await patch("/api/settings", body)).statusCode, JSON.stringify(body)).toBe(400);
     }

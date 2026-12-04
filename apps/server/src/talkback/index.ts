@@ -4,6 +4,7 @@ import { auditLog } from "@doggodash/db";
 import { liveRoutes, TALK_SESSION_MAX_MS } from "@doggodash/shared";
 import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
+import { type AnalyticsService, PAUSE_FOR_TALK_MAX_MS } from "../analytics/index.js";
 import { enabledCamera, type Go2rtcService } from "../go2rtc/index.js";
 import { sendError } from "../http/errors.js";
 import {
@@ -18,6 +19,8 @@ import type { Component, ComponentStatus, Core, Services } from "../services.js"
 export interface TalkbackDeps extends Core {
   go2rtc: Go2rtcService;
   live: LiveService;
+  /** A talk session pauses analytics on its camera (design-3 s13). */
+  analytics: Pick<AnalyticsService, "pauseForTalk" | "resume">;
 }
 
 /** Close code when a second talk socket races past the 409 check. */
@@ -26,6 +29,11 @@ export const CLOSE_TALK_BUSY = 4409;
 export interface TalkbackOptions {
   /** Session cap (default TALK_SESSION_MAX_MS). */
   maxSessionMs?: number;
+  /**
+   * Backstop for analytics.pauseForTalk, which caps itself at PAUSE_FOR_TALK_MAX_MS: talk never
+   * waits longer than this for the pause (default PAUSE_FOR_TALK_MAX_MS).
+   */
+  pauseMaxMs?: number;
 }
 
 export interface TalkUser {
@@ -49,6 +57,7 @@ export interface TalkbackService extends Component {
 export function createTalkback(deps: TalkbackDeps, options: TalkbackOptions = {}): TalkbackService {
   const log = deps.log.child({ area: "talkback" });
   const maxSessionMs = options.maxSessionMs ?? TALK_SESSION_MAX_MS;
+  const pauseMaxMs = options.pauseMaxMs ?? PAUSE_FOR_TALK_MAX_MS;
   const configured = new Set(
     deps.cameras.cameras.filter((cam) => cam.talkback !== undefined).map((cam) => cam.id),
   );
@@ -71,6 +80,31 @@ export function createTalkback(deps: TalkbackDeps, options: TalkbackOptions = {}
         .run();
     } catch (err) {
       log.error({ err, action, cameraId }, "could not write audit row");
+    }
+  }
+
+  /** analytics.pauseForTalk, capped and never rejecting. */
+  async function pauseAnalytics(cameraId: string): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const capped = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), pauseMaxMs);
+    });
+    try {
+      const outcome = await Promise.race([deps.analytics.pauseForTalk(cameraId), capped]);
+      if (outcome === "timeout")
+        log.warn({ cameraId }, "analytics did not pause in time; continuing");
+    } catch (err) {
+      log.warn({ err, cameraId }, "could not pause analytics; continuing");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function resumeAnalytics(cameraId: string): void {
+    try {
+      deps.analytics.resume(cameraId);
+    } catch (err) {
+      log.error({ err, cameraId }, "could not resume analytics");
     }
   }
 
@@ -98,20 +132,28 @@ export function createTalkback(deps: TalkbackDeps, options: TalkbackOptions = {}
         return false;
       }
       const startedMs = deps.clock.now();
-      // tapo:// may count as another camera session: free the sub stream (design-3).
-      // The talk upstream connects only once the sub session is really gone: the in-flight
-      // snapshot is aborted and the sub proxies and go2rtc consumers closed, so the camera never
-      // has recorder + sub + talk at once.
+      let ended = false;
+      // tapo:// may count as another camera session: free the sub stream (design-3 s13).
+      // First analytics pauses the camera (its ffmpeg, a consumer of <camera>_sub, exits), then
+      // the in-flight snapshot is aborted and the sub proxies closed until go2rtc lists no sub
+      // consumer. Only then does the talk upstream connect, so the camera never has
+      // recorder + sub + talk at once. Each step is capped; neither rejects.
+      const ready = pauseAnalytics(cameraId).then(() =>
+        ended ? undefined : deps.live.releaseSub(cameraId),
+      );
       const session = proxyWebSocket(socket, deps.go2rtc.wsUrl(cameraId, "talk"), {
         maxMs: maxSessionMs,
         log,
         headers: deps.go2rtc.apiHeaders(),
-        ready: deps.live.releaseSub(cameraId),
+        ready,
       });
       active.set(cameraId, session);
       audit("talkback.start", cameraId, user);
       log.info({ cameraId }, "talk session started");
+      // Every end (client close, time limit, upstream error/refusal, shutdown) resolves done.
       void session.done.then((reason) => {
+        ended = true;
+        resumeAnalytics(cameraId);
         active.delete(cameraId);
         const durationMs = Math.max(0, deps.clock.now() - startedMs);
         audit("talkback.stop", cameraId, user, { durationMs, reason });

@@ -21,6 +21,8 @@
     "test:rs": "cargo test --workspace --locked",
     "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
     "test": "pnpm test:ts && pnpm test:scripts && pnpm test:rs",
+    "bindings": "rm -rf packages/shared/src/daemon/generated && cargo test -p dd-daemon --locked export_bindings",
+    "bindings:check": "pnpm bindings && git status --porcelain -- packages/shared/src/daemon/generated | awk '{ print } END { exit NR > 0 }'",
     "deny": "cargo deny check",
     "check-private": "node scripts/check-private.mjs",
     "check": "pnpm check-private && pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"

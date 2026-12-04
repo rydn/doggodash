@@ -1,0 +1,205 @@
+//! Start-up and shutdown of the whole daemon.
+//!
+//! [`Daemon::start`] opens the spool, starts the pipeline thread, the hub task and the loopback
+//! listener. [`Daemon::shutdown`] (on SIGTERM, SIGINT or when Node dies) ends every track with
+//! reason `shutdown`, stops every ffmpeg, spools and `fsync`s what is left and stops the server,
+//! well inside Node's 8 s stop timeout.
+//!
+//! Orphan safety: [`wait_for_stop`] also returns when the parent pid changes (Node died and the
+//! daemon was reparented), so no daemon outlives its Node.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::auth::Auth;
+use crate::health::{CameraSnapshot, HealthState, ep_status};
+use crate::pipeline::{DetectorSlot, Outbox, Pipeline, PipelineOptions};
+use crate::protocol::{CameraState, ConfigUpdate, EpStatus, ModelInfo};
+use crate::server::{AppState, HUB_CHANNEL, Hub, HubIn, router};
+use crate::spool::{Spool, SpoolLimits};
+
+/// How long shutdown may take before the daemon gives up waiting (Node kills it after 8 s).
+pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
+/// Parent pid poll interval.
+pub const PARENT_POLL: Duration = Duration::from_secs(1);
+
+/// Everything the daemon is built from.
+pub struct DaemonParts {
+    pub port: u16,
+    pub token: String,
+    pub spool_dir: PathBuf,
+    pub model: ModelInfo,
+    pub detector: DetectorSlot,
+    pub runtime: ConfigUpdate,
+    pub pipeline: PipelineOptions,
+}
+
+pub struct Daemon {
+    pub addr: SocketAddr,
+    pub boot_id: Uuid,
+    pipeline: Option<Pipeline>,
+    hub_tx: mpsc::Sender<HubIn>,
+    hub: JoinHandle<()>,
+    server: JoinHandle<()>,
+    stop_server: Option<oneshot::Sender<()>>,
+}
+
+impl Daemon {
+    /// Must be called inside a tokio runtime.
+    pub async fn start(parts: DaemonParts) -> anyhow::Result<Self> {
+        let settings = &parts.runtime.settings;
+        let limits = SpoolLimits::new(settings.spool_max_mb, settings.spool_max_age_days);
+        let spool = Spool::open(&parts.spool_dir, limits)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, parts.port)).await?;
+        let addr = listener.local_addr()?;
+
+        let boot_id = Uuid::now_v7();
+        let ep = match &parts.detector {
+            Ok(d) => ep_status(&d.info().ep),
+            Err(e) => ep_status(&dd_vision::detector::EpStatus::none(e.clone())),
+        };
+        let health = HealthState::new(ep, boot_id, now_ms());
+        // Known before the pipeline thread reports, so an early `hello` lists every camera.
+        health.set_cameras(
+            parts
+                .runtime
+                .cameras
+                .iter()
+                .map(|c| CameraSnapshot::new(&c.camera_id, CameraState::Starting))
+                .collect(),
+        );
+        let (hub_tx, hub_rx) = mpsc::channel(HUB_CHANNEL);
+        let outbox = Outbox::new(hub_tx.clone());
+        let dropped = outbox.dropped_updates();
+        let pipeline = Pipeline::start(
+            parts.detector,
+            parts.runtime,
+            parts.pipeline,
+            outbox,
+            health.clone(),
+        )?;
+        let hub = Hub::new(
+            spool,
+            pipeline.handle(),
+            health.clone(),
+            parts.model,
+            dropped,
+        );
+        let hub = tokio::spawn(hub.run(hub_rx));
+
+        let state = AppState::new(Auth::new(&parts.token, addr.port()), hub_tx.clone(), health);
+        let app = router(state);
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let serve = axum::serve(listener, app).with_graceful_shutdown(async {
+                let _ = stop_rx.await;
+            });
+            if let Err(e) = serve.await {
+                tracing::error!(error = %e, "server failed");
+            }
+        });
+        tracing::info!(%addr, %boot_id, "dd-daemon listening");
+        Ok(Self {
+            addr,
+            boot_id,
+            pipeline: Some(pipeline),
+            hub_tx,
+            hub,
+            server,
+            stop_server: Some(stop_tx),
+        })
+    }
+
+    /// Ends tracks (`shutdown`), stops ffmpeg, flushes and `fsync`s the spool, stops the server.
+    pub async fn shutdown(mut self) {
+        let budget = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+        if let Some(pipeline) = self.pipeline.take() {
+            let join = tokio::task::spawn_blocking(move || pipeline.shutdown());
+            if tokio::time::timeout_at(budget, join).await.is_err() {
+                tracing::error!("pipeline did not stop in time");
+            }
+        }
+        let (done_tx, done_rx) = oneshot::channel();
+        if self.hub_tx.send(HubIn::Shutdown(done_tx)).await.is_ok()
+            && tokio::time::timeout_at(budget, done_rx).await.is_err()
+        {
+            tracing::error!("spool flush did not finish in time");
+        }
+        if let Some(stop) = self.stop_server.take() {
+            let _ = stop.send(());
+        }
+        // Open WebSockets keep graceful shutdown waiting; do not wait past the budget for them.
+        let _ = tokio::time::timeout_at(budget, &mut self.server).await;
+        self.server.abort();
+        self.hub.abort();
+        tracing::info!("dd-daemon stopped");
+    }
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(dd_ingest::clock::now_ms()).unwrap_or(0)
+}
+
+/// EP status for a detector that failed to load.
+pub fn failed_ep(error: &str) -> EpStatus {
+    ep_status(&dd_vision::detector::EpStatus::none(error))
+}
+
+/// Why the daemon stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Sigterm,
+    Sigint,
+    ParentGone,
+}
+
+/// Resolves on SIGTERM, SIGINT or a parent pid change.
+pub async fn wait_for_stop() -> std::io::Result<StopReason> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    let parent = std::os::unix::process::parent_id();
+    let mut poll = tokio::time::interval(PARENT_POLL);
+    loop {
+        tokio::select! {
+            _ = term.recv() => return Ok(StopReason::Sigterm),
+            _ = int.recv() => return Ok(StopReason::Sigint),
+            _ = poll.tick() => {
+                if parent_gone(parent, std::os::unix::process::parent_id()) {
+                    return Ok(StopReason::ParentGone);
+                }
+            }
+        }
+    }
+}
+
+/// The parent changed (reparented to launchd/init). A daemon started directly by pid 1 is
+/// never considered orphaned.
+pub const fn parent_gone(initial: u32, now: u32) -> bool {
+    initial != 1 && now != initial
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_change_means_gone_unless_started_by_init() {
+        assert!(!parent_gone(4242, 4242));
+        assert!(parent_gone(4242, 1));
+        assert!(!parent_gone(1, 1));
+    }
+
+    #[test]
+    fn failed_ep_reports_none_with_the_error() {
+        let ep = failed_ep("model hash mismatch: x");
+        assert_eq!(ep.active, crate::protocol::ActiveEp::None);
+        assert_eq!(ep.error.as_deref(), Some("model hash mismatch: x"));
+    }
+}

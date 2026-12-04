@@ -1,0 +1,285 @@
+// What Node tells dd-daemon (design-1 s1, design-3 s11). Two shapes:
+// - the runtime config (`ConfigUpdate`: detection settings, zones, cameras with their pose and
+//   talk-back pause), sent as the `config` message after every hello and on every change;
+// - the config file <run>/dd-daemon.json (0600, atomic, NO secrets: the token is only in the
+//   DD_DAEMON_TOKEN env), which adds the static parts (listen port, model, execution provider,
+//   paths) so a daemon restart while Node is busy starts from the latest state.
+// Everything here is pure except writeDaemonConfigFile.
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import {
+  type AnalyticsSettings,
+  type DetectionOverrides,
+  defaultAnalyticsSettings,
+  type ServerConfig,
+  type ServerDataPaths,
+} from "@doggodash/shared";
+import {
+  type CameraPose,
+  type ConfigUpdate,
+  type CameraConfig as DaemonCamera,
+  type Zone as DaemonZone,
+  type DetectionSettings,
+  zoneSchema as daemonZoneSchema,
+  PROTOCOL_VERSION,
+} from "@doggodash/shared/daemon";
+
+/** Format version of the config file (crates/dd-daemon/src/config.rs must accept it). */
+export const DAEMON_CONFIG_VERSION = 1;
+/** ONNX Runtime intra-op threads written to the daemon config (the CPU fallback needs ~4 for 2 cameras). */
+export const DAEMON_INTRA_THREADS = 4;
+/** In the run dir, next to the pidfiles. */
+export const DAEMON_CONFIG_FILE = "dd-daemon.json";
+/** The per-start bearer token: env only, never argv or a file. */
+export const DAEMON_TOKEN_ENV = "DD_DAEMON_TOKEN";
+/** go2rtc 1.10.0 then offers the video track only (verified in task #63). */
+export const SUB_INPUT_QUERY = "?video";
+/** Spool age cap (design-3 s12); the size cap is the spoolMaxMb setting. */
+export const SPOOL_MAX_AGE_DAYS = 7;
+
+/** dd-daemon's log filter, from the server's log_level. */
+export type DaemonLogLevel = "off" | "error" | "warn" | "info" | "debug" | "trace";
+
+/** <run>/dd-daemon.json. camelCase like the protocol; nothing optional (null when unset). */
+export interface DaemonConfigFile {
+  version: typeof DAEMON_CONFIG_VERSION;
+  /** PROTOCOL_VERSION Node speaks. */
+  protocolVersion: number;
+  /** The daemon's HTTP + WebSocket listener (GET /v1/health, GET /v1/ws). */
+  listen: { host: "127.0.0.1"; port: number };
+  model: { path: string; sha256: string };
+  /** auto: CPU first, CoreML swapped in once compiled; cpu: never CoreML. */
+  ep: ServerConfig["analytics"]["execution_provider"];
+  hwaccel: ServerConfig["analytics"]["hwaccel"];
+  /** The ffmpeg binary (a bare name is looked up in PATH). */
+  ffmpeg: string;
+  logLevel: DaemonLogLevel;
+  /** ONNX Runtime intra-op threads. */
+  intraThreads: number;
+  /** Compiled CoreML models; the daemon adds a per-model subdirectory. */
+  coremlCacheDir: string;
+  spoolDir: string;
+  /** Same content as the latest `config` message. */
+  runtime: ConfigUpdate;
+}
+
+/** One configured camera as the runtime config needs it. */
+export interface DaemonCameraInput {
+  cameraId: string;
+  /** Loopback RTSP URL of the camera's sub stream, without credentials. */
+  inputUrl: string;
+  /** Enabled in the cameras table (not archived). */
+  cameraEnabled: boolean;
+  /** The camera's detection switch (detection_settings.enabled, true without a row). */
+  detectionEnabled: boolean;
+  /** Per-camera overrides of the global settings ({} or null: none). */
+  overrides: DetectionOverrides | null;
+  /** Paused for talk-back. */
+  paused: boolean;
+  pose: CameraPose;
+}
+
+/** A zones row (packages/db schema), unfiltered. */
+export interface ZoneRowInput {
+  id: number;
+  cameraId: string;
+  presetId: number | null;
+  kind: "include" | "exclude";
+  /** JSON [[x, y], ...]. */
+  polygon: string;
+  inertia: number;
+  /** JSON array of classes, or null. */
+  classes: string | null;
+  enabled: boolean;
+  deletedMs: number | null;
+}
+
+export interface RuntimeConfigInput {
+  rev: number;
+  settings: AnalyticsSettings;
+  idleFps: number;
+  activeFps: number;
+  cameras: readonly DaemonCameraInput[];
+  zones: readonly ZoneRowInput[];
+}
+
+export interface RuntimeConfigResult {
+  config: ConfigUpdate;
+  /** What was left out or replaced, for a log line (ids only, never row content). */
+  warnings: string[];
+}
+
+type DetectionValues = Pick<
+  AnalyticsSettings,
+  "classes" | "minScore" | "threshold" | "minArea" | "maxArea" | "spoolMaxMb"
+>;
+
+/**
+ * The daemon's DetectionSettings. The settings API has no cross-field check, but the daemon
+ * needs minArea < maxArea: when that does not hold, both fall back to the built-in defaults.
+ */
+export function daemonDetectionSettings(
+  values: DetectionValues,
+  fps: { idleFps: number; activeFps: number },
+  warnings: string[],
+  what = "analytics settings",
+): DetectionSettings {
+  let { minArea, maxArea } = values;
+  if (!(minArea < maxArea)) {
+    const defaults = defaultAnalyticsSettings();
+    warnings.push(`${what}: minArea is not below maxArea, using the default area limits`);
+    minArea = defaults.minArea;
+    maxArea = defaults.maxArea;
+  }
+  return {
+    classes: [...values.classes],
+    minScore: values.minScore,
+    threshold: values.threshold,
+    minArea,
+    maxArea,
+    idleFps: fps.idleFps,
+    activeFps: fps.activeFps,
+    spoolMaxMb: values.spoolMaxMb,
+    spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
+  };
+}
+
+function hasOverrides(overrides: DetectionOverrides | null): overrides is DetectionOverrides {
+  return overrides !== null && Object.values(overrides).some((v) => v !== undefined);
+}
+
+/** The global values with the camera's overrides on top. */
+function withOverrides(settings: DetectionValues, overrides: DetectionOverrides): DetectionValues {
+  return {
+    classes: overrides.classes ?? settings.classes,
+    minScore: overrides.minScore ?? settings.minScore,
+    threshold: overrides.threshold ?? settings.threshold,
+    minArea: overrides.minArea ?? settings.minArea,
+    maxArea: overrides.maxArea ?? settings.maxArea,
+    spoolMaxMb: settings.spoolMaxMb,
+  };
+}
+
+/** An enabled, not deleted zone of a configured camera, or null (with a warning if invalid). */
+function daemonZone(row: ZoneRowInput, warnings: string[]): DaemonZone | null {
+  if (!row.enabled || row.deletedMs !== null) return null;
+  let polygon: unknown;
+  let classes: unknown;
+  try {
+    polygon = JSON.parse(row.polygon);
+    classes = row.classes === null ? null : JSON.parse(row.classes);
+  } catch {
+    warnings.push(`zone ${row.id}: invalid JSON, left out`);
+    return null;
+  }
+  const parsed = daemonZoneSchema.safeParse({
+    zoneId: row.id,
+    cameraId: row.cameraId,
+    presetId: row.presetId,
+    kind: row.kind,
+    polygon,
+    inertia: row.inertia,
+    classes,
+  });
+  if (!parsed.success) {
+    warnings.push(`zone ${row.id}: invalid polygon, inertia or classes, left out`);
+    return null;
+  }
+  return parsed.data;
+}
+
+/**
+ * The runtime config: global detection settings, the enabled zones of the configured cameras
+ * (by id) and every configured camera in config order. A camera is analysed only when it is
+ * enabled and its detection switch is on; `detection` is null unless it has overrides.
+ */
+export function buildRuntimeConfig(input: RuntimeConfigInput): RuntimeConfigResult {
+  const warnings: string[] = [];
+  const fps = { idleFps: input.idleFps, activeFps: input.activeFps };
+  const settings = daemonDetectionSettings(input.settings, fps, warnings);
+  const cameras: DaemonCamera[] = input.cameras.map((cam) => ({
+    cameraId: cam.cameraId,
+    inputUrl: cam.inputUrl,
+    enabled: cam.cameraEnabled && cam.detectionEnabled,
+    paused: cam.paused,
+    pose: { ...cam.pose },
+    detection: hasOverrides(cam.overrides)
+      ? daemonDetectionSettings(
+          withOverrides(input.settings, cam.overrides),
+          fps,
+          warnings,
+          `camera ${cam.cameraId} overrides`,
+        )
+      : null,
+  }));
+  const known = new Set(input.cameras.map((cam) => cam.cameraId));
+  const zones = [...input.zones]
+    .filter((row) => known.has(row.cameraId))
+    .sort((a, b) => a.id - b.id)
+    .flatMap((row) => daemonZone(row, warnings) ?? []);
+  return { config: { rev: input.rev, settings, zones, cameras }, warnings };
+}
+
+/**
+ * Identity of a runtime config for change detection. Poses and pause flags have their own
+ * messages (pose, pause/resume), so with `withPoses` false they do not count as a change.
+ */
+export function runtimeConfigKey(config: ConfigUpdate, withPoses: boolean): string {
+  return JSON.stringify({
+    settings: config.settings,
+    zones: config.zones,
+    cameras: withPoses
+      ? config.cameras
+      : config.cameras.map(({ pose: _pose, paused: _paused, ...cam }) => cam),
+  });
+}
+
+const LOG_LEVELS: Record<ServerConfig["log_level"], DaemonLogLevel> = {
+  fatal: "error",
+  error: "error",
+  warn: "warn",
+  info: "info",
+  debug: "debug",
+  trace: "trace",
+  silent: "off",
+};
+
+/** The whole config file for a runtime config. */
+export function buildDaemonConfigFile(
+  config: ServerConfig,
+  paths: ServerDataPaths,
+  runtime: ConfigUpdate,
+): DaemonConfigFile {
+  return {
+    version: DAEMON_CONFIG_VERSION,
+    protocolVersion: PROTOCOL_VERSION,
+    listen: { host: "127.0.0.1", port: config.analytics.port },
+    model: { path: config.analytics.model, sha256: config.analytics.model_sha256 },
+    ep: config.analytics.execution_provider,
+    hwaccel: config.analytics.hwaccel,
+    ffmpeg: config.ffmpeg.ffmpeg,
+    logLevel: LOG_LEVELS[config.log_level],
+    intraThreads: DAEMON_INTRA_THREADS,
+    coremlCacheDir: paths.coremlCacheDir,
+    spoolDir: paths.analyticsSpoolDir,
+    runtime,
+  };
+}
+
+export function serializeDaemonConfigFile(file: DaemonConfigFile): string {
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
+/** Write the file 0600 via a temp file and rename, so the daemon never reads half of it. */
+export function writeDaemonConfigFile(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}

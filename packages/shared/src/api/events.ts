@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { analyticsStateSchema, detectionClassSchema } from "./analytics.js";
 import { cameraStateSchema, recorderStateSchema } from "./cameras.js";
 import { cameraIdSchema, dbIdSchema, defineRoutes, msSchema } from "./common.js";
 import { ptzPositionSchema } from "./ptz.js";
@@ -36,6 +37,21 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("storage.updated") }),
   z.object({ type: z.literal("notification.created"), notification: notificationSchema }),
+  z.object({
+    type: z.literal("analytics.status"),
+    state: analyticsStateSchema,
+    detail: z.string().nullable(),
+  }),
+  /** A confirmed track was stored. No per-sample events. */
+  z.object({
+    type: z.literal("track.started"),
+    cameraId: cameraIdSchema,
+    trackId: dbIdSchema,
+    class: detectionClassSchema,
+    startMs: msSchema,
+  }),
+  z.object({ type: z.literal("track.ended"), cameraId: cameraIdSchema, trackId: dbIdSchema }),
+  z.object({ type: z.literal("track.thumbnail"), trackId: dbIdSchema }),
 ]);
 
 export type ServerEvent = z.infer<typeof serverEventSchema>;

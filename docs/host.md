@@ -41,10 +41,10 @@ Fill in the blanks as you go and tick each item.
       as). Needed for LaunchAgents to start after a reboot. FileVault blocks automatic login;
       if FileVault stays on, run the services as LaunchDaemons instead and note that here.
       Decision: _fill in_.
-- [ ] **launchd units with `KeepAlive`** for go2rtc, the Node app and the Rust daemon
-      (`~/Library/LaunchAgents/*.plist` with `RunAtLoad` and `KeepAlive` true, logs to files
-      under the footage disk or `~/Library/Logs/doggodash/`). The plists themselves come in
-      phase 1; this item is only "the pattern works": load a test agent with
+- [ ] **launchd units with `KeepAlive`** for the Node app (and ntfy): `deploy/install.sh`
+      writes them to `~/Library/LaunchAgents/` with `RunAtLoad` and `KeepAlive` true, logging to
+      `~/Library/Logs/DoggoDash/`. The app supervises go2rtc, the ffmpeg recorders and the Rust
+      daemon itself, so those have no plists. Check the pattern once: load a test agent with
       `launchctl bootstrap gui/$(id -u) <plist>`, kill its process, and see it restart.
 - [ ] Secrets file (`config/cameras.local.yaml`) readable only by the service user (mode 600).
 
@@ -77,6 +77,33 @@ night or windy scenes with higher bitrate.
       (`diskutil info /Volumes/DoggoDash`), and that the recorder refuses to start when the
       volume is missing instead of filling the internal disk (phase 1 requirement).
 
+The data dir on the internal disk also holds the vision daemon's state: about 0.5 GB of
+compiled CoreML model per model, a spool of at most 256 MB (the `spoolMaxMb` setting) and the
+track thumbnails.
+
+### Memory and CPU for the vision daemon (phase 2)
+
+`dd-daemon` runs one RF-DETR N session for both cameras, next to the Node app, go2rtc and the
+two recorders. Measured on the dev Mac (M4 Pro); the running figures are with the two synthetic
+cameras of `pnpm fake-camera`, and the real-camera soak on the Mac mini is still to come:
+
+| Situation | Time | Daemon memory |
+|---|---|---|
+| First start with a new model or ort version: CPU at once, CoreML compiled in the background | about 32 s until CoreML | peak about 2 GB while compiling (ps), settling at about 0.52 GB |
+| Every later start (CoreML from its cache in `<data dir>/analytics/coreml-cache`) | about 6 s | peak about 0.9 GB (ps), settling at about 0.54 GB |
+| Running on CoreML, two cameras | about 14 % of one core | steady about 0.52-0.54 GB, plus about 0.12 GB for its two ffmpeg decoders |
+
+- [ ] **RAM.** Plan for the daemon's start peak of about 2 GB (steady state is about 0.65 GB with the decoders; the Health page's Memory is the current figure, not the peak) on top of everything else; it
+      comes back with every server restart (upgrade, crash, reboot). 16 GB (the base M4 Mac
+      mini) leaves ample headroom. On an 8 GB Mac, watch Memory Pressure in Activity Monitor
+      while the server restarts; if it turns yellow or the Mac swaps, set
+      `analytics.execution_provider: cpu` (no CoreML session: less memory, more CPU).
+- [ ] **CPU.** CoreML takes about 17 ms per frame, so two cameras at 5 fps (10 fps on a camera
+      while a dog is tracked) leave the CPU mostly idle. The CPU execution provider (fallback,
+      or while CoreML compiles) took 57 ms per frame with 2 threads on the dev Mac; the server
+      gives ONNX Runtime 4 threads (`intraThreads`) so two cameras at 5 fps keep up. Frames it
+      cannot keep up with are dropped and counted on the health page.
+
 ### Remote access
 
 - [ ] **Tailscale** installed (Mac App Store, or `brew install --cask tailscale`), logged in,
@@ -94,10 +121,14 @@ night or windy scenes with higher bitrate.
       https://github.com/AlexxIT/go2rtc/releases into `/usr/local/bin`). Pin the version
       (plan: v1.10.0): _fill in_. Its API and RTSP bind to 127.0.0.1 only (phase 1 config).
 - [ ] **Rust toolchain** via rustup (the repo's `rust-toolchain.toml` pins the version), needed
-      to build the analytics daemon.
+      to build the analytics daemon, and the Xcode command line tools (`xcode-select --install`;
+      Homebrew installs them too) for the linker and `otool`.
+- [ ] **RF-DETR N model** at `models/rfdetr-n.onnx` in the checkout (gitignored): export it as
+      `models/MODELS.md` says or copy it from the dev Mac. `deploy/install.sh` checks its sha256
+      and installs it into the data dir (`deploy/README.md`).
 - [ ] **ntfy** for push notifications: either the hosted ntfy.sh with an unguessable topic, or a
-      self-hosted server (`brew install ntfy`, bound to the Tailscale interface). Choice:
-      _fill in_.
+      self-hosted server (`brew install ntfy`, on loopback behind `tailscale serve`, see
+      `deploy/README.md`). Choice: _fill in_.
 
 ### Backups
 

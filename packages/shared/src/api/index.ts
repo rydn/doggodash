@@ -1,4 +1,5 @@
 // API contracts shared by apps/server and apps/web. Browser safe: zod only, no node: imports.
+import { analyticsRoutes } from "./analytics.js";
 import { authRoutes } from "./auth.js";
 import { cameraRoutes } from "./cameras.js";
 import { eventRoutes } from "./events.js";
@@ -8,6 +9,7 @@ import { recordingRoutes } from "./recordings.js";
 import { storageRoutes } from "./storage.js";
 import { systemRoutes } from "./system.js";
 
+export * from "./analytics.js";
 export * from "./auth.js";
 export * from "./cameras.js";
 export * from "./common.js";
@@ -28,4 +30,5 @@ export const apiRoutes = {
   storage: storageRoutes,
   system: systemRoutes,
   events: eventRoutes,
+  analytics: analyticsRoutes,
 } as const;

@@ -1,0 +1,228 @@
+// Analytics prune (design-4 s16), hourly from the retention area: per-second track samples after
+// sampleRetentionDays, thumbnails after eventRetentionDays (the row stays, thumb_state "none"),
+// whole tracks after trackRetentionDays (thumbnail file first; samples and zone visits cascade),
+// events_in after 14 days and coverage rows after trackRetentionDays. Then empty thumbnail day
+// dirs. Files are unlinked before their rows change, so a crash leaves a row without a file
+// (the thumbnail route answers 404), never an unreferenced file.
+import { readdir, rmdir, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { analyticsCoverage, type DbHandle, eventsIn, tracks } from "@doggodash/db";
+import type { AnalyticsSettings } from "@doggodash/shared";
+import { and, asc, gt, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
+import type { Logger } from "../log.js";
+import { DAY_MS, utcDay } from "../retention/usage.js";
+import { thumbnailFile } from "./thumbnails.js";
+
+export const ANALYTICS_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+/** Envelope ids are kept this long for de-duplication of daemon replays. */
+export const EVENTS_IN_KEEP_MS = 14 * DAY_MS;
+/** Rows per DELETE; the event loop gets a turn between batches. */
+export const PRUNE_BATCH = 2000;
+
+const DAY_DIR = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface PruneInput {
+  db: DbHandle;
+  thumbnailsDir: string;
+  nowMs: number;
+  settings: Pick<
+    AnalyticsSettings,
+    "sampleRetentionDays" | "eventRetentionDays" | "trackRetentionDays" | "protectedClasses"
+  >;
+  log: Logger;
+  batchSize?: number;
+}
+
+export interface PruneResult {
+  samples: number;
+  thumbnails: number;
+  tracks: number;
+  eventsIn: number;
+  coverage: number;
+  dirsRemoved: number;
+}
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Run `step` (one batch, returns rows affected) until a batch comes back short. */
+async function batched(batchSize: number, step: () => number): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const n = step();
+    total += n;
+    if (n < batchSize) return total;
+    await tick();
+  }
+}
+
+async function unlinkThumb(input: PruneInput, rel: string | null): Promise<boolean> {
+  if (rel === null) return true;
+  const abs = thumbnailFile(input.thumbnailsDir, rel);
+  if (abs === null) return true; // never ours to delete; drop the reference
+  try {
+    await unlink(abs);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return true;
+    input.log.warn({ code, path: rel }, "could not delete thumbnail");
+    return false;
+  }
+}
+
+/** The end of a track for retention: its end, or its last sighting while open. */
+const trackEnd = sql`coalesce(${tracks.endMs}, ${tracks.lastSeenMs})`;
+
+/** Thumbnails of tracks that ended before the cutoff: file first, then the row reference. */
+async function pruneThumbnails(input: PruneInput, batch: number, cutoffMs: number) {
+  const { db } = input.db;
+  let removed = 0;
+  let afterId = 0;
+  for (;;) {
+    const rows = db
+      .select({ id: tracks.id, thumbPath: tracks.thumbPath })
+      .from(tracks)
+      .where(and(isNotNull(tracks.thumbPath), lt(trackEnd, cutoffMs), gt(tracks.id, afterId)))
+      .orderBy(asc(tracks.id))
+      .limit(batch)
+      .all();
+    const last = rows.at(-1);
+    if (!last) return removed;
+    afterId = last.id;
+    const ids: number[] = [];
+    for (const row of rows) if (await unlinkThumb(input, row.thumbPath)) ids.push(row.id);
+    if (ids.length > 0) {
+      db.update(tracks)
+        .set({ thumbPath: null, thumbState: "none" })
+        .where(inArray(tracks.id, ids))
+        .run();
+    }
+    removed += ids.length;
+    if (rows.length < batch) return removed;
+  }
+}
+
+/** Tracks that ended before the cutoff: thumbnail file first, then the row (cascades). */
+async function pruneTracks(
+  input: PruneInput,
+  batch: number,
+  cutoffMs: number,
+  protectedCutoffMs: number,
+) {
+  const { db } = input.db;
+  let removed = 0;
+  let afterId = 0;
+  for (;;) {
+    const rows = db
+      .select({ id: tracks.id, thumbPath: tracks.thumbPath })
+      .from(tracks)
+      .where(
+        and(
+          lt(trackEnd, cutoffMs),
+          // Tracks of protected classes outlive the event retention too (they protect footage).
+          or(
+            notInArray(tracks.class, input.settings.protectedClasses),
+            lt(trackEnd, protectedCutoffMs),
+          ),
+          gt(tracks.id, afterId),
+        ),
+      )
+      .orderBy(asc(tracks.id))
+      .limit(batch)
+      .all();
+    const last = rows.at(-1);
+    if (!last) return removed;
+    afterId = last.id;
+    const ids: number[] = [];
+    for (const row of rows) if (await unlinkThumb(input, row.thumbPath)) ids.push(row.id);
+    if (ids.length > 0) db.delete(tracks).where(inArray(tracks.id, ids)).run();
+    removed += ids.length;
+    if (rows.length < batch) return removed;
+  }
+}
+
+/**
+ * Remove empty <camera>/<YYYY-MM-DD> thumbnail dirs older than yesterday (UTC), and leftover
+ * .tmp files of interrupted cuts in them.
+ */
+export async function removeEmptyThumbnailDirs(
+  thumbnailsDir: string,
+  nowMs: number,
+): Promise<number> {
+  const keepFrom = utcDay(nowMs - DAY_MS);
+  const dirs = async (path: string) => {
+    try {
+      return (await readdir(path, { withFileTypes: true })).filter((e) => e.isDirectory());
+    } catch {
+      return [];
+    }
+  };
+  let removed = 0;
+  for (const camera of await dirs(thumbnailsDir)) {
+    const cameraDir = join(thumbnailsDir, camera.name);
+    for (const day of await dirs(cameraDir)) {
+      if (!DAY_DIR.test(day.name) || day.name >= keepFrom) continue;
+      const dayDir = join(cameraDir, day.name);
+      try {
+        const entries = await readdir(dayDir);
+        const junk = entries.filter((e) => e.endsWith(".tmp") || e === ".DS_Store");
+        if (junk.length !== entries.length) continue;
+        for (const name of junk) await unlink(join(dayDir, name));
+        await rmdir(dayDir);
+        removed += 1;
+      } catch {
+        // Not empty after all, or already gone.
+      }
+    }
+  }
+  return removed;
+}
+
+/** One prune run. Throws only for database errors; file trouble is logged and retried later. */
+export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
+  const { nowMs, settings } = input;
+  const { db, sqlite } = input.db;
+  const batch = input.batchSize ?? PRUNE_BATCH;
+
+  const sampleCutoff = nowMs - settings.sampleRetentionDays * DAY_MS;
+  const deleteSamples = sqlite.prepare(
+    "DELETE FROM track_samples WHERE id IN (SELECT id FROM track_samples WHERE ts_ms < ? LIMIT ?)",
+  );
+  const samples = await batched(batch, () => deleteSamples.run(sampleCutoff, batch).changes);
+
+  const thumbnails = await pruneThumbnails(
+    input,
+    batch,
+    nowMs - settings.eventRetentionDays * DAY_MS,
+  );
+  const trackCutoff = nowMs - settings.trackRetentionDays * DAY_MS;
+  const trackCount = await pruneTracks(
+    input,
+    batch,
+    trackCutoff,
+    Math.min(trackCutoff, nowMs - settings.eventRetentionDays * DAY_MS),
+  );
+
+  const eventsInCount = db
+    .delete(eventsIn)
+    .where(lt(eventsIn.receivedMs, nowMs - EVENTS_IN_KEEP_MS))
+    .run().changes;
+  const coverage = db
+    .delete(analyticsCoverage)
+    .where(lt(analyticsCoverage.endMs, nowMs - settings.trackRetentionDays * DAY_MS))
+    .run().changes;
+  const dirsRemoved = await removeEmptyThumbnailDirs(input.thumbnailsDir, nowMs);
+
+  const result: PruneResult = {
+    samples,
+    thumbnails,
+    tracks: trackCount,
+    eventsIn: eventsInCount,
+    coverage,
+    dirsRemoved,
+  };
+  if (samples + thumbnails + trackCount + eventsInCount + coverage > 0) {
+    input.log.info(result, "analytics prune");
+  }
+  return result;
+}

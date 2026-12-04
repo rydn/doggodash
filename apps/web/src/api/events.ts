@@ -45,6 +45,19 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
     case "notification.created":
       void client.invalidateQueries({ queryKey: queryKeys.system.notifications() });
       return;
+    case "analytics.status":
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.status() });
+      return;
+    case "track.started":
+    case "track.ended":
+      // The camera's timeline markers, and every event list and detail (a list may filter on
+      // any camera, so all of them).
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.markers(event.cameraId) });
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.tracks() });
+      return;
+    case "track.thumbnail":
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.tracks() });
+      return;
   }
 }
 
@@ -61,6 +74,7 @@ export function useServerEvents(enabled: boolean): void {
     // After a reconnect anything may have changed while we were away.
     source.onopen = () => {
       void client.invalidateQueries({ queryKey: queryKeys.cameras.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.all() });
     };
     return () => source.close();
   }, [client, enabled]);

@@ -5,22 +5,23 @@ on a Mac mini on the home network: live view and 24/7 recording first, then on-d
 detection, tracking, bark detection and activity statistics. No cloud services; remote access is
 over Tailscale. The full plan is in [`docs/implementation_plan.md`](docs/implementation_plan.md).
 
-The project is in **phase 0** (groundwork and spikes): the monorepo, tooling and CI exist, and the
-spikes measure the assumptions phase 1 depends on.
+Phases 0 and 1 are done: a private NVR with live view, 24/7 recording, timeline playback, PTZ and
+push-to-talk. Phase 2 (on-device detection and tracking of dogs, people, cats and birds by the
+Rust daemon `dd-daemon`) is implemented and waiting for its real-camera soak.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `apps/server`, `apps/web` | Node (Fastify) server and React web app. Empty until phase 1. |
-| `packages/shared` | `@doggodash/shared`: camera config schema and loader, `redact()`. |
-| `packages/db` | Drizzle schema and migrations. Empty until phase 1. |
-| `crates/dd-*` | Rust analytics daemon and its libraries (stubs until phase 2). |
-| `tools/` | Camera probe (TS) and the RF-DETR ONNX export (Python, uv). |
+| `apps/server`, `apps/web` | Node (Fastify) server and React web app. |
+| `packages/shared` | `@doggodash/shared`: config schemas and loaders, API contracts (zod), daemon protocol types, `redact()`. |
+| `packages/db` | Drizzle schema and migrations (SQLite); see its README. |
+| `crates/dd-*` | Rust vision daemon `dd-daemon` and its libraries `dd-ingest` (frames through ffmpeg) and `dd-vision` (RF-DETR, tracking). |
+| `tools/` | Camera probe, synthetic cameras (`fake-camera`) and the RF-DETR ONNX export (Python, uv). |
 | `spikes/` | Phase 0 experiments; each has a README and a committed `results.md`. |
 | `models/` | `MODELS.md` (source, licence, sha256); `.onnx` files are gitignored. |
-| `config/` | `cameras.example.yaml`; your `cameras.local.yaml` is gitignored. |
-| `deploy/` | launchd units for the Mac mini (phase 1). |
+| `config/` | Example and dev configs; your `*.local.yaml` files are gitignored. |
+| `deploy/` | Install scripts and launchd units for the Mac mini; see `deploy/README.md`. |
 
 ## Requirements
 
@@ -28,14 +29,15 @@ spikes measure the assumptions phase 1 depends on.
   `package.json`). `pnpm-workspace.yaml` sets `useNodeVersion`, so pnpm downloads Node 26.13.1 for
   scripts even if another Node is on your PATH.
 - **Rust**: `rustup` is enough; `rust-toolchain.toml` installs 1.99.1 with rustfmt and clippy.
-- Optional: `cargo install cargo-deny` for `pnpm deny`; `ffmpeg` for the recording spike;
-  `uv` for `tools/export-rfdetr`.
+- **ffmpeg** (`brew install ffmpeg`) for the dev stack; tests that need it skip without it.
+- Optional: `cargo install cargo-deny` for `pnpm deny`; `uv` for `tools/export-rfdetr`;
+  `shellcheck` for `deploy/test.sh`.
 
 ## Install and run the checks
 
 ```sh
 pnpm install
-pnpm check          # format:check + lint + typecheck + test (TS and Rust)
+pnpm check          # check-private + format:check + lint + typecheck + test (TS, scripts, Rust)
 ```
 
 Individual scripts:
@@ -43,13 +45,33 @@ Individual scripts:
 | Script | Runs |
 | --- | --- |
 | `pnpm format` / `pnpm format:check` | Biome and `cargo fmt` |
-| `pnpm lint` | `biome check .` and `cargo clippy --workspace --all-targets -- -D warnings` |
-| `pnpm typecheck` | `tsc -p .` in every package |
-| `pnpm test` | Vitest (all TS projects) and `cargo test --workspace` |
+| `pnpm lint` | `biome check .` and `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| `pnpm typecheck` | `tsc` in every package |
+| `pnpm test` | Vitest (all TS projects), the `scripts/` tests and `cargo test --workspace` |
+| `pnpm check-private` | fails when a tracked file holds a private IP, MAC address, firmware build or a value from your camera config (the repo is public) |
+| `pnpm bindings` / `pnpm bindings:check` | regenerates the daemon protocol types in `packages/shared/src/daemon/generated` from `crates/dd-daemon` (ts-rs); the check fails when the committed files are out of date |
+| `pnpm db:generate` | a new migration from `packages/db/src/schema.ts` (see `packages/db/README.md`) |
 | `pnpm deny` | `cargo deny check` (licences, advisories, sources) |
+| `deploy/test.sh` | self-test of the deploy scripts (`--offline` skips the go2rtc download) |
 
-Tests never need cameras, ffmpeg, the network or model files. Integration tests that need ffmpeg
-are named `*.int.test.ts` and only run with `RUN_INT=1`.
+Tests never need cameras, the network or model files; the ones that use ffmpeg or the model
+skip without them (the RF-DETR tests look for `models/rfdetr-n.onnx` or `DD_MODEL_PATH`).
+Integration tests that need ffmpeg and go2rtc are named `*.int.test.ts` and only run with
+`RUN_INT=1`.
+
+## Run it locally
+
+```sh
+deploy/install-go2rtc.sh --dest .dev-data/bin/go2rtc   # once
+cargo build -p dd-daemon      # the dev config runs target/debug/dd-daemon
+pnpm dev                      # synthetic cameras + server + web on http://127.0.0.1:5173
+```
+
+`pnpm dev` uses `config/server.dev.yaml` and `config/cameras.dev.yaml` (the synthetic cameras
+of `tools/fake-camera`; never a real camera) and keeps its data in `.dev-data/`. Analytics also
+need `models/rfdetr-n.onnx` (`models/MODELS.md`); without the daemon binary or the model the
+health page shows analytics as degraded and everything else works. `cargo build --release -p
+dd-daemon` is the build `deploy/install.sh` installs on the Mac mini.
 
 ## Camera config
 

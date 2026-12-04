@@ -20,8 +20,24 @@ export {
   startFakeCamera,
 } from "./fake-camera.js";
 export { FAULT_KINDS, type Fault, FaultController, type FaultKind } from "./faults.js";
+export {
+  DOG_PHOTO,
+  ensureDogPhoto,
+  ensureFixture,
+  FIXTURES_DIR,
+  type FixtureResult,
+  type PinnedFixture,
+} from "./fixtures.js";
 export { type OnvifServer, type OnvifServerOptions, startOnvifServer } from "./onvif-server.js";
 export { DEFAULT_PRESETS, type PanTilt, PtzSimulator, type SimPreset } from "./ptz-sim.js";
+export {
+  DOG_WALK,
+  type DogWalkPhase,
+  dogHeight,
+  dogWalkAt,
+  dogWalkFilters,
+  dogWalkPhase,
+} from "./scenes.js";
 
 function isEntryPoint(): boolean {
   const entry = process.argv[1];

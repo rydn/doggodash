@@ -20,6 +20,37 @@ Streams: H.264 Main, 20 fps, keyframe every 2.5 s, G.711 A-law 8 kHz mono; main 
 sub 640x360. A burned-in UTC clock (`HH:MM:SS.t`) in the top-left corner shows wall-clock time
 for timeline checks. A stream's ffmpeg runs only while someone consumes it (go2rtc `exec:`).
 
+## Dog-walk scene
+
+```sh
+pnpm fake-camera --scene dog-walk   # fake-1 shows a dog walking on a lawn; fake-2 is unchanged
+```
+
+`fake-1` (both streams) swaps the test pattern for a plain lawn and overlays a dog photo, about a
+third of the frame high (at a quarter RF-DETR N scored it below the 0.7 confirm threshold). The
+cycle is 44 s, aligned to wall-clock time (Unix seconds mod 44), so main and sub agree and tests
+can tell the phase from the clock (`dogWalkPhase(Date.now())`, `src/scenes.ts`):
+
+| Seconds | Dog |
+| --- | --- |
+| 0-8 | walks in from the left to the middle |
+| 8-21 | rests in the middle (a track becomes stationary after 10 s) |
+| 21-26 | hidden in place: a 5 s detector dropout a stationary track must survive |
+| 26-30 | rests again |
+| 30-34 | walks out to the right |
+| 34-44 | absent (the track ends) |
+
+The photo is not committed. It is fetched once into `.dev-data/fixtures/dog.jpg` (gitignored) and
+checked against a pinned sha256 (`src/fixtures.ts`); offline or on a mismatch the scene tests skip
+and `--scene dog-walk` exits with the reason.
+Photo: [Golden Retriever Dukedestiny01 drvd.jpg](https://commons.wikimedia.org/wiki/File:Golden_Retriever_Dukedestiny01_drvd.jpg),
+Wikimedia Commons, derivative of "Dukedestiny01.jpg" by Janneke Vreugdenhil. Licence: **public
+domain** (re-checked on the Commons file page on 2026-12-04: LicenseShortName "Public domain",
+Copyrighted False). It is the photo phase 0's inference bench used (RF-DETR N: dog, 0.97).
+
+`apps/server/test/integration/analytics.int.test.ts` (`RUN_INT=1`) runs the server with the real
+dd-daemon and model against this scene with `--max-sessions 2`.
+
 ## How it is built
 
 A second go2rtc (the pinned binary, loopback, no WebRTC) runs the `exec:` ffmpeg sources on
@@ -60,6 +91,6 @@ const onvif = await startOnvifServer({ camera: fakeCameras()[0]!, rtspPort: 1855
 // ... onvif 1.1.1 against 127.0.0.1:onvif.port, then: await onvif.close();
 ```
 
-`startFakeCamera({ ports, runDir })` starts everything (go2rtc and ffmpeg needed); pass other
+`startFakeCamera({ ports, runDir, dogWalk: { image } })` starts everything (go2rtc and ffmpeg needed); pass other
 ports to run beside a `pnpm fake-camera`. `pnpm --filter @doggodash/fake-camera test` runs the
 unit tests; `RUN_INT=1` adds the end-to-end test with go2rtc and ffmpeg.

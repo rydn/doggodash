@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stops and removes the DoggoDash LaunchAgents. Data, recordings, logs, config and the go2rtc
-# binary are left in place; the commands to remove them are printed.
+# Stops and removes the DoggoDash LaunchAgents. Data, recordings, logs, config, the go2rtc and
+# dd-daemon binaries and the model are left in place; where they are is printed.
 #
 # Usage: deploy/uninstall.sh [--data-dir DIR] [--log-dir DIR]
 set -euo pipefail
@@ -38,7 +38,7 @@ uid="$(id -u)"
 for label in com.doggodash.server com.doggodash.ntfy; do
   plist="$HOME/Library/LaunchAgents/$label.plist"
   if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
-    # The server stops its recorders and go2rtc on SIGTERM.
+    # The server stops its recorders, dd-daemon and go2rtc on SIGTERM.
     launchctl bootout "gui/$uid/$label" || true
     log "stopped $label"
   fi
@@ -49,9 +49,9 @@ for label in com.doggodash.server com.doggodash.ntfy; do
 done
 
 log "left in place (remove by hand if wanted):"
-log "  data, database, backups, go2rtc: $data_dir"
-log "  logs:                            $log_dir"
+log "  data dir:     $data_dir (database, backups, go2rtc, dd-daemon, model, thumbnails)"
+log "  logs:         $log_dir"
 if [ -f /etc/newsyslog.d/doggodash.conf ]; then
-  log "  log rotation:                    sudo rm /etc/newsyslog.d/doggodash.conf"
+  log "  log rotation: sudo rm /etc/newsyslog.d/doggodash.conf"
 fi
-log "  recordings: the recordings.dir of the server config"
+log "  recordings:   the recordings.dir of the server config"

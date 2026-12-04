@@ -1,8 +1,23 @@
 // Retention and storage (T9, design-2): every 5 min one pass (age deletion, then the free-space
 // guard; see pass.ts), the disk_low notification, and GET /api/storage + /api/storage/daily.
+// Phase 2 (design-4 s16/s17): age deletion also keeps footage around protected-class tracks
+// (event-aware policy), an hourly prune trims analytics data, and the track thumbnailer runs
+// here because its files follow retention.
 import { existsSync } from "node:fs";
-import { type Storage, type StorageDailyEntry, storageRoutes } from "@doggodash/shared";
+import {
+  type Settings,
+  type Storage,
+  type StorageDailyEntry,
+  storageRoutes,
+} from "@doggodash/shared";
 import type { FastifyInstance } from "fastify";
+import {
+  ANALYTICS_PRUNE_INTERVAL_MS,
+  type PruneResult,
+  pruneAnalytics,
+} from "../analytics/prune.js";
+import { anyPolicy, eventAwarePolicy } from "../analytics/retention-policy.js";
+import { Thumbnailer, type ThumbnailerOptions } from "../analytics/thumbnails.js";
 import { registerRoute } from "../http/routes.js";
 import type { NotifyService } from "../notify/index.js";
 import { isMountPoint, type RecorderService, VOLUME_MISSING } from "../recorder/index.js";
@@ -54,20 +69,28 @@ export interface RetentionService extends Component {
   /** One pass now (also used by tests and after settings changes). */
   runOnce(): Promise<RetentionRun>;
   lastRun(): RetentionRun | null;
+  /** One analytics prune now (samples, thumbnails, tracks, events_in, coverage). */
+  pruneAnalytics(): Promise<PruneResult>;
 }
 
 export interface RetentionOptions {
   statfs: StatfsFn;
   isMountPoint: (path: string) => boolean;
+  /** Default: retain_until_ms, or a protected-class track overlapping the segment. */
   policy: RetentionPolicy;
   intervalMs: number;
   /** First pass after start() (a full disk should not wait 5 min). */
   initialDelayMs: number;
   hysteresisBytes: number;
   batchSize: number;
+  analyticsPruneIntervalMs: number;
+  /** Test seams of the thumbnailer (ffmpeg runner, waits). */
+  thumbnails: Partial<Omit<ThumbnailerOptions, "db" | "log" | "clock" | "events" | "scheduler">>;
 }
 
 export const RETENTION_INTERVAL_MS = 5 * 60_000;
+/** The first analytics prune runs this long after start(). */
+export const ANALYTICS_PRUNE_DELAY_MS = 10 * 60_000;
 
 /** What the routes need besides Core (kept off the public RetentionService type). */
 interface RetentionInternals {
@@ -80,23 +103,43 @@ export function createRetention(
   deps: RetentionDeps,
   overrides: Partial<RetentionOptions> = {},
 ): RetentionService {
+  /** Settings of the pass in progress: the policy reads them once per pass, not per segment. */
+  let passSettings: Settings | null = null;
   const options: RetentionOptions = {
     statfs: nodeStatfs,
     isMountPoint,
-    policy: retainUntilPolicy,
+    policy: anyPolicy(
+      retainUntilPolicy,
+      eventAwarePolicy(deps.db, () => (passSettings ?? deps.settings.get()).analytics),
+    ),
     intervalMs: RETENTION_INTERVAL_MS,
     initialDelayMs: 30_000,
     hysteresisBytes: HYSTERESIS_BYTES,
     batchSize: BATCH_SIZE,
+    analyticsPruneIntervalMs: ANALYTICS_PRUNE_INTERVAL_MS,
+    thumbnails: {},
     ...overrides,
   };
   const log = deps.log.child({ area: "retention" });
   const rec = deps.config.recordings;
+  const thumbnailer = new Thumbnailer({
+    db: deps.db,
+    log: deps.log.child({ area: "thumbnails" }),
+    clock: deps.clock,
+    events: deps.events,
+    scheduler: deps.scheduler,
+    recordingsDir: rec.dir,
+    thumbnailsDir: deps.paths.thumbnailsDir,
+    ffmpeg: deps.config.ffmpeg.ffmpeg,
+    redact: (text) => deps.secrets.redact(text),
+    ...options.thumbnails,
+  });
 
   let state: ComponentStatus["state"] = "stopped";
   let detail: string | null = null;
   let last: RetentionRun | null = null;
   let task: ScheduledTask | null = null;
+  let pruneTask: ScheduledTask | null = null;
   let unsubscribe: (() => void) | null = null;
   let chain: Promise<unknown> = Promise.resolve();
   let wasShort = false;
@@ -138,11 +181,12 @@ export function createRetention(
     }
     let result: PassResult;
     try {
+      passSettings = deps.settings.get();
       result = await runRetentionPass({
         db: deps.db,
         recordingsDir: rec.dir,
         nowMs,
-        settings: deps.settings.get(),
+        settings: passSettings,
         openFiles: deps.recorder.openFiles(),
         statfs: options.statfs,
         policy: options.policy,
@@ -155,6 +199,8 @@ export function createRetention(
       state = "error";
       detail = "retention pass failed";
       throw err;
+    } finally {
+      passSettings = null;
     }
     const deleted = result.ageDeleted + result.guardDeleted;
     last = { atMs: nowMs, deletedSegments: deleted, freedBytes: result.freedBytes };
@@ -196,6 +242,21 @@ export function createRetention(
     return next;
   };
 
+  /** Analytics prune, queued behind (never alongside) a retention pass. */
+  const prune = (): Promise<PruneResult> => {
+    const next = chain.then(() =>
+      pruneAnalytics({
+        db: deps.db,
+        thumbnailsDir: deps.paths.thumbnailsDir,
+        nowMs: deps.clock.now(),
+        settings: deps.settings.get().analytics,
+        log,
+      }),
+    );
+    chain = next.catch(() => undefined);
+    return next;
+  };
+
   const service: RetentionService = {
     name: "retention",
     async start() {
@@ -205,6 +266,10 @@ export function createRetention(
       task = deps.scheduler.every("retention", options.intervalMs, runOnce, {
         initialDelayMs: options.initialDelayMs,
       });
+      pruneTask = deps.scheduler.every("analytics.prune", options.analyticsPruneIntervalMs, prune, {
+        initialDelayMs: Math.min(ANALYTICS_PRUNE_DELAY_MS, options.analyticsPruneIntervalMs),
+      });
+      thumbnailer.start();
       // A shorter retention or a higher threshold applies right away, not 5 min later.
       unsubscribe = deps.settings.onChange(() => {
         void runOnce().catch((err: unknown) => log.error({ err }, "retention pass failed"));
@@ -213,8 +278,11 @@ export function createRetention(
     async stop() {
       task?.cancel();
       task = null;
+      pruneTask?.cancel();
+      pruneTask = null;
       unsubscribe?.();
       unsubscribe = null;
+      await thumbnailer.stop();
       await chain;
       state = "stopped";
       detail = null;
@@ -222,6 +290,7 @@ export function createRetention(
     status: () => ({ name: "retention", state, detail }),
     runOnce,
     lastRun: () => last,
+    pruneAnalytics: prune,
   };
   internals.set(service, {
     async volume() {

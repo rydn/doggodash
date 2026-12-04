@@ -15,6 +15,8 @@ import { Shell } from "./components/Shell.js";
 import { LoginPage } from "./pages/auth/LoginPage.js";
 import { SetupPage } from "./pages/auth/SetupPage.js";
 import { CameraPage } from "./pages/camera/CameraPage.js";
+import { type EventsSearch, parseEventsSearch } from "./pages/events/filters.js";
+import { EventsPage } from "./pages/events/index.js";
 import { HealthPage } from "./pages/health/index.js";
 import { LivePage } from "./pages/live/LivePage.js";
 import { SettingsPage } from "./pages/settings/index.js";
@@ -82,6 +84,22 @@ export const timelineRoute = createRoute({
   },
 });
 
+export const eventsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/events",
+  validateSearch: (search: Record<string, unknown>): EventsSearch => parseEventsSearch(search),
+  component: function EventsRouteComponent() {
+    const search = eventsRoute.useSearch();
+    const navigate = eventsRoute.useNavigate();
+    return (
+      <EventsPage
+        search={search}
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
+      />
+    );
+  },
+});
+
 const storageRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/storage",
@@ -107,6 +125,7 @@ const routeTree = rootRoute.addChildren([
     liveRoute,
     cameraRoute,
     timelineRoute,
+    eventsRoute,
     storageRoute,
     healthRoute,
     settingsRoute,

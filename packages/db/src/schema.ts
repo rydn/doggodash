@@ -1,11 +1,11 @@
-// Phase 1 data model. Conventions (docs: packages/db/README.md):
+// Data model (phase 1 NVR + phase 2 analytics). Conventions (docs: packages/db/README.md):
 // - every table is STRICT (added to the generated SQL by scripts/strictify.mjs);
 // - column types are only INTEGER / REAL / TEXT / BLOB;
 // - times are INTEGER UTC milliseconds with an `_ms` suffix;
 // - booleans are INTEGER 0/1 guarded by a CHECK;
 // - camera_id is the camera's TEXT slug everywhere.
 // Change this file, then run `pnpm db:generate`; never edit a committed migration.
-import { sql } from "drizzle-orm";
+import { type SQLWrapper, sql } from "drizzle-orm";
 import {
   check,
   customType,
@@ -256,5 +256,249 @@ export const notifications = sqliteTable(
   (t) => [
     index("notifications_dedupe_ts").on(t.dedupeKey, t.tsMs),
     index("notifications_unsent").on(t.sentMs).where(sql`${t.sentMs} IS NULL`),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Phase 2: vision analytics (design-4 s15). Tracks come from dd-daemon over the WS protocol;
+// events_in de-duplicates replayed envelopes; analytics_coverage records where analysis ran
+// so "no events" is only claimed where state = 'analysing'. Recording segments of a track are
+// found by time overlap (no join table).
+
+export const TRACK_CLASSES = ["dog", "cat", "person", "bird"] as const;
+export const TRACK_END_REASONS = [
+  "lost",
+  "ptz_move",
+  "paused",
+  "stream_lost",
+  "max_duration",
+  "shutdown",
+  "disabled",
+  "daemon_restart",
+] as const;
+export const THUMB_STATES = ["pending", "done", "failed", "none"] as const;
+export const ZONE_KINDS = ["include", "exclude"] as const;
+export const COVERAGE_STATES = [
+  "analysing",
+  "paused_talk",
+  "ptz_moving",
+  "stream_error",
+  "daemon_down",
+  "disabled",
+  "error",
+] as const;
+
+/** `<col> IN ('a', 'b')` for a CHECK over a fixed list of plain identifiers. */
+const oneOf = (column: SQLWrapper, values: readonly string[]) =>
+  sql`${column} IN (${sql.raw(values.map((v) => `'${v}'`).join(", "))})`;
+
+/** A normalised coordinate or size in [0, 1]. */
+const unit = (column: SQLWrapper) => sql`${column} BETWEEN 0 AND 1`;
+
+export const zones = sqliteTable(
+  "zones",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    /** NULL: applies at any pose. Presets are soft-deleted, so RESTRICT never fires in practice. */
+    presetId: integer("preset_id").references(() => cameraPresets.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    kind: text("kind", { enum: ZONE_KINDS }).notNull(),
+    /** JSON [[x, y], ...] in normalised coordinates, 3..32 points (shape validated by zod). */
+    polygon: text("polygon").notNull(),
+    /** Consecutive frames inside before a track counts as entered. */
+    inertia: integer("inertia").notNull().default(3),
+    /** JSON array of TRACK_CLASSES, or NULL for every analysed class. */
+    classes: text("classes"),
+    enabled: bool("enabled").notNull().default(true),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+    /** Soft delete: track_zones keep pointing at the row. */
+    deletedMs: integer("deleted_ms"),
+  },
+  (t) => [
+    index("zones_camera_preset").on(t.cameraId, t.presetId),
+    check("zones_kind", oneOf(t.kind, ZONE_KINDS)),
+    check(
+      "zones_polygon_json",
+      sql`json_valid(${t.polygon}) AND json_type(${t.polygon}) = 'array' AND json_array_length(${t.polygon}) BETWEEN 3 AND 32`,
+    ),
+    check(
+      "zones_classes_json",
+      sql`${t.classes} IS NULL OR (json_valid(${t.classes}) AND json_type(${t.classes}) = 'array')`,
+    ),
+    check("zones_inertia", sql`${t.inertia} >= 1`),
+    check("zones_enabled_bool", sql`${t.enabled} IN (0, 1)`),
+  ],
+);
+
+export const tracks = sqliteTable(
+  "tracks",
+  {
+    id: integer("id").primaryKey(),
+    /** The daemon's track uuid. */
+    uuid: text("uuid").notNull().unique(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    class: text("class", { enum: TRACK_CLASSES }).notNull(),
+    /** Daemon boot that produced the track; open tracks of an older boot are closed out. */
+    bootId: text("boot_id").notNull(),
+    presetId: integer("preset_id").references(() => cameraPresets.id, { onDelete: "set null" }),
+    poseLogId: integer("pose_log_id").references(() => cameraPoseLog.id, {
+      onDelete: "set null",
+    }),
+    startMs: integer("start_ms").notNull(),
+    /** NULL while the track is open. */
+    endMs: integer("end_ms"),
+    lastSeenMs: integer("last_seen_ms").notNull(),
+    endReason: text("end_reason", { enum: TRACK_END_REASONS }),
+    maxScore: real("max_score").notNull(),
+    medianScore: real("median_score"),
+    sampleCount: integer("sample_count").notNull().default(0),
+    stationaryMs: integer("stationary_ms").notNull().default(0),
+    movingMs: integer("moving_ms").notNull().default(0),
+    /** Best detection (thumbnail source): time and normalised box. */
+    bestTsMs: integer("best_ts_ms").notNull(),
+    bestX: real("best_x").notNull(),
+    bestY: real("best_y").notNull(),
+    bestW: real("best_w").notNull(),
+    bestH: real("best_h").notNull(),
+    /** Relative to the thumbnails dir: <camera>/<YYYY-MM-DD>/<uuid>.jpg. */
+    thumbPath: text("thumb_path"),
+    thumbState: text("thumb_state", { enum: THUMB_STATES }).notNull().default("pending"),
+    createdMs: integer("created_ms").notNull(),
+  },
+  (t) => [
+    index("tracks_camera_start").on(t.cameraId, t.startMs),
+    index("tracks_camera_class_start").on(t.cameraId, t.class, t.startMs),
+    index("tracks_start").on(t.startMs),
+    index("tracks_end").on(t.endMs),
+    index("tracks_open").on(t.cameraId, t.bootId).where(sql`${t.endMs} IS NULL`),
+    check("tracks_class", oneOf(t.class, TRACK_CLASSES)),
+    check(
+      "tracks_end_reason",
+      sql`${t.endReason} IS NULL OR ${oneOf(t.endReason, TRACK_END_REASONS)}`,
+    ),
+    check("tracks_end_reason_iff_closed", sql`(${t.endMs} IS NULL) = (${t.endReason} IS NULL)`),
+    check("tracks_end_after_start", sql`${t.endMs} IS NULL OR ${t.endMs} >= ${t.startMs}`),
+    check("tracks_last_seen_after_start", sql`${t.lastSeenMs} >= ${t.startMs}`),
+    check("tracks_thumb_state", oneOf(t.thumbState, THUMB_STATES)),
+    check("tracks_max_score", unit(t.maxScore)),
+    check("tracks_median_score", sql`${t.medianScore} IS NULL OR ${unit(t.medianScore)}`),
+    check(
+      "tracks_counts",
+      sql`${t.sampleCount} >= 0 AND ${t.stationaryMs} >= 0 AND ${t.movingMs} >= 0`,
+    ),
+    check(
+      "tracks_best_box",
+      sql`${unit(t.bestX)} AND ${unit(t.bestY)} AND ${unit(t.bestW)} AND ${unit(t.bestH)}`,
+    ),
+  ],
+);
+
+export const trackSamples = sqliteTable(
+  "track_samples",
+  {
+    id: integer("id").primaryKey(),
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    tsMs: integer("ts_ms").notNull(),
+    x: real("x").notNull(),
+    y: real("y").notNull(),
+    w: real("w").notNull(),
+    h: real("h").notNull(),
+    score: real("score").notNull(),
+    stationary: bool("stationary").notNull(),
+  },
+  (t) => [
+    index("track_samples_track_ts").on(t.trackId, t.tsMs),
+    index("track_samples_ts").on(t.tsMs),
+    check(
+      "track_samples_box",
+      sql`${unit(t.x)} AND ${unit(t.y)} AND ${unit(t.w)} AND ${unit(t.h)}`,
+    ),
+    check("track_samples_score", unit(t.score)),
+    check("track_samples_stationary_bool", sql`${t.stationary} IN (0, 1)`),
+  ],
+);
+
+export const trackZones = sqliteTable(
+  "track_zones",
+  {
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    /** Zones are soft-deleted, so RESTRICT keeps history intact. */
+    zoneId: integer("zone_id")
+      .notNull()
+      .references(() => zones.id, { onDelete: "restrict" }),
+    enterMs: integer("enter_ms").notNull(),
+    /** NULL while the track is still inside. */
+    exitMs: integer("exit_ms"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.trackId, t.zoneId, t.enterMs] }),
+    index("track_zones_zone_enter").on(t.zoneId, t.enterMs),
+    check("track_zones_exit_after_enter", sql`${t.exitMs} IS NULL OR ${t.exitMs} >= ${t.enterMs}`),
+  ],
+);
+
+/** Per-camera analytics switch and threshold overrides; global defaults live in settings. */
+export const detectionSettings = sqliteTable(
+  "detection_settings",
+  {
+    cameraId: text("camera_id")
+      .primaryKey()
+      .references(() => cameras.id, { onDelete: "cascade" }),
+    enabled: bool("enabled").notNull().default(true),
+    /** JSON object of per-camera overrides, or NULL. */
+    overrides: text("overrides"),
+    updatedMs: integer("updated_ms").notNull(),
+  },
+  (t) => [
+    check("detection_settings_enabled_bool", sql`${t.enabled} IN (0, 1)`),
+    check(
+      "detection_settings_overrides_json",
+      sql`${t.overrides} IS NULL OR (json_valid(${t.overrides}) AND json_type(${t.overrides}) = 'object')`,
+    ),
+  ],
+);
+
+/** Envelope ids already ingested from the daemon (idempotent replay); pruned after 14 days. */
+export const eventsIn = sqliteTable(
+  "events_in",
+  {
+    /** Envelope uuid. */
+    id: text("id").primaryKey(),
+    bootId: text("boot_id").notNull(),
+    seq: integer("seq").notNull(),
+    kind: text("kind").notNull(),
+    receivedMs: integer("received_ms").notNull(),
+  },
+  (t) => [index("events_in_received").on(t.receivedMs)],
+);
+
+/** Where analysis ran (or why not); one open row per camera, extended by Node. */
+export const analyticsCoverage = sqliteTable(
+  "analytics_coverage",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    state: text("state", { enum: COVERAGE_STATES }).notNull(),
+  },
+  (t) => [
+    index("analytics_coverage_camera_start").on(t.cameraId, t.startMs),
+    index("analytics_coverage_camera_end").on(t.cameraId, t.endMs),
+    index("analytics_coverage_end").on(t.endMs),
+    check("analytics_coverage_state", oneOf(t.state, COVERAGE_STATES)),
+    check("analytics_coverage_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
   ],
 );

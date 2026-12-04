@@ -4,8 +4,12 @@
 #   1. shellcheck on every script
 #   2. install.sh --render-only: plists pass plutil -lint, values are XML-escaped, no
 #      placeholder is left, newsyslog lines have the expected fields, token file handling
-#   3. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
-#   4. install-go2rtc.sh installs the pinned release (downloaded, or the archive named by
+#   3. dd-daemon and model install (the lib/common.sh helpers install.sh uses): the model hash
+#      agrees everywhere it is written down, a model with another sha256 is refused and leaves
+#      nothing behind, installs rename into place and are idempotent, and the linkage check
+#      refuses non-system libraries (and passes target/release/dd-daemon when it is built)
+#   4. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
+#   5. install-go2rtc.sh installs the pinned release (downloaded, or the archive named by
 #      GO2RTC_TEST_ARCHIVE) and is idempotent; skipped with --offline
 #
 # Usage: deploy/test.sh [--offline]
@@ -92,7 +96,88 @@ if "$DEPLOY_DIR/install.sh" --render-only "$tmp/r3" --data-dir "$tmp/a\"b" 2>/de
 fi
 ok "unsafe paths refused"
 
-# 3. tampered archive
+# 3. dd-daemon and model install. Helpers run in subshells: their die() exits.
+# shellcheck source=lib/common.sh
+. "$DEPLOY_DIR/lib/common.sh"
+repo="$(cd "$DEPLOY_DIR/.." && pwd)"
+sha="$(rfdetr_n_sha256 "$repo")" || fail "RFDETR_N_SHA256 not found in packages/shared"
+# "- **sha256:** `<hex>`" in the RF-DETR N section (the "." match the backticks)
+doc_sha="$(sed -n '/^### RF-DETR N$/,/^- \*\*sha256:\*\*/s/^- \*\*sha256:\*\* .\([0-9a-f]\{64\}\).$/\1/p' \
+  "$repo/models/MODELS.md")"
+[ "$doc_sha" = "$sha" ] || fail "RFDETR_N_SHA256 differs from the RF-DETR N sha256 in models/MODELS.md"
+example_sha="$(sed -n 's/^  model_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")"
+[ "$example_sha" = "$sha" ] || fail "RFDETR_N_SHA256 differs from model_sha256 in config/server.example.yaml"
+ok "model sha256 agrees in packages/shared, models/MODELS.md and the example config"
+
+models="$tmp/data dir & more/models"
+mkdir -p "$models" "$tmp/src" "$tmp/daemon-bin"
+printf 'not a model\n' >"$tmp/src/model.onnx"
+if (install_file "$tmp/src/model.onnx" "$models/rfdetr-n.onnx" 644 "$sha") 2>/dev/null; then
+  fail "install_file accepted a model with another sha256"
+fi
+[ -z "$(ls -A "$models")" ] || fail "a refused model left files behind"
+good="$(sha256_of "$tmp/src/model.onnx")"
+(install_file "$tmp/src/model.onnx" "$models/rfdetr-n.onnx" 644 "$good") 2>/dev/null ||
+  fail "install_file with the matching sha256"
+cmp -s "$tmp/src/model.onnx" "$models/rfdetr-n.onnx" || fail "installed model differs from its source"
+[ "$(stat -f '%Lp' "$models/rfdetr-n.onnx")" = 644 ] || fail "model mode"
+[ "$(ls -A "$models")" = rfdetr-n.onnx ] || fail "install left a staged file behind"
+case "$( (install_file "$tmp/src/model.onnx" "$models/rfdetr-n.onnx" 644 "$good") 2>&1)" in
+*"up to date"*) ;;
+*) fail "installing the same model again was not a no-op" ;;
+esac
+ok "model with another sha256 refused; matching model installed, idempotent"
+
+printf '#!/bin/sh\necho 1\n' >"$tmp/src/dd-daemon"
+(install_file "$tmp/src/dd-daemon" "$tmp/daemon-bin/dd-daemon" 755) 2>/dev/null || fail "install_file (binary)"
+inode="$(stat -f '%i' "$tmp/daemon-bin/dd-daemon")"
+exec 3<"$tmp/daemon-bin/dd-daemon" # stands in for a running daemon
+printf '#!/bin/sh\necho 2\n' >"$tmp/src/dd-daemon"
+(install_file "$tmp/src/dd-daemon" "$tmp/daemon-bin/dd-daemon" 755) 2>/dev/null || fail "install_file (upgrade)"
+[ "$(stat -f '%i' "$tmp/daemon-bin/dd-daemon")" != "$inode" ] || fail "upgrade rewrote the binary in place"
+[ "$(sed -n 2p <&3)" = "echo 1" ] || fail "upgrade changed the file a running process has open"
+exec 3<&-
+[ "$(stat -f '%Lp' "$tmp/daemon-bin/dd-daemon")" = 755 ] || fail "binary mode"
+ok "binary upgrade renames a new file into place"
+
+mkdir -p "$tmp/stub"
+cat >"$tmp/stub/otool" <<'EOF'
+#!/bin/sh
+cat "$STUB_OTOOL_OUTPUT"
+EOF
+chmod +x "$tmp/stub/otool"
+# otool_fixture <file> <library>...: what otool -L prints for a binary loading these libraries
+otool_fixture() {
+  local file="$1" lib
+  shift
+  printf 'dd-daemon:\n' >"$file"
+  for lib in "$@"; do
+    printf '\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "$lib" >>"$file"
+  done
+}
+# linkage_ok <fixture>: check_system_linkage with otool replaced by the fixture's output
+linkage_ok() {
+  (
+    export PATH="$tmp/stub:$PATH" STUB_OTOOL_OUTPUT="$1"
+    check_system_linkage dd-daemon
+  ) 2>/dev/null
+}
+otool_fixture "$tmp/otool-system" /usr/lib/libc++.1.dylib /usr/lib/libSystem.B.dylib \
+  /System/Library/Frameworks/CoreML.framework/Versions/A/CoreML
+otool_fixture "$tmp/otool-ort" /usr/lib/libSystem.B.dylib @rpath/libonnxruntime.1.22.0.dylib
+otool_fixture "$tmp/otool-brew" /usr/lib/libSystem.B.dylib /opt/homebrew/opt/xz/lib/liblzma.5.dylib
+linkage_ok "$tmp/otool-system" || fail "linkage check refused system libraries"
+if linkage_ok "$tmp/otool-ort"; then fail "linkage check accepted a dynamic onnxruntime"; fi
+if linkage_ok "$tmp/otool-brew"; then fail "linkage check accepted a Homebrew library"; fi
+ok "linkage check accepts only libraries macOS ships"
+if [ -x "$repo/target/release/dd-daemon" ]; then
+  (check_system_linkage "$repo/target/release/dd-daemon") || fail "target/release/dd-daemon linkage"
+  ok "target/release/dd-daemon loads system libraries only (onnxruntime is linked statically)"
+else
+  printf 'skip release dd-daemon linkage (no target/release/dd-daemon)\n'
+fi
+
+# 4. tampered archive
 case "$(uname -m)" in arm64) member=go2rtc_darwin_arm64 ;; *) member=go2rtc_darwin_amd64 ;; esac
 mkdir -p "$tmp/fake"
 printf '#!/bin/sh\necho "go2rtc version 1.10.0 (fake)"\n' >"$tmp/fake/$member"
@@ -105,7 +190,7 @@ fi
 [ -z "$(ls -A "$tmp/bad" 2>/dev/null)" ] || fail "tampered install left files behind"
 ok "tampered archive refused"
 
-# 4. real install
+# 5. real install
 if [ "$offline" -eq 1 ]; then
   printf 'skip real go2rtc install (--offline)\n'
   exit 0

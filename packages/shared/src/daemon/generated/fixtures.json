@@ -1,0 +1,330 @@
+{
+  "daemon": [
+    {
+      "body": {
+        "bootId": "01930000-0000-7000-8000-000000000002",
+        "cameras": [
+          {
+            "cameraId": "garden",
+            "state": "starting"
+          }
+        ],
+        "daemonVersion": "0.1.0",
+        "ep": {
+          "active": "cpu",
+          "coreml": "compiling",
+          "error": null
+        },
+        "model": {
+          "input": {
+            "height": 384,
+            "width": 384
+          },
+          "name": "rfdetr-n",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "protocolVersion": 1,
+        "type": "hello"
+      },
+      "id": "01930000-0000-7000-8000-000000000064",
+      "seq": null,
+      "tsMs": 1764000000000
+    },
+    {
+      "body": {
+        "cameraId": "garden",
+        "class": "dog",
+        "first": {
+          "box": [
+            0.25,
+            0.5,
+            0.125,
+            0.25
+          ],
+          "score": 0.875,
+          "stationary": false,
+          "tsMs": 1764000000000
+        },
+        "poseEpoch": 7,
+        "presetId": 3,
+        "startMs": 1764000000000,
+        "trackId": "01930000-0000-7000-8000-000000000001",
+        "type": "track.start"
+      },
+      "id": "01930000-0000-7000-8000-000000000065",
+      "seq": 1,
+      "tsMs": 1764000000001
+    },
+    {
+      "body": {
+        "samples": [
+          {
+            "box": [
+              0.25,
+              0.5,
+              0.125,
+              0.25
+            ],
+            "score": 0.875,
+            "stationary": false,
+            "tsMs": 1764000001000
+          },
+          {
+            "box": [
+              0.25,
+              0.5,
+              0.125,
+              0.25
+            ],
+            "score": 0.875,
+            "stationary": true,
+            "tsMs": 1764000002000
+          }
+        ],
+        "trackId": "01930000-0000-7000-8000-000000000001",
+        "type": "track.update",
+        "zones": [
+          {
+            "kind": "enter",
+            "tsMs": 1764000001000,
+            "zoneId": 4
+          },
+          {
+            "kind": "exit",
+            "tsMs": 1764000002000,
+            "zoneId": 4
+          }
+        ]
+      },
+      "id": "01930000-0000-7000-8000-000000000066",
+      "seq": 2,
+      "tsMs": 1764000000002
+    },
+    {
+      "body": {
+        "best": {
+          "box": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "score": 0.96875,
+          "tsMs": 1764000005000
+        },
+        "endMs": 1764000060000,
+        "reason": "ptz_move",
+        "stats": {
+          "maxScore": 0.96875,
+          "medianScore": 0.875,
+          "movingMs": 40000,
+          "samples": 42,
+          "stationaryMs": 20000
+        },
+        "trackId": "01930000-0000-7000-8000-000000000001",
+        "type": "track.end"
+      },
+      "id": "01930000-0000-7000-8000-000000000067",
+      "seq": 3,
+      "tsMs": 1764000000003
+    },
+    {
+      "body": {
+        "cameraId": "garden",
+        "reason": "talk",
+        "sinceMs": 1764000000000,
+        "state": "paused",
+        "type": "camera.state"
+      },
+      "id": "01930000-0000-7000-8000-000000000068",
+      "seq": 4,
+      "tsMs": 1764000000004
+    },
+    {
+      "body": {
+        "cameras": [
+          {
+            "cameraId": "garden",
+            "decodeRestarts": 1,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 3,
+            "inferMsP50": 16.5,
+            "inferMsP95": 32.25,
+            "lastFrameMs": 1764000000000,
+            "state": "analysing"
+          },
+          {
+            "cameraId": "porch",
+            "decodeRestarts": 4,
+            "fpsIn": 0.0,
+            "fpsInferred": 0.0,
+            "framesDropped": 0,
+            "inferMsP50": null,
+            "inferMsP95": null,
+            "lastFrameMs": null,
+            "state": "stream_error"
+          }
+        ],
+        "ep": {
+          "active": "none",
+          "coreml": "failed",
+          "error": "model hash mismatch"
+        },
+        "rssBytes": 250000000,
+        "spool": {
+          "bytes": 4096,
+          "droppedUpdates": 0,
+          "oldestMs": 1764000000000
+        },
+        "type": "health"
+      },
+      "id": "01930000-0000-7000-8000-000000000069",
+      "seq": null,
+      "tsMs": 1764000000005
+    },
+    {
+      "body": {
+        "cameraId": "garden",
+        "requestId": "req-1",
+        "type": "paused"
+      },
+      "id": "01930000-0000-7000-8000-00000000006a",
+      "seq": null,
+      "tsMs": 1764000000006
+    }
+  ],
+  "node": [
+    {
+      "type": "ack",
+      "upToSeq": 4
+    },
+    {
+      "cameras": [
+        {
+          "cameraId": "garden",
+          "detection": {
+            "activeFps": 10.0,
+            "classes": [
+              "dog",
+              "cat",
+              "person",
+              "bird"
+            ],
+            "idleFps": 5.0,
+            "maxArea": 0.6000000238418579,
+            "minArea": 0.00039999998989515007,
+            "minScore": 0.5,
+            "spoolMaxAgeDays": 7,
+            "spoolMaxMb": 256,
+            "threshold": 0.800000011920929
+          },
+          "enabled": true,
+          "inputUrl": "rtsp://127.0.0.1:8554/garden_sub?video",
+          "paused": false,
+          "pose": {
+            "moving": false,
+            "poseEpoch": 7,
+            "presetId": 3
+          }
+        },
+        {
+          "cameraId": "porch",
+          "detection": null,
+          "enabled": false,
+          "inputUrl": "rtsp://127.0.0.1:8554/porch_sub?video",
+          "paused": true,
+          "pose": {
+            "moving": false,
+            "poseEpoch": 0,
+            "presetId": null
+          }
+        }
+      ],
+      "rev": 2,
+      "settings": {
+        "activeFps": 10.0,
+        "classes": [
+          "dog",
+          "cat",
+          "person",
+          "bird"
+        ],
+        "idleFps": 5.0,
+        "maxArea": 0.6000000238418579,
+        "minArea": 0.00039999998989515007,
+        "minScore": 0.5,
+        "spoolMaxAgeDays": 7,
+        "spoolMaxMb": 256,
+        "threshold": 0.699999988079071
+      },
+      "type": "config",
+      "zones": [
+        {
+          "cameraId": "garden",
+          "classes": [
+            "dog"
+          ],
+          "inertia": 3,
+          "kind": "include",
+          "polygon": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              0.5,
+              1.0
+            ]
+          ],
+          "presetId": 3,
+          "zoneId": 4
+        },
+        {
+          "cameraId": "porch",
+          "classes": null,
+          "inertia": 1,
+          "kind": "exclude",
+          "polygon": [
+            [
+              0.125,
+              0.125
+            ],
+            [
+              0.25,
+              0.125
+            ],
+            [
+              0.25,
+              0.25
+            ]
+          ],
+          "presetId": null,
+          "zoneId": 5
+        }
+      ]
+    },
+    {
+      "cameraId": "garden",
+      "moving": true,
+      "poseEpoch": 8,
+      "presetId": null,
+      "type": "pose"
+    },
+    {
+      "cameraId": "garden",
+      "reason": "talk",
+      "requestId": "req-1",
+      "type": "pause"
+    },
+    {
+      "cameraId": "garden",
+      "type": "resume"
+    }
+  ],
+  "protocolVersion": 1
+}

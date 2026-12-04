@@ -93,11 +93,109 @@ const audit = {
   detail: { ok: true, n: [1, "two", null] },
   ip: "127.0.0.1",
 };
+const analyticsSettings = {
+  classes: ["dog", "cat", "person", "bird"],
+  minScore: 0.5,
+  threshold: 0.7,
+  minArea: 0.0004,
+  maxArea: 0.6,
+  eventRetentionDays: 90,
+  protectedClasses: ["dog"],
+  trackRetentionDays: 365,
+  sampleRetentionDays: 30,
+  spoolMaxMb: 256,
+};
 const settings = {
   retentionDays: 14,
   minFreeGib: 100,
   minFreePercent: 10,
   notify: { cameraOffline: true, diskLow: true, recorderDegraded: false },
+  analytics: analyticsSettings,
+};
+const box = { x: 0.1, y: 0.2, w: 0.25, h: 0.3 };
+const trackSummary = {
+  id: 11,
+  cameraId: "garden-1",
+  class: "dog",
+  startMs: T0,
+  endMs: T0 + 2 * MIN,
+  lastSeenMs: T0 + 2 * MIN,
+  endReason: "lost",
+  presetId: 3,
+  maxScore: 0.97,
+  medianScore: 0.91,
+  stationaryMs: MIN,
+  movingMs: MIN,
+  thumbState: "done",
+  thumbnailUrl: "/api/analytics/tracks/11/thumbnail",
+};
+const openTrack = {
+  ...trackSummary,
+  id: 12,
+  class: "person",
+  endMs: null,
+  endReason: null,
+  presetId: null,
+  medianScore: null,
+  thumbState: "pending",
+  thumbnailUrl: null,
+};
+const trackSample = { tsMs: T0, box, score: 0.93, stationary: false };
+const zoneVisit = { zoneId: 2, name: "Lawn", enterMs: T0, exitMs: T0 + MIN };
+const trackDetail = {
+  ...trackSummary,
+  uuid: "0192d3c4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+  poseLogId: 1,
+  sampleCount: 2,
+  best: { tsMs: T0 + 30_000, box },
+  samples: [trackSample, { ...trackSample, tsMs: T0 + 1000, stationary: true }],
+  zones: [zoneVisit, { ...zoneVisit, exitMs: null }],
+  segments: [segment],
+};
+const polygon = [
+  [0, 0.5],
+  [1, 0.5],
+  [1, 1],
+  [0, 1],
+];
+const zone = {
+  id: 2,
+  cameraId: "garden-1",
+  presetId: 3,
+  name: "Lawn",
+  kind: "include",
+  polygon,
+  inertia: 3,
+  classes: null,
+  enabled: true,
+  createdMs: T0,
+  updatedMs: T0,
+};
+const cameraAnalytics = {
+  cameraId: "garden-1",
+  enabled: true,
+  state: "analysing",
+  reason: null,
+  sinceMs: T0,
+  health: {
+    fpsIn: 10,
+    fpsInferred: 5,
+    framesDropped: 3,
+    decodeRestarts: 0,
+    inferMsP50: 16.5,
+    inferMsP95: 31,
+    lastFrameMs: T0,
+  },
+  coverageToday: 0.98,
+};
+const idleCameraAnalytics = {
+  cameraId: "garden-2",
+  enabled: false,
+  state: null,
+  reason: null,
+  sinceMs: null,
+  health: null,
+  coverageToday: null,
 };
 
 /** One entry per exported schema; the coverage test fails when a schema has none. */
@@ -272,8 +370,17 @@ const FIXTURES: Record<string, Sample[]> = {
   ),
   streamHealthSchema: same([]),
   notifyTogglesSchema: same(settings.notify),
-  settingsSchema: same(settings, { ...settings, minFreeGib: 0.5, minFreePercent: 0 }),
-  settingsPatchSchema: same({ retentionDays: 30 }, { notify: { diskLow: false } }),
+  settingsSchema: same(settings, {
+    ...settings,
+    minFreeGib: 0.5,
+    minFreePercent: 0,
+    analytics: { ...analyticsSettings, classes: ["dog"], protectedClasses: [] },
+  }),
+  settingsPatchSchema: same(
+    { retentionDays: 30 },
+    { notify: { diskLow: false } },
+    { analytics: { threshold: 0.8, protectedClasses: ["dog", "cat"] } },
+  ),
   notificationKindSchema: same("camera_offline", "go2rtc_crashloop", "test"),
   notificationSchema: same(notification, {
     ...notification,
@@ -305,6 +412,177 @@ const FIXTURES: Record<string, Sample[]> = {
     { type: "ptz.stopped", cameraId: "garden-2", position, presetId: null },
     { type: "storage.updated" },
     { type: "notification.created", notification },
+    { type: "analytics.status", state: "degraded", detail: "model file missing" },
+    { type: "analytics.status", state: "running", detail: null },
+    { type: "track.started", cameraId: "garden-1", trackId: 11, class: "dog", startMs: T0 },
+    { type: "track.ended", cameraId: "garden-1", trackId: 11 },
+    { type: "track.thumbnail", trackId: 11 },
+  ),
+  // analytics
+  detectionClassSchema: same("dog", "cat", "person", "bird"),
+  analyticsSettingsSchema: same(analyticsSettings),
+  analyticsSettingsPatchSchema: same({ minArea: 0.001, maxArea: 0.5 }, { classes: ["dog", "cat"] }),
+  trackEndReasonSchema: same("lost", "ptz_move", "paused", "daemon_restart"),
+  thumbStateSchema: same("pending", "done", "failed", "none"),
+  boxSchema: same(box, { x: 0, y: 0, w: 1, h: 1 }),
+  trackSummarySchema: same(trackSummary, openTrack),
+  trackSampleSchema: same(trackSample),
+  trackZoneVisitSchema: same(zoneVisit),
+  trackDetailSchema: same(trackDetail, {
+    ...trackDetail,
+    poseLogId: null,
+    samples: [],
+    zones: [],
+    segments: [],
+  }),
+  trackCursorSchema: same(`${T0}-11`),
+  tracksQuerySchema: [
+    { in: {}, out: { limit: 50 } },
+    {
+      in: {
+        cameraId: "garden-1",
+        from: String(T0),
+        to: String(T0 + MIN),
+        class: "dog",
+        zoneId: "2",
+        minDurationMs: "5000",
+        cursor: `${T0}-11`,
+        limit: "100",
+        _: "cache-buster",
+      },
+      out: {
+        cameraId: "garden-1",
+        from: T0,
+        to: T0 + MIN,
+        class: "dog",
+        zoneId: 2,
+        minDurationMs: 5000,
+        cursor: `${T0}-11`,
+        limit: 100,
+      },
+    },
+  ],
+  trackListSchema: same(
+    { tracks: [trackSummary, openTrack], nextCursor: `${T0}-11` },
+    { tracks: [], nextCursor: null },
+  ),
+  trackParamsSchema: [{ in: { trackId: "11" }, out: { trackId: 11 } }],
+  coverageStateSchema: same("analysing", "paused_talk", "daemon_down", "error"),
+  markersQuerySchema: [
+    {
+      in: { from: String(T0), to: String(T0 + 48 * 60 * MIN) },
+      out: { from: T0, to: T0 + 48 * 60 * MIN },
+    },
+  ],
+  trackMarkerSchema: same(
+    { id: 11, class: "dog", startMs: T0, endMs: T0 + MIN },
+    { id: 12, class: "bird", startMs: T0, endMs: null },
+  ),
+  coverageSpanSchema: same({ startMs: T0, endMs: T0 + MIN, state: "paused_talk" }),
+  markersSchema: same(
+    {
+      tracks: [{ id: 11, class: "dog", startMs: T0, endMs: null }],
+      coverage: [
+        { startMs: T0 - MIN, endMs: T0, state: "ptz_moving" },
+        { startMs: T0, endMs: T0 + MIN, state: "analysing" },
+      ],
+    },
+    { tracks: [], coverage: [] },
+  ),
+  zoneKindSchema: same("include", "exclude"),
+  zonePointSchema: same([0, 0], [1, 0.5]),
+  zonePolygonSchema: same(polygon, [
+    [0.1, 0.1],
+    [0.2, 0.1],
+    [0.15, 0.2],
+  ]),
+  zoneSchema: same(zone, {
+    ...zone,
+    presetId: null,
+    kind: "exclude",
+    classes: ["dog", "cat"],
+    enabled: false,
+  }),
+  zoneListSchema: same([], [zone]),
+  zoneCreateRequestSchema: [
+    {
+      in: { presetId: 3, name: "Lawn", kind: "include", polygon },
+      out: {
+        presetId: 3,
+        name: "Lawn",
+        kind: "include",
+        polygon,
+        inertia: 3,
+        classes: null,
+        enabled: true,
+      },
+    },
+    {
+      in: {
+        presetId: null,
+        name: "Road",
+        kind: "exclude",
+        polygon,
+        inertia: 5,
+        classes: ["person"],
+        enabled: false,
+      },
+    },
+  ],
+  zonePatchSchema: same({ name: "Back lawn" }, { polygon, classes: null, enabled: false }),
+  zoneParamsSchema: [
+    { in: { cameraId: "garden-1", zoneId: "2" }, out: { cameraId: "garden-1", zoneId: 2 } },
+  ],
+  detectionOverridesSchema: same({}, { threshold: 0.8, classes: ["dog"] }),
+  cameraDetectionSchema: same(
+    { cameraId: "garden-1", enabled: true, overrides: {}, updatedMs: null },
+    { cameraId: "garden-2", enabled: false, overrides: { minArea: 0.01 }, updatedMs: T0 },
+  ),
+  cameraDetectionPatchSchema: same({ enabled: false }, { overrides: {} }),
+  analyticsStateSchema: same(
+    "disabled",
+    "starting",
+    "running",
+    "disconnected",
+    "degraded",
+    "error",
+  ),
+  analyticsCameraStateSchema: same("starting", "analysing", "paused", "ptz_moving", "stream_error"),
+  analyticsCameraStatusSchema: same(cameraAnalytics, idleCameraAnalytics),
+  analyticsStatusSchema: same(
+    {
+      state: "running",
+      detail: null,
+      sinceMs: T0,
+      daemon: {
+        version: "0.1.0",
+        bootId: "0192d3c4-0000-7000-8000-000000000001",
+        protocolVersion: 1,
+        connectedSinceMs: T0,
+      },
+      ep: { active: "coreml", coreml: "ready", error: null },
+      model: {
+        name: "rfdetr-n",
+        sha256: "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633fb9fc1dd81db1334",
+        inputSize: 384,
+      },
+      rssBytes: 412_000_000,
+      spool: { bytes: 0, oldestMs: null, droppedUpdates: 0 },
+      lastHealthMs: T0,
+      cameras: [cameraAnalytics, idleCameraAnalytics],
+    },
+    {
+      state: "degraded",
+      detail: "dd-daemon binary not found",
+      sinceMs: T0,
+      daemon: null,
+      ep: null,
+      model: null,
+      rssBytes: null,
+      spool: null,
+      lastHealthMs: null,
+      cameras: [],
+    },
   ),
 };
 
@@ -417,6 +695,140 @@ describe("API schemas reject bad input", () => {
   it("rejects unknown server events", () => {
     rejects(api.serverEventSchema, { type: "camera.deleted", cameraId: "a" });
     rejects(api.serverEventSchema, { type: "ptz.moving" });
+    rejects(api.serverEventSchema, {
+      type: "track.started",
+      cameraId: "a",
+      trackId: 1,
+      startMs: 0,
+    });
+    rejects(api.serverEventSchema, { type: "track.thumbnail", trackId: "abc" });
+  });
+
+  it("bounds analytics settings", () => {
+    const patch = (analytics: unknown) => rejects(api.settingsPatchSchema, { analytics });
+    patch({});
+    patch({ minScore: 1.5 });
+    patch({ threshold: -0.1 });
+    patch({ classes: [] });
+    patch({ classes: ["dog", "dog"] });
+    patch({ classes: ["horse"] });
+    patch({ protectedClasses: ["cat", "cat"] });
+    patch({ eventRetentionDays: 0 });
+    patch({ sampleRetentionDays: 366 });
+    patch({ spoolMaxMb: 8 });
+    patch({ debug: true });
+    rejects(api.settingsSchema, { ...settings, analytics: undefined });
+    expect(api.analyticsSettingsSchema.parse(api.defaultAnalyticsSettings())).toEqual(
+      analyticsSettings,
+    );
+  });
+
+  it("rejects trackRetentionDays below eventRetentionDays", () => {
+    const bad = { ...analyticsSettings, eventRetentionDays: 90, trackRetentionDays: 30 };
+    const r = api.analyticsSettingsSchema.safeParse(bad);
+    expect(r.success).toBe(false);
+    expect(r.error?.issues[0]?.message).toMatch(/trackRetentionDays must be at least/);
+    expect(api.analyticsSettingsSchema.safeParse({ ...bad, trackRetentionDays: 90 }).success).toBe(
+      true,
+    );
+    expect(api.defaultAnalyticsSettings(1000).trackRetentionDays).toBe(1000);
+  });
+
+  it("validates zones", () => {
+    const create = { presetId: 3, name: "Lawn", kind: "include", polygon };
+    rejects(api.zoneCreateRequestSchema, { ...create, polygon: polygon.slice(0, 2) });
+    rejects(api.zoneCreateRequestSchema, {
+      ...create,
+      polygon: Array.from({ length: api.ZONE_MAX_POINTS + 1 }, (_, i) => [i / 40, (i % 2) / 2]),
+    });
+    rejects(api.zoneCreateRequestSchema, {
+      ...create,
+      polygon: [
+        [0, 0],
+        [1.1, 0],
+        [1, 1],
+      ],
+    });
+    // Collinear points enclose nothing.
+    rejects(api.zoneCreateRequestSchema, {
+      ...create,
+      polygon: [
+        [0, 0],
+        [0.5, 0.5],
+        [1, 1],
+      ],
+    });
+    rejects(api.zoneCreateRequestSchema, {
+      ...create,
+      polygon: [
+        [0, 0, 0],
+        [1, 0],
+        [1, 1],
+      ],
+    });
+    rejects(api.zoneCreateRequestSchema, { ...create, name: "  " });
+    rejects(api.zoneCreateRequestSchema, { ...create, kind: "mask" });
+    rejects(api.zoneCreateRequestSchema, { ...create, inertia: 0 });
+    rejects(api.zoneCreateRequestSchema, { ...create, classes: [] });
+    rejects(api.zoneCreateRequestSchema, { ...create, cameraId: "garden-1" });
+    const { presetId: _, ...withoutPreset } = create;
+    rejects(api.zoneCreateRequestSchema, withoutPreset);
+    rejects(api.zonePatchSchema, {});
+    rejects(api.zonePatchSchema, { presetId: 4 });
+    rejects(api.zoneParamsSchema, { cameraId: "garden-1", zoneId: "0" });
+    const polygon32 = Array.from({ length: api.ZONE_MAX_POINTS }, (_, i) => {
+      const a = (2 * Math.PI * i) / api.ZONE_MAX_POINTS;
+      return [0.5 + 0.4 * Math.cos(a), 0.5 + 0.4 * Math.sin(a)];
+    });
+    expect(api.zonePolygonSchema.safeParse(polygon32).success).toBe(true);
+  });
+
+  it("validates per-camera detection settings", () => {
+    rejects(api.cameraDetectionPatchSchema, {});
+    rejects(api.cameraDetectionPatchSchema, { overrides: { eventRetentionDays: 5 } });
+    rejects(api.cameraDetectionPatchSchema, { overrides: { minScore: 2 } });
+    rejects(api.cameraDetectionPatchSchema, { enabled: "yes" });
+  });
+
+  it("validates track queries", () => {
+    rejects(api.tracksQuerySchema, { limit: String(api.TRACKS_MAX_LIMIT + 1) });
+    rejects(api.tracksQuerySchema, { limit: "0" });
+    rejects(api.tracksQuerySchema, { from: String(T0), to: String(T0) });
+    rejects(api.tracksQuerySchema, { class: "horse" });
+    rejects(api.tracksQuerySchema, { cursor: "abc" });
+    rejects(api.tracksQuerySchema, { cursor: `${T0}` });
+    rejects(api.tracksQuerySchema, { minDurationMs: "-1" });
+    rejects(api.tracksQuerySchema, { cameraId: "Garden" });
+    rejects(api.trackParamsSchema, { trackId: "0192d3c4-5e6f-7a8b-9c0d-1e2f3a4b5c6d" });
+    rejects(api.markersQuerySchema, { from: T0, to: T0 + api.MARKERS_MAX_SPAN_MS + 1 });
+    rejects(api.trackDetailSchema, { ...trackDetail, uuid: "not-a-uuid" });
+    rejects(api.trackSummarySchema, { ...trackSummary, thumbnailUrl: "https://elsewhere/x.jpg" });
+    rejects(api.boxSchema, { ...box, w: 1.5 });
+  });
+});
+
+describe("track cursors", () => {
+  it("encode the last row and decode back", () => {
+    const cursor = api.encodeTrackCursor({ startMs: T0, id: 11 });
+    expect(api.trackCursorSchema.parse(cursor)).toBe(cursor);
+    expect(api.decodeTrackCursor(cursor)).toEqual({ startMs: T0, id: 11 });
+    expect(api.decodeTrackCursor("0-1")).toEqual({ startMs: 0, id: 1 });
+  });
+
+  it("decode garbage to null", () => {
+    for (const bad of ["", "abc", "1-", "-1", "1-0", "1--2", "9999999999999999-1", `${T0}-1-2`]) {
+      expect(api.decodeTrackCursor(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe("analytics defaults", () => {
+  it("are fresh objects that take the yaml's event retention", () => {
+    const a = api.defaultAnalyticsSettings();
+    a.classes.pop();
+    a.protectedClasses.push("cat");
+    const b = api.defaultAnalyticsSettings(30);
+    expect(b).toEqual({ ...analyticsSettings, eventRetentionDays: 30 });
   });
 });
 

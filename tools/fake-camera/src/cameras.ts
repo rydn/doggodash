@@ -47,6 +47,8 @@ export interface FakeCameraSpec {
   /** Sine tone of the audio track, so the two cameras sound different. */
   toneHz: number;
   onvifPort: number;
+  /** The dog-walk scene (scenes.ts): this photo walks across both streams. Absent: test picture only. */
+  dogImage?: string;
   main: FakeStream;
   sub: FakeStream;
 }
@@ -55,6 +57,8 @@ export interface CameraOptions {
   /** 1280x720 main streams instead of 2880x1620, to save CPU. */
   light?: boolean;
   ports?: FakePorts;
+  /** The dog-walk scene with this photo (fixtures.ts) on `cameras` (default: fake-1 only). */
+  dogWalk?: { image: string; cameras?: string[] };
 }
 
 export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
@@ -64,9 +68,11 @@ export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
     { id: "fake-1", name: "Fake 1", pattern: "testsrc2", toneHz: 440 },
     { id: "fake-2", name: "Fake 2", pattern: "testsrc", toneHz: 660 },
   ] as const;
+  const dogCameras = options.dogWalk?.cameras ?? ["fake-1"];
   return defs.map((d, i) => ({
     ...d,
     onvifPort: ports.onvifBase + i,
+    ...(options.dogWalk && dogCameras.includes(d.id) ? { dogImage: options.dogWalk.image } : {}),
     main: {
       name: `${d.id}-main`,
       kind: "main",

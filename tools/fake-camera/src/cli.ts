@@ -1,7 +1,8 @@
-// `pnpm fake-camera [--light] [--max-sessions N] [--go2rtc PATH] [--ffmpeg PATH] [--verbose]`
+// `pnpm fake-camera [--light] [--scene dog-walk] [--max-sessions N] [--go2rtc PATH] [--ffmpeg PATH] [--verbose]`
 
 import { parseArgs } from "node:util";
 import { type FakeCameraOptions, startFakeCamera } from "./fake-camera.js";
+import { ensureDogPhoto } from "./fixtures.js";
 
 const USAGE = `Usage: pnpm fake-camera [options]
 
@@ -10,6 +11,8 @@ They never touch a real camera.
 
 Options:
   --light             1280x720 main streams instead of 2880x1620 (less CPU)
+  --scene dog-walk    a public-domain dog photo walks across fake-1 (fetched once into
+                      .dev-data/fixtures/dog.jpg, sha256-pinned); default: test picture only
   --max-sessions N    refuse a camera's RTSP session beyond N concurrent ones (default 0 = off;
                       the Tapo C530WS allows about 2)
   --go2rtc PATH       go2rtc binary (default $FAKE_CAMERA_GO2RTC or .dev-data/bin/go2rtc)
@@ -24,6 +27,7 @@ export async function main(argv: string[]): Promise<number> {
       args,
       options: {
         light: { type: "boolean", default: false },
+        scene: { type: "string" },
         "max-sessions": { type: "string" },
         go2rtc: { type: "string" },
         ffmpeg: { type: "string" },
@@ -48,6 +52,10 @@ export async function main(argv: string[]): Promise<number> {
     console.error("--max-sessions must be a whole number >= 0");
     return 2;
   }
+  if (values.scene !== undefined && values.scene !== "dog-walk") {
+    console.error(`unknown --scene ${values.scene} (known: dog-walk)`);
+    return 2;
+  }
   const options: FakeCameraOptions = {
     light: values.light,
     maxSessionsPerCamera: maxSessions,
@@ -55,6 +63,14 @@ export async function main(argv: string[]): Promise<number> {
   };
   if (values.go2rtc) options.go2rtcBin = values.go2rtc;
   if (values.ffmpeg) options.ffmpegBin = values.ffmpeg;
+  if (values.scene === "dog-walk") {
+    const photo = await ensureDogPhoto();
+    if (!photo.path) {
+      console.error(`fake-camera: no dog photo for --scene dog-walk: ${photo.skip}`);
+      return 1;
+    }
+    options.dogWalk = { image: photo.path };
+  }
 
   let fake: Awaited<ReturnType<typeof startFakeCamera>>;
   try {

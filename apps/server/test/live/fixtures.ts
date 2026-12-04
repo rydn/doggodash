@@ -9,7 +9,11 @@ import { createGo2rtc } from "../../src/go2rtc/index.js";
 import { buildHttpServer } from "../../src/http/server.js";
 import { createLive, type LiveOptions } from "../../src/live/index.js";
 import type { Services } from "../../src/services.js";
-import { createTalkback, type TalkbackOptions } from "../../src/talkback/index.js";
+import {
+  createTalkback,
+  type TalkbackDeps,
+  type TalkbackOptions,
+} from "../../src/talkback/index.js";
 import { TEST_CAMERAS_YAML, tempDir, testServices } from "../helpers.js";
 
 export const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
@@ -164,7 +168,12 @@ export interface LiveHarness {
  * talkback; cookie dd_session=good is a session of user 1.
  */
 export async function startLiveHarness(
-  options: { live?: LiveOptions; talkback?: TalkbackOptions } = {},
+  options: {
+    live?: LiveOptions;
+    talkback?: TalkbackOptions;
+    /** What talkback pauses (default: an analytics that is not connected). */
+    analytics?: TalkbackDeps["analytics"];
+  } = {},
 ): Promise<LiveHarness> {
   const { dir, cleanup } = tempDir();
   const fake = await startFakeGo2rtc();
@@ -185,7 +194,8 @@ export async function startLiveHarness(
       };
       const withTalk = { ...core, cameras, go2rtc };
       const live = createLive(withTalk, options.live);
-      const talkback = createTalkback({ ...withTalk, live }, options.talkback);
+      const analytics = options.analytics ?? { pauseForTalk: async () => {}, resume: () => {} };
+      const talkback = createTalkback({ ...withTalk, live, analytics }, options.talkback);
       const auth = {
         ...createAuth(core),
         async authenticate(request: { headers: { cookie?: string | undefined } }) {

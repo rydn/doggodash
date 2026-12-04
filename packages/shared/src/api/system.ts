@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { analyticsSettingsPatchSchema, analyticsSettingsSchema } from "./analytics.js";
 import { streamHealthStateSchema } from "./cameras.js";
 import {
   cameraIdSchema,
@@ -78,6 +79,7 @@ export const settingsSchema = z.object({
   minFreeGib: z.number().min(0).max(100_000),
   minFreePercent: z.number().min(0).max(50),
   notify: notifyTogglesSchema,
+  analytics: analyticsSettingsSchema,
 });
 
 export const settingsPatchSchema = z
@@ -92,6 +94,7 @@ export const settingsPatchSchema = z
         recorderDegraded: z.boolean().optional(),
       })
       .optional(),
+    analytics: analyticsSettingsPatchSchema.optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "must change at least one setting");
 

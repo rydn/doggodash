@@ -1,4 +1,14 @@
-//! Vision analytics: dog detection (RF-DETR through ort), tracking and zones. Phase 0 stub; phase 2 fills it.
+//! Vision analytics: RF-DETR detection through ort, per-class filters, `ByteTrack` tracking,
+//! zones and PTZ gating. Pure and I/O free apart from the ort session.
+
+pub mod classes;
+pub mod detector;
+pub mod fake;
+pub mod postprocess;
+pub mod preprocess;
+pub mod rfdetr;
+pub mod session;
+pub mod track;
 
 /// The crate name, so the workspace has something to build and test.
 pub const NAME: &str = env!("CARGO_PKG_NAME");

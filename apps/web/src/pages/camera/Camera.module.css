@@ -76,3 +76,253 @@
 .message {
   color: var(--text-muted);
 }
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs button {
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: none;
+}
+
+.tabs button[aria-selected="true"] {
+  border-color: var(--border);
+  background: var(--surface-1);
+  font-weight: 600;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sectionTitle {
+  margin: 4px 0 8px;
+  font-size: 1rem;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.problem {
+  color: var(--danger);
+}
+
+.refusal {
+  padding: 12px 16px;
+  border: 1px dashed var(--warn);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+}
+
+.refusal p {
+  margin: 0 0 8px;
+}
+
+.zones {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.canvas {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: #000;
+}
+
+.canvas img,
+.canvas svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas img {
+  object-fit: fill;
+}
+
+.canvas svg {
+  touch-action: none;
+}
+
+.canvas[data-drawing] svg {
+  cursor: crosshair;
+}
+
+.canvasNote {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.zone {
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+  cursor: pointer;
+}
+
+.zone[data-kind="include"] {
+  fill: color-mix(in srgb, var(--accent) 20%, transparent);
+  stroke: var(--accent);
+}
+
+.zone[data-kind="exclude"] {
+  stroke: var(--danger);
+  fill-opacity: 0.5;
+}
+
+.zone:not([data-enabled]) {
+  stroke-dasharray: 6 4;
+  opacity: 0.5;
+}
+
+.draft,
+.draftLine {
+  stroke: var(--warn);
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+
+.draft {
+  fill: color-mix(in srgb, var(--warn) 20%, transparent);
+}
+
+.draftLine {
+  fill: none;
+  stroke-dasharray: 6 4;
+}
+
+.handle {
+  fill: var(--surface-1);
+  stroke: var(--warn);
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+  cursor: grab;
+}
+
+.handle[data-selected] {
+  fill: var(--warn);
+}
+
+.handle:focus-visible {
+  outline: none;
+  stroke: var(--accent);
+  stroke-width: 3px;
+}
+
+.midpoint {
+  fill: var(--warn);
+  opacity: 0.6;
+  cursor: copy;
+}
+
+.zoneForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.outlineTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.zoneFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.zoneFields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  font-size: 0.9rem;
+}
+
+.choices legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.check {
+  font-size: 0.9rem;
+}
+
+.zoneListBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zoneList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.zoneList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 2px solid var(--accent);
+}
+
+.swatch[data-kind="exclude"] {
+  border-color: var(--danger);
+  background: repeating-linear-gradient(45deg, var(--danger) 0 2px, transparent 2px 5px);
+}
+
+.detection {
+  display: flex;
+  flex-direction: column;
+}

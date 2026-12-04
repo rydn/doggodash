@@ -35,6 +35,9 @@ export function Shell() {
           >
             Live
           </Link>
+          <Link to="/events" activeProps={{ className: styles["active"] }}>
+            Events
+          </Link>
           <Link to="/storage" activeProps={{ className: styles["active"] }}>
             Storage
           </Link>

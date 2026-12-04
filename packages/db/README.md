@@ -3,7 +3,9 @@
 Drizzle schema, committed SQL migrations and backup helpers for the SQLite database
 (better-sqlite3, drizzle-orm 0.45). Phase 1 tables: `cameras`, `camera_streams`,
 `camera_presets`, `camera_pose_log`, `recording_segments`, `stream_health`, `users`,
-`sessions`, `settings`, `audit_log`, `notifications` (see `src/schema.ts`).
+`sessions`, `settings`, `audit_log`, `notifications`. Phase 2 analytics tables: `tracks`,
+`track_samples`, `track_zones`, `zones`, `detection_settings`, `events_in`,
+`analytics_coverage` (see [below](#analytics-tables-phase-2) and `src/schema.ts`).
 
 ## API
 
@@ -25,8 +27,34 @@ Drizzle schema, committed SQL migrations and backup helpers for the SQLite datab
 - Every table is `STRICT`; column types are only INTEGER / REAL / TEXT / BLOB.
 - Times are INTEGER UTC milliseconds with an `_ms` suffix; booleans are INTEGER 0/1 with a CHECK.
 - `camera_id` is the camera's TEXT slug everywhere. FKs to `cameras` are RESTRICT (archived
-  cameras keep their rows and footage until retention), except `camera_streams` (CASCADE).
+  cameras keep their rows and footage until retention), except `camera_streams` and
+  `detection_settings` (CASCADE).
 - `__drizzle_migrations` is drizzle's own bookkeeping table and is not STRICT.
+
+## Analytics tables (phase 2)
+
+Migration `0001_analytics.sql` holds what the vision daemon (`dd-daemon`) reports. It only
+creates tables and indexes, so a phase-1 database keeps its data (the pre-migration backup is
+written as usual). `@doggodash/db` exports them as `tracks`, `trackSamples`, `trackZones`,
+`zones`, `detectionSettings`, `eventsIn` and `analyticsCoverage`, with the value lists
+`TRACK_CLASSES`, `TRACK_END_REASONS`, `THUMB_STATES`, `ZONE_KINDS` and `COVERAGE_STATES`.
+Coordinates and sizes are normalised to 0..1 of the frame (CHECKed).
+
+| Table | Holds | Rules |
+|---|---|---|
+| `tracks` | one tracked object: `uuid` (the daemon's track id, unique), `camera_id`, `class` (`dog`, `cat`, `person`, `bird`), `boot_id`, `preset_id` / `pose_log_id`, start, end and last-seen times, scores, the best detection's time and box, thumbnail path and state | open while `end_ms` is NULL; `end_ms` and `end_reason` are set together (CHECK); `boot_id` lets the server close out tracks a restarted daemon left open (`daemon_restart`) |
+| `track_samples` | the track's box and score once a second (every 10 s while stationary) | deleted with the track |
+| `track_zones` | zone visits: primary key `(track_id, zone_id, enter_ms)`, `exit_ms` NULL while inside | deleted with the track; RESTRICT on the zone |
+| `zones` | include or exclude polygons per camera and preset: `polygon` is JSON `[[x, y], ...]` with 3 to 32 points, `inertia`, optional JSON class list | soft delete (`deleted_ms`), so old visits keep their zone; `preset_id` NULL (any pose) is accepted by the server only for cameras without PTZ |
+| `detection_settings` | per camera: analytics on or off and a JSON object of threshold overrides | the global defaults are in `settings` |
+| `events_in` | uuids of the daemon messages already stored, with `boot_id`, `seq` and `kind` | makes replays idempotent: insert with `onConflictDoNothing()` and check `changes` |
+| `analytics_coverage` | contiguous time ranges per camera with the state analysis was in (`analysing`, `paused_talk`, `ptz_moving`, `stream_error`, `daemon_down`, `disabled`, `error`) | "no events" only holds where the state is `analysing` |
+
+A track's recording segments are found by time overlap (no join table), and the footage kept
+around dog tracks for `eventRetentionDays` is a query over `tracks`, not a stored flag. The
+server prunes these tables hourly (`apps/server/src/analytics/prune.ts`): samples after
+`sampleRetentionDays` (30), thumbnails after `eventRetentionDays` (90, the row stays), tracks
+and coverage after `trackRetentionDays` (365), `events_in` after 14 days.
 
 ## Changing the schema
 

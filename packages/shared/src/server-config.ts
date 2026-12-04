@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, YAMLParseError } from "yaml";
 import { z } from "zod";
+import { defaultAnalyticsSettings } from "./api/analytics.js";
 import type { Settings } from "./api/system.js";
 
 /** Default location of the local (gitignored) server config, relative to the repo root. */
@@ -35,7 +36,12 @@ export const ALLOWED_CLIENT_RANGES: Readonly<Record<AllowedClient, readonly stri
   tailscale: ["carrierGradeNat", "uniqueLocal"],
 };
 
+/** sha256 of models/rfdetr-n.onnx, RF-DETR N (models/MODELS.md); the default analytics.model_sha256. */
+export const RFDETR_N_SHA256 = "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633fb9fc1dd81db1334";
+
 const AUDIO_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000];
+/** ffmpeg decodes at 10 fps; the daemon analyses every frame, or every 2nd, 4th or 5th. */
+const ANALYTICS_FPS = [2, 2.5, 5, 10];
 const HOSTNAME =
   /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 
@@ -71,6 +77,9 @@ function isHttpUrlWithoutCredentials(value: string): boolean {
 // Every message below is fixed text: config errors never echo the offending value.
 const port = z.number().int().min(1).max(65535);
 const seconds = z.number().int().min(1).max(86_400);
+const analyticsFps = z
+  .number()
+  .refine((v) => ANALYTICS_FPS.includes(v), `must be one of ${ANALYTICS_FPS.join(", ")}`);
 
 const pathValue = z
   .string()
@@ -99,7 +108,7 @@ const candidate = z.string().refine((v) => {
 export const serverConfigSchema = z
   .strictObject({
     version: z.literal(1),
-    /** db/, backups/, run/, exports/, bin/ live here (see serverDataPaths). */
+    /** db/, backups/, run/, exports/, bin/, models/, analytics/, thumbnails/ (serverDataPaths). */
     data_dir: pathValue.default("~/Library/Application Support/DoggoDash"),
     recordings: z.strictObject({
       dir: pathValue,
@@ -107,7 +116,7 @@ export const serverConfigSchema = z
       require_mount: pathValue.nullable().default(null),
       segment_seconds: z.number().int().min(5).max(600).default(60),
       retention_days: z.number().int().min(1).max(365).default(14),
-      /** Unused until phase 2. */
+      /** Default of the analytics.eventRetentionDays setting (footage around dog tracks). */
       event_retention_days: z.number().int().min(1).max(3650).default(90),
       min_free_gib: z.number().min(0).max(100_000).default(100),
       min_free_percent: z.number().min(0).max(50).default(10),
@@ -166,6 +175,29 @@ export const serverConfigSchema = z
         ffprobe: executable.default("/opt/homebrew/bin/ffprobe"),
       })
       .prefault({}),
+    analytics: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        /** The dd-daemon binary. Defaults to <data_dir>/bin/dd-daemon. */
+        binary: executable.optional(),
+        /** The daemon's health and WebSocket listener, always bound to 127.0.0.1. */
+        port: port.default(1986),
+        /** Defaults to <data_dir>/models/rfdetr-n.onnx. */
+        model: pathValue.optional(),
+        /** The daemon refuses a model file with another hash. */
+        model_sha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex digits")
+          .default(RFDETR_N_SHA256),
+        /** auto: CPU first, CoreML swapped in once compiled (macOS); cpu: never CoreML. */
+        execution_provider: z.enum(["auto", "coreml", "cpu"]).default("auto"),
+        /** Decoding the 640x360 substream in software costs little; videotoolbox to compare. */
+        hwaccel: z.enum(["none", "videotoolbox"]).default("none"),
+        /** Frames analysed per second without, and while there is, a dog track. */
+        idle_fps: analyticsFps.default(5),
+        active_fps: analyticsFps.default(10),
+      })
+      .prefault({}),
     health: z
       .strictObject({
         offline_after_s: seconds.default(60),
@@ -204,6 +236,7 @@ export const serverConfigSchema = z
         "go2rtc.webrtc_listen",
         splitHostPort(config.go2rtc.webrtc_listen)?.port,
       ],
+      [["analytics", "port"], "analytics.port", config.analytics.port],
     ];
     ports.forEach(([path, , value], i) => {
       const clash = ports.slice(0, i).find(([, , other]) => other === value);
@@ -218,13 +251,24 @@ export const serverConfigSchema = z
         message: "ntfy_url and ntfy_topic must be set together",
       });
     }
+    if (config.analytics.active_fps < config.analytics.idle_fps) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["analytics", "active_fps"],
+        message: "must be at least idle_fps",
+      });
+    }
   });
 
 type RawServerConfig = z.output<typeof serverConfigSchema>;
 
-/** Validated server config with every path absolute (~ expanded) and go2rtc.binary filled in. */
+/**
+ * Validated server config with every path absolute (~ expanded) and go2rtc.binary,
+ * analytics.binary and analytics.model filled in.
+ */
 export type ServerConfig = RawServerConfig & {
   go2rtc: RawServerConfig["go2rtc"] & { binary: string };
+  analytics: RawServerConfig["analytics"] & { binary: string; model: string };
 };
 
 export class ServerConfigError extends Error {
@@ -307,6 +351,17 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
           : exe(config.go2rtc.binary),
     },
     ffmpeg: { ffmpeg: exe(config.ffmpeg.ffmpeg), ffprobe: exe(config.ffmpeg.ffprobe) },
+    analytics: {
+      ...config.analytics,
+      binary:
+        config.analytics.binary === undefined
+          ? join(dataDir, "bin", "dd-daemon")
+          : exe(config.analytics.binary),
+      model:
+        config.analytics.model === undefined
+          ? join(dataDir, "models", "rfdetr-n.onnx")
+          : path(config.analytics.model),
+    },
   };
 }
 
@@ -336,6 +391,16 @@ export interface ServerDataPaths {
   runDir: string;
   exportsDir: string;
   binDir: string;
+  /** Model files; the default analytics.model lives here. */
+  modelsDir: string;
+  /** dd-daemon state: spool/ and coreml-cache/ below. */
+  analyticsDir: string;
+  /** The daemon's outbox of unacknowledged messages. */
+  analyticsSpoolDir: string;
+  /** Compiled CoreML models (per model hash and ort version subdirectory). */
+  coremlCacheDir: string;
+  /** Track thumbnails, <camera>/<YYYY-MM-DD>/<uuid>.jpg. */
+  thumbnailsDir: string;
 }
 
 /**
@@ -351,6 +416,11 @@ export function serverDataPaths(config: ServerConfig): ServerDataPaths {
     runDir: join(dataDir, "run"),
     exportsDir: join(dataDir, "exports"),
     binDir: join(dataDir, "bin"),
+    modelsDir: join(dataDir, "models"),
+    analyticsDir: join(dataDir, "analytics"),
+    analyticsSpoolDir: join(dataDir, "analytics", "spool"),
+    coremlCacheDir: join(dataDir, "analytics", "coreml-cache"),
+    thumbnailsDir: join(dataDir, "thumbnails"),
   };
 }
 
@@ -365,5 +435,6 @@ export function settingsFromServerConfig(config: ServerConfig): Settings {
       diskLow: config.notify.disk_low,
       recorderDegraded: config.notify.recorder_degraded,
     },
+    analytics: defaultAnalyticsSettings(config.recordings.event_retention_days),
   };
 }

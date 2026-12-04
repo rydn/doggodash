@@ -44,6 +44,16 @@ const LEAVES = {
   "notify.cameraOffline": settingsSchema.shape.notify.shape.cameraOffline,
   "notify.diskLow": settingsSchema.shape.notify.shape.diskLow,
   "notify.recorderDegraded": settingsSchema.shape.notify.shape.recorderDegraded,
+  "analytics.classes": settingsSchema.shape.analytics.shape.classes,
+  "analytics.minScore": settingsSchema.shape.analytics.shape.minScore,
+  "analytics.threshold": settingsSchema.shape.analytics.shape.threshold,
+  "analytics.minArea": settingsSchema.shape.analytics.shape.minArea,
+  "analytics.maxArea": settingsSchema.shape.analytics.shape.maxArea,
+  "analytics.eventRetentionDays": settingsSchema.shape.analytics.shape.eventRetentionDays,
+  "analytics.protectedClasses": settingsSchema.shape.analytics.shape.protectedClasses,
+  "analytics.trackRetentionDays": settingsSchema.shape.analytics.shape.trackRetentionDays,
+  "analytics.sampleRetentionDays": settingsSchema.shape.analytics.shape.sampleRetentionDays,
+  "analytics.spoolMaxMb": settingsSchema.shape.analytics.shape.spoolMaxMb,
 } as const;
 
 type LeafKey = keyof typeof LEAVES;
@@ -57,13 +67,17 @@ function flatten(patch: SettingsPatch): [LeafKey, unknown][] {
   if (n?.cameraOffline !== undefined) out.push(["notify.cameraOffline", n.cameraOffline]);
   if (n?.diskLow !== undefined) out.push(["notify.diskLow", n.diskLow]);
   if (n?.recorderDegraded !== undefined) out.push(["notify.recorderDegraded", n.recorderDegraded]);
+  // The patch schema is strict, so every analytics key names a leaf.
+  for (const [key, value] of Object.entries(patch.analytics ?? {})) {
+    if (value !== undefined) out.push([`analytics.${key}` as LeafKey, value]);
+  }
   return out;
 }
 
 /** Effective runtime settings: settings row > server config yaml > default. */
 export function getEffectiveSettings(handle: DbHandle, base: Settings): Settings {
   const rows = handle.db.select().from(settingsTable).all();
-  const result: Settings = { ...base, notify: { ...base.notify } };
+  const result: Settings = structuredClone(base);
   for (const row of rows) {
     if (!(row.key in LEAVES)) continue;
     const key = row.key as LeafKey;
@@ -78,6 +92,9 @@ export function getEffectiveSettings(handle: DbHandle, base: Settings): Settings
     if (key.startsWith("notify.")) {
       const leaf = key.slice("notify.".length) as keyof Settings["notify"];
       result.notify[leaf] = parsed.data as boolean;
+    } else if (key.startsWith("analytics.")) {
+      const leaf = key.slice("analytics.".length);
+      (result.analytics as unknown as Record<string, unknown>)[leaf] = parsed.data;
     } else {
       (result as unknown as Record<string, unknown>)[key] = parsed.data;
     }
@@ -100,7 +117,7 @@ export class SettingsStore {
 
   /** The yaml layer (what a reset would return to). */
   get defaults(): Settings {
-    return { ...this.#base, notify: { ...this.#base.notify } };
+    return structuredClone(this.#base);
   }
 
   get(): Settings {

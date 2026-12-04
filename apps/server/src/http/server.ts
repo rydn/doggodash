@@ -9,6 +9,7 @@ import Fastify, {
   type FastifyRequest,
   LogController,
 } from "fastify";
+import { registerAnalyticsRoutes } from "../analytics/index.js";
 import { registerAuthRoutes } from "../auth/index.js";
 import { registerHealthRoutes } from "../health/index.js";
 import { registerLiveRoutes } from "../live/index.js";
@@ -195,6 +196,7 @@ export async function buildHttpServer(
   registerPlaybackRoutes(app, services);
   registerPtzRoutes(app, services);
   registerRetentionRoutes(app, services);
+  registerAnalyticsRoutes(app, services);
 
   return app;
 }

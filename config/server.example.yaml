@@ -10,7 +10,7 @@
 # The loader (packages/shared) rejects unknown keys. Everything except version and
 # recordings.dir has a default (the value shown here unless a comment says otherwise).
 version: 1
-data_dir: ~/Library/Application Support/DoggoDash # db/, backups/, run/, exports/, bin/
+data_dir: ~/Library/Application Support/DoggoDash # db/, backups/, run/, exports/, bin/, models/, ...
 recordings:
   dir: /Volumes/DoggoDash/recordings
   # Recorders stay stopped unless this is a mounted volume, so footage never fills the
@@ -18,7 +18,9 @@ recordings:
   require_mount: /Volumes/DoggoDash # default: null (no check)
   segment_seconds: 60
   retention_days: 14 # 1-365; can be overridden in Settings
-  event_retention_days: 90 # unused until phase 2
+  # Footage around tracks of the protected classes (default: dog) is kept this long, 1-3650.
+  # Can be overridden in Settings, like the protected classes.
+  event_retention_days: 90
   # Free-space guard: below max(min_free_gib, min_free_percent of the volume) the oldest
   # footage is deleted regardless of retention_days, but never footage newer than
   # guard_min_age_hours: past that the guard stops and sends a disk_low notification. A threshold
@@ -51,6 +53,22 @@ go2rtc:
 ffmpeg:
   ffmpeg: /opt/homebrew/bin/ffmpeg
   ffprobe: /opt/homebrew/bin/ffprobe
+analytics:
+  # The vision daemon (dd-daemon) reads each camera's substream from go2rtc and reports dog,
+  # cat, person and bird tracks. Without the binary or the model the server runs on and the
+  # health page shows analytics as degraded. Detection thresholds are in Settings.
+  enabled: true
+  # binary: ~/Library/Application Support/DoggoDash/bin/dd-daemon # default: <data_dir>/bin/dd-daemon
+  port: 1986 # always bound to 127.0.0.1
+  # model: ~/Library/Application Support/DoggoDash/models/rfdetr-n.onnx # default: <data_dir>/models/rfdetr-n.onnx
+  # sha256 of the model file (models/MODELS.md); the daemon refuses a file with another hash.
+  # Quote it: YAML reads an all-digit hash as a number.
+  model_sha256: "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633fb9fc1dd81db1334"
+  execution_provider: auto # auto (CPU, then CoreML once compiled), coreml or cpu
+  hwaccel: none # none (software decode) or videotoolbox
+  # Frames analysed per second, normally and while a dog is tracked: 2, 2.5, 5 or 10.
+  idle_fps: 5
+  active_fps: 10
 health:
   offline_after_s: 60
   online_after_s: 30

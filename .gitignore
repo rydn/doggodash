@@ -4,7 +4,9 @@ target/
 **/out/
 dist/
 
-# Local dev data (database, recordings, go2rtc binary) from config/server.dev.yaml
+# Local dev data from config/server.dev.yaml: database, recordings, go2rtc and dd-daemon
+# binaries, analytics/ (daemon spool, CoreML cache), thumbnails/, and test fixtures fetched at
+# test time (.dev-data/fixtures, e.g. the dog photo for the fake camera's dog-walk scene)
 .dev-data/
 
 # Local secrets (camera credentials); the committed template is config/cameras.example.yaml
@@ -23,3 +25,7 @@ recordings/
 # OS and logs
 .DS_Store
 *.log
+
+# Python bytecode (offline test scripts)
+__pycache__/
+*.pyc

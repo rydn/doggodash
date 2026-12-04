@@ -1,5 +1,5 @@
 // Settings: retention and free-space thresholds, notification toggles with a test button,
-// change password and log out.
+// analytics (detection, event retention), change password and log out.
 import {
   apiRoutes,
   PASSWORD_MAX_LENGTH,
@@ -13,6 +13,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { ApiError, apiRequest, errorMessage } from "../../api/client.js";
 import { queryKeys } from "../../api/keys.js";
 import common from "../storage/Storage.module.css";
+import { AnalyticsFields, analyticsPatch, analyticsProblem } from "./AnalyticsFields.js";
 import styles from "./Settings.module.css";
 
 export const settingsQuery = () =>
@@ -32,6 +33,8 @@ export function settingsPatch(current: Settings, next: Settings): SettingsPatch 
     if (next.notify[key] !== current.notify[key]) notify[key] = next.notify[key];
   }
   if (Object.keys(notify).length > 0) patch.notify = notify;
+  const analytics = analyticsPatch(current.analytics, next.analytics);
+  if (analytics) patch.analytics = analytics;
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
@@ -83,6 +86,7 @@ function SettingsForm({ current }: { current: Settings }) {
   const [draft, setDraft] = useState<Settings>(current);
   useEffect(() => setDraft(current), [current]);
   const patch = settingsPatch(current, draft);
+  const problem = analyticsProblem(draft.analytics);
 
   const save = useMutation({
     mutationFn: (body: SettingsPatch) => apiRequest(apiRoutes.system.patchSettings, { body }),
@@ -95,7 +99,7 @@ function SettingsForm({ current }: { current: Settings }) {
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (patch) save.mutate(patch);
+    if (patch && !problem) save.mutate(patch);
   };
   const number = (key: "retentionDays" | "minFreeGib" | "minFreePercent") => ({
     value: Number.isFinite(draft[key]) ? draft[key] : "",
@@ -145,8 +149,22 @@ function SettingsForm({ current }: { current: Settings }) {
         ))}
       </div>
 
+      <AnalyticsFields
+        value={draft.analytics}
+        onChange={(analytics) => setDraft((d) => ({ ...d, analytics }))}
+      />
+      {problem && (
+        <p role="alert" className={common["error"]}>
+          {problem}
+        </p>
+      )}
+
       <div className={styles["actions"]}>
-        <button type="submit" className="primary" disabled={!patch || save.isPending}>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!patch || problem !== null || save.isPending}
+        >
           Save
         </button>
         <button type="button" disabled={!patch} onClick={() => setDraft(current)}>
