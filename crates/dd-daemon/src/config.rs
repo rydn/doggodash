@@ -95,7 +95,85 @@ pub struct DaemonConfig {
     /// `audio.state`, `Hello.audioModel` null).
     #[serde(default)]
     pub audio: Option<AudioDaemonConfig>,
+    /// Identity embeddings; absent means none at all (`embed: null` in health,
+    /// `Hello.embedModel` null).
+    #[serde(default)]
+    pub embedder: Option<EmbedderDaemonConfig>,
     pub runtime: ConfigUpdate,
+}
+
+/// ONNX Runtime intra-op threads of the embedder when the file does not say.
+pub const DEFAULT_EMBED_INTRA_THREADS: usize = 1;
+
+/// The `embedder` block: the crop embedder, the optional posture head and where crops go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedderDaemonConfig {
+    pub embedder: EmbedderKind,
+    #[serde(default)]
+    pub posture_head: Option<ModelConfig>,
+    /// Absolute; crop JPEGs go to `<cropDir>/<camera>/<YYYY-MM-DD>/<embeddingId>.jpg`.
+    pub crop_dir: PathBuf,
+    /// `cpu` (default) or `auto` (`CoreML` when it builds, else the CPU).
+    #[serde(default)]
+    pub ep: EmbedEp,
+    /// ONNX Runtime intra-op threads of the embedder (defaults to 1).
+    #[serde(default)]
+    pub intra_threads: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EmbedderKind {
+    /// `DINOv2-S` (`models/dinov2-s.onnx`), refused unless its sha256 matches.
+    Dinov2 { path: PathBuf, sha256: String },
+    /// The deterministic model-free fake (tests, fake camera).
+    Fake,
+}
+
+/// The embedder's execution provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbedEp {
+    #[default]
+    Cpu,
+    Auto,
+}
+
+impl EmbedderDaemonConfig {
+    /// Checks the block. An invalid block does not refuse the whole config: the daemon runs
+    /// without embeddings and reports `error` with this message.
+    pub fn validate(&self) -> Result<(), String> {
+        if let EmbedderKind::Dinov2 { sha256, .. } = &self.embedder
+            && !is_sha256(sha256)
+        {
+            return Err("embedder.embedder.sha256 must be 64 lowercase hex characters".to_owned());
+        }
+        if self
+            .posture_head
+            .as_ref()
+            .is_some_and(|h| !is_sha256(&h.sha256))
+        {
+            return Err(
+                "embedder.postureHead.sha256 must be 64 lowercase hex characters".to_owned(),
+            );
+        }
+        if !self.crop_dir.is_absolute() {
+            return Err("embedder.cropDir must be absolute".to_owned());
+        }
+        if self.intra_threads.is_some_and(|n| n == 0 || n > 64) {
+            return Err("embedder.intraThreads must be 1..64".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn intra_threads(&self) -> usize {
+        self.intra_threads.unwrap_or(DEFAULT_EMBED_INTRA_THREADS)
+    }
 }
 
 /// ONNX Runtime intra-op threads of the audio tagger when the file does not say.
@@ -333,7 +411,7 @@ mod tests {
 
     pub(crate) const SAMPLE: &str = r#"{
       "version": 1,
-      "protocolVersion": 3,
+      "protocolVersion": 4,
       "listen": { "host": "127.0.0.1", "port": 1986 },
       "model": { "path": "/data/models/rfdetr-n.onnx", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
       "ep": "auto",
@@ -349,6 +427,8 @@ mod tests {
           "audio": { "enabled": true, "thresholds": { "bark": 0.35, "howl": 0.3, "whine": 0.3, "growl": 0.3 },
             "kinds": ["bark", "howl", "whine", "growl"], "gateDbfs": -50, "openWindows": 3, "openOf": 5,
             "closeQuietMs": 4000, "mergeGapMs": 5000, "maxEpisodeMs": 1800000 },
+          "embed": { "enabled": true, "intervalMs": 2000, "steadyIntervalMs": 10000, "stationaryIntervalMs": 30000,
+            "burst": 5, "maxPerTrack": 24, "minCropPx": 64, "maxPerSecond": 2 },
           "spoolMaxMb": 256, "spoolMaxAgeDays": 7 },
         "zones": [ { "zoneId": 4, "cameraId": "garden", "presetId": null, "kind": "include",
           "polygon": [[0, 0], [1, 0], [1, 1]], "inertia": 3, "classes": ["dog"] } ],
@@ -476,6 +556,54 @@ mod tests {
         });
         assert!(bad.validate().is_err());
         let mut bad = tone;
+        bad.intra_threads = Some(0);
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn embedder_block_is_optional_and_validated() {
+        let c: DaemonConfig = serde_json::from_str(SAMPLE).unwrap();
+        assert_eq!(c.embedder, None);
+        let text = SAMPLE.replace(
+            r#""spoolDir": "/data/analytics/spool","#,
+            r#""spoolDir": "/data/analytics/spool",
+              "embedder": { "embedder": { "kind": "dinov2", "path": "/data/models/dinov2-s.onnx",
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+                "postureHead": null, "cropDir": "/data/analytics/crops", "ep": "auto", "intraThreads": 1 },"#,
+        );
+        let c: DaemonConfig = serde_json::from_str(&text).unwrap();
+        c.validate().unwrap();
+        let e = c.embedder.unwrap();
+        e.validate().unwrap();
+        assert_eq!(e.ep, EmbedEp::Auto);
+        assert_eq!(e.intra_threads(), 1);
+        assert!(matches!(e.embedder, EmbedderKind::Dinov2 { .. }));
+
+        let fake: EmbedderDaemonConfig =
+            serde_json::from_str(r#"{ "embedder": { "kind": "fake" }, "cropDir": "/tmp/crops" }"#)
+                .unwrap();
+        assert_eq!(fake.embedder, EmbedderKind::Fake);
+        assert_eq!(fake.ep, EmbedEp::Cpu);
+        assert_eq!(fake.posture_head, None);
+        assert_eq!(fake.intra_threads(), DEFAULT_EMBED_INTRA_THREADS);
+        fake.validate().unwrap();
+
+        let mut bad = fake.clone();
+        bad.crop_dir = "crops".into();
+        assert!(bad.validate().is_err());
+        let mut bad = fake.clone();
+        bad.embedder = EmbedderKind::Dinov2 {
+            path: "/m.onnx".into(),
+            sha256: "ABC".into(),
+        };
+        assert!(bad.validate().is_err());
+        let mut bad = fake.clone();
+        bad.posture_head = Some(ModelConfig {
+            path: "/h.json".into(),
+            sha256: "x".into(),
+        });
+        assert!(bad.validate().is_err());
+        let mut bad = fake;
         bad.intra_threads = Some(0);
         assert!(bad.validate().is_err());
     }

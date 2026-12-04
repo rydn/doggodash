@@ -16,6 +16,15 @@
           }
         ],
         "daemonVersion": "0.1.0",
+        "embedModel": {
+          "dim": 384,
+          "name": "dinov2-s",
+          "postureHead": {
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "version": 1
+          },
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
         "ep": {
           "active": "cpu",
           "coreml": "compiling",
@@ -29,7 +38,7 @@
           "name": "rfdetr-n",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
-        "protocolVersion": 3,
+        "protocolVersion": 4,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000064",
@@ -48,6 +57,7 @@
             0.25
           ],
           "score": 0.875,
+          "speed": 0.5,
           "stationary": false,
           "tsMs": 1764000000000
         },
@@ -73,6 +83,7 @@
               0.25
             ],
             "score": 0.875,
+            "speed": 0.5,
             "stationary": false,
             "tsMs": 1764000001000
           },
@@ -84,6 +95,7 @@
               0.25
             ],
             "score": 0.875,
+            "speed": 0.5,
             "stationary": true,
             "tsMs": 1764000002000
           }
@@ -129,6 +141,7 @@
             "tile": 4
           },
           "maxScore": 0.96875,
+          "maxSpeed": 2.5,
           "medianScore": 0.875,
           "movingMs": 40000,
           "samples": 42,
@@ -242,6 +255,19 @@
             "state": "analysing"
           }
         ],
+        "embed": {
+          "cropWriteErrors": 0,
+          "dropped": 2,
+          "embedded": 120,
+          "inferMs": [
+            41.5,
+            39.25,
+            44.0
+          ],
+          "queued": 1,
+          "reason": null,
+          "state": "ready"
+        },
         "ep": {
           "active": "none",
           "coreml": "failed",
@@ -355,6 +381,338 @@
       "id": "01930000-0000-7000-8000-00000000006d",
       "seq": 7,
       "tsMs": 1764000000009
+    },
+    {
+      "body": {
+        "box": [
+          0.25,
+          0.5,
+          0.125,
+          0.25
+        ],
+        "cropPath": "garden/2025-11-24/01930000-0000-7000-8000-000000000014.jpg",
+        "embeddingId": "01930000-0000-7000-8000-000000000014",
+        "lighting": "day",
+        "model": "dinov2-s",
+        "posture": {
+          "lying": 0.0625,
+          "other": 0.0625,
+          "sitting": 0.125,
+          "standing": 0.75
+        },
+        "pxH": 270,
+        "score": 0.875,
+        "source": "main",
+        "stationary": false,
+        "trackId": "01930000-0000-7000-8000-000000000001",
+        "tsMs": 1764000002000,
+        "type": "track.embedding",
+        "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+      },
+      "id": "01930000-0000-7000-8000-00000000006e",
+      "seq": 8,
+      "tsMs": 1764000000010
+    },
+    {
+      "body": {
+        "audioModel": {
+          "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "headVersion": 2,
+          "name": "yamnet",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "bootId": "01930000-0000-7000-8000-000000000002",
+        "cameras": [
+          {
+            "cameraId": "garden",
+            "state": "starting"
+          }
+        ],
+        "daemonVersion": "0.1.0",
+        "embedModel": null,
+        "ep": {
+          "active": "cpu",
+          "coreml": "compiling",
+          "error": null
+        },
+        "model": {
+          "input": {
+            "height": 384,
+            "width": 384
+          },
+          "name": "rfdetr-n",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "protocolVersion": 4,
+        "type": "hello"
+      },
+      "id": "01930000-0000-7000-8000-00000000006f",
+      "seq": null,
+      "tsMs": 1764000000011
+    },
+    {
+      "body": {
+        "audioModel": {
+          "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "headVersion": 2,
+          "name": "yamnet",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "bootId": "01930000-0000-7000-8000-000000000002",
+        "cameras": [
+          {
+            "cameraId": "garden",
+            "state": "starting"
+          }
+        ],
+        "daemonVersion": "0.1.0",
+        "embedModel": {
+          "dim": 384,
+          "name": "fake",
+          "postureHead": null,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "ep": {
+          "active": "cpu",
+          "coreml": "compiling",
+          "error": null
+        },
+        "model": {
+          "input": {
+            "height": 384,
+            "width": 384
+          },
+          "name": "rfdetr-n",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "protocolVersion": 4,
+        "type": "hello"
+      },
+      "id": "01930000-0000-7000-8000-000000000070",
+      "seq": null,
+      "tsMs": 1764000000012
+    },
+    {
+      "body": {
+        "cameras": [
+          {
+            "audio": {
+              "chunksDropped": 1,
+              "chunksIn": 900,
+              "floorDbfs": -58.0,
+              "inferMsP50": 9.5,
+              "inferMsP95": 14.25,
+              "lastChunkMs": 1764000000000,
+              "levelDbfsP50": -52.5,
+              "openEpisode": "01930000-0000-7000-8000-000000000009",
+              "restarts": 0,
+              "state": "listening",
+              "windows": 1800,
+              "windowsGated": 1500
+            },
+            "cameraId": "garden",
+            "decodeRestarts": 1,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 3,
+            "inferMsP50": 16.5,
+            "inferMsP95": 32.25,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 2.5,
+              "fpsIn": 5.0,
+              "inferPerS": 6.5,
+              "reason": null,
+              "staleFrames": 1,
+              "state": "analysing",
+              "staticMasked": 1,
+              "tilePassesPerS": 1.0,
+              "tilePassesSkipped": 2
+            },
+            "state": "analysing"
+          },
+          {
+            "audio": null,
+            "cameraId": "porch",
+            "decodeRestarts": 4,
+            "fpsIn": 0.0,
+            "fpsInferred": 0.0,
+            "framesDropped": 0,
+            "inferMsP50": null,
+            "inferMsP95": null,
+            "lastFrameMs": null,
+            "main": null,
+            "state": "stream_error"
+          },
+          {
+            "audio": {
+              "chunksDropped": 0,
+              "chunksIn": 0,
+              "floorDbfs": null,
+              "inferMsP50": null,
+              "inferMsP95": null,
+              "lastChunkMs": null,
+              "levelDbfsP50": null,
+              "openEpisode": null,
+              "restarts": 0,
+              "state": "no_model",
+              "windows": 0,
+              "windowsGated": 0
+            },
+            "cameraId": "drive",
+            "decodeRestarts": 0,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 0,
+            "inferMsP50": 35.0,
+            "inferMsP95": 41.5,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 0.0,
+              "fpsIn": 0.0,
+              "inferPerS": 0.0,
+              "reason": "recorder not on main",
+              "staleFrames": 0,
+              "state": "gated",
+              "staticMasked": 0,
+              "tilePassesPerS": 0.0,
+              "tilePassesSkipped": 0
+            },
+            "state": "analysing"
+          }
+        ],
+        "embed": null,
+        "ep": {
+          "active": "none",
+          "coreml": "failed",
+          "error": "model hash mismatch"
+        },
+        "rssBytes": 250000000,
+        "spool": {
+          "bytes": 4096,
+          "droppedUpdates": 0,
+          "oldestMs": 1764000000000
+        },
+        "type": "health"
+      },
+      "id": "01930000-0000-7000-8000-000000000071",
+      "seq": null,
+      "tsMs": 1764000000013
+    },
+    {
+      "body": {
+        "cameras": [
+          {
+            "audio": {
+              "chunksDropped": 1,
+              "chunksIn": 900,
+              "floorDbfs": -58.0,
+              "inferMsP50": 9.5,
+              "inferMsP95": 14.25,
+              "lastChunkMs": 1764000000000,
+              "levelDbfsP50": -52.5,
+              "openEpisode": "01930000-0000-7000-8000-000000000009",
+              "restarts": 0,
+              "state": "listening",
+              "windows": 1800,
+              "windowsGated": 1500
+            },
+            "cameraId": "garden",
+            "decodeRestarts": 1,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 3,
+            "inferMsP50": 16.5,
+            "inferMsP95": 32.25,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 2.5,
+              "fpsIn": 5.0,
+              "inferPerS": 6.5,
+              "reason": null,
+              "staleFrames": 1,
+              "state": "analysing",
+              "staticMasked": 1,
+              "tilePassesPerS": 1.0,
+              "tilePassesSkipped": 2
+            },
+            "state": "analysing"
+          },
+          {
+            "audio": null,
+            "cameraId": "porch",
+            "decodeRestarts": 4,
+            "fpsIn": 0.0,
+            "fpsInferred": 0.0,
+            "framesDropped": 0,
+            "inferMsP50": null,
+            "inferMsP95": null,
+            "lastFrameMs": null,
+            "main": null,
+            "state": "stream_error"
+          },
+          {
+            "audio": {
+              "chunksDropped": 0,
+              "chunksIn": 0,
+              "floorDbfs": null,
+              "inferMsP50": null,
+              "inferMsP95": null,
+              "lastChunkMs": null,
+              "levelDbfsP50": null,
+              "openEpisode": null,
+              "restarts": 0,
+              "state": "no_model",
+              "windows": 0,
+              "windowsGated": 0
+            },
+            "cameraId": "drive",
+            "decodeRestarts": 0,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 0,
+            "inferMsP50": 35.0,
+            "inferMsP95": 41.5,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 0.0,
+              "fpsIn": 0.0,
+              "inferPerS": 0.0,
+              "reason": "recorder not on main",
+              "staleFrames": 0,
+              "state": "gated",
+              "staticMasked": 0,
+              "tilePassesPerS": 0.0,
+              "tilePassesSkipped": 0
+            },
+            "state": "analysing"
+          }
+        ],
+        "embed": {
+          "cropWriteErrors": 3,
+          "dropped": 0,
+          "embedded": 0,
+          "inferMs": [],
+          "queued": 0,
+          "reason": "model hash mismatch",
+          "state": "no_model"
+        },
+        "ep": {
+          "active": "none",
+          "coreml": "failed",
+          "error": "model hash mismatch"
+        },
+        "rssBytes": 250000000,
+        "spool": {
+          "bytes": 4096,
+          "droppedUpdates": 0,
+          "oldestMs": 1764000000000
+        },
+        "type": "health"
+      },
+      "id": "01930000-0000-7000-8000-000000000072",
+      "seq": null,
+      "tsMs": 1764000000014
     }
   ],
   "node": [
@@ -397,6 +755,16 @@
               "bird"
             ],
             "cropFps": 2.5,
+            "embed": {
+              "burst": 5,
+              "enabled": true,
+              "intervalMs": 2000,
+              "maxPerSecond": 2.0,
+              "maxPerTrack": 24,
+              "minCropPx": 64,
+              "stationaryIntervalMs": 30000,
+              "steadyIntervalMs": 10000
+            },
             "idleFps": 5.0,
             "maxArea": 0.6000000238418579,
             "minArea": 0.00039999998989515007,
@@ -462,6 +830,16 @@
           "bird"
         ],
         "cropFps": 5.0,
+        "embed": {
+          "burst": 5,
+          "enabled": true,
+          "intervalMs": 2000,
+          "maxPerSecond": 2.0,
+          "maxPerTrack": 24,
+          "minCropPx": 64,
+          "stationaryIntervalMs": 30000,
+          "steadyIntervalMs": 10000
+        },
         "idleFps": 5.0,
         "maxArea": 0.6000000238418579,
         "minArea": 0.00039999998989515007,
@@ -539,5 +917,5 @@
       "type": "resume"
     }
   ],
-  "protocolVersion": 3
+  "protocolVersion": 4
 }

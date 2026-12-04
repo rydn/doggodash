@@ -14,6 +14,8 @@ import {
   type AudioState,
   apiRoutes,
   type CameraSummary,
+  type EmbedState,
+  type EmbedStatus,
 } from "@doggodash/shared/api";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { apiRequest, errorMessage } from "../../api/client.js";
@@ -109,6 +111,52 @@ const AUDIO_LABEL: Record<AudioState, string> = {
   no_model: "no audio model",
   error: "error",
 };
+
+const EMBED_TONE: Record<EmbedState, Tone> = {
+  ready: "ok",
+  off: "muted",
+  no_model: "warn",
+  error: "bad",
+};
+
+const EMBED_LABEL: Record<EmbedState, string> = {
+  ready: "ready",
+  off: "off",
+  no_model: "no identity model",
+  error: "error",
+};
+
+/** The embedder's state with its reason, or why there is none. */
+export function embedStateText(embed: EmbedStatus | null | undefined): {
+  text: string;
+  tone: Tone;
+} {
+  if (!embed) return { text: "no embedder report", tone: "muted" };
+  const label = EMBED_LABEL[embed.state];
+  return {
+    text: embed.reason ? `${label} (${embed.reason})` : label,
+    tone: EMBED_TONE[embed.state],
+  };
+}
+
+/** "dinov2-s:0123456789ab, posture head" or "fake, no posture head"; "-" without a model. */
+export function describeEmbedModel(embed: EmbedStatus | null | undefined): string {
+  if (!embed?.model) return "-";
+  return `${embed.model}, ${embed.postureHead ? "posture head" : "no posture head"}`;
+}
+
+/** "p50 21 ms / p95 38 ms, 2 queued, 120 embedded, 0 dropped, 0 crop write errors". */
+export function embedCounts(embed: EmbedStatus): string {
+  const ms = (v: number | null) => (v === null ? "-" : `${Math.round(v)} ms`);
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  return [
+    `p50 ${ms(embed.inferP50Ms)} / p95 ${ms(embed.inferP95Ms)}`,
+    `${embed.queued} queued`,
+    `${embed.embedded} embedded`,
+    n(embed.dropped, "job dropped", "jobs dropped"),
+    n(embed.cropWriteErrors, "crop write error", "crop write errors"),
+  ].join(", ");
+}
 
 /** A listening camera quieter than this probably has its microphone off or broken. */
 export const MIC_SILENT_DBFS = -80;
@@ -273,6 +321,18 @@ function AnalyticsDetails({
         </dd>
         <dt>Audio model</dt>
         <dd>{describeAudioModel(s.audioModel)}</dd>
+        <dt>Identity embedder</dt>
+        <dd>
+          <span className={styles["state"]} data-tone={embedStateText(s.embed).tone}>
+            {embedStateText(s.embed).text}
+          </span>
+          {s.embed && (
+            <>
+              <div className={common["muted"]}>{describeEmbedModel(s.embed)}</div>
+              <div className={common["muted"]}>{embedCounts(s.embed)}</div>
+            </>
+          )}
+        </dd>
         <dt>Memory (RSS)</dt>
         <dd>{formatBytes(s.rssBytes)}</dd>
         <dt>Outbox</dt>

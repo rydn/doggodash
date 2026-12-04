@@ -30,8 +30,8 @@ use crate::auth::Auth;
 use crate::health::HealthState;
 use crate::pipeline::{Command, PipelineHandle};
 use crate::protocol::{
-    AudioModelInfo, DaemonEnvelope, DaemonFrame, DaemonMessage, Hello, ModelInfo, NodeMessage,
-    PROTOCOL_VERSION,
+    AudioModelInfo, DaemonEnvelope, DaemonFrame, DaemonMessage, EmbedModelInfo, Hello, ModelInfo,
+    NodeMessage, PROTOCOL_VERSION,
 };
 use crate::spool::{Spool, SpoolLimits};
 
@@ -74,6 +74,8 @@ pub struct Hub {
     pub audio: Option<AudioHandle>,
     /// `Hello.audioModel`: `None` without audio config or when the tagger failed to load.
     pub audio_model: Option<AudioModelInfo>,
+    /// `Hello.embedModel`: `None` without an embedder config or when it failed to load.
+    pub embed_model: Option<EmbedModelInfo>,
     conn: Option<(u64, mpsc::Sender<Utf8Bytes>)>,
 }
 
@@ -93,6 +95,7 @@ impl Hub {
             pipeline_dropped,
             audio: None,
             audio_model: None,
+            embed_model: None,
             conn: None,
         }
     }
@@ -102,6 +105,13 @@ impl Hub {
     pub fn with_audio(mut self, audio: AudioHandle, model: Option<AudioModelInfo>) -> Self {
         self.audio = Some(audio);
         self.audio_model = model;
+        self
+    }
+
+    /// Announces the embedder in `hello`.
+    #[must_use]
+    pub fn with_embed(mut self, model: Option<EmbedModelInfo>) -> Self {
+        self.embed_model = model;
         self
     }
 
@@ -232,6 +242,7 @@ impl Hub {
             ep: self.health.ep(),
             cameras: self.health.camera_states(),
             audio_model: self.audio_model.clone(),
+            embed_model: self.embed_model.clone(),
         });
         if !self.send_live(vec![live(hello)]).await {
             return;

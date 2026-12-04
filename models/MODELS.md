@@ -12,11 +12,18 @@ model-licence policy).
 | RF-DETR N | `models/rfdetr-n.onnx` | Apache-2.0 | [Roboflow/rf-detr-nano](https://huggingface.co/Roboflow/rf-detr-nano) @ `9f201577` | `9a56ccc4…1334` | 108.4 MB | 2026-11-27 |
 | RF-DETR S | `models/rfdetr-s.onnx` | Apache-2.0 | [Roboflow/rf-detr-small](https://huggingface.co/Roboflow/rf-detr-small) @ `3bdc4650` | `f6d71e0c…a9db4f` | 115.5 MB | 2026-11-27 |
 | YAMNet | `models/yamnet.onnx` | Apache-2.0 | [tensorflow/models](https://github.com/tensorflow/models/tree/c14bf9ad91962cf189f9f58db2132c06247fcd53/research/audioset/yamnet) @ `c14bf9ad` + `yamnet.h5` | `22e2ca3f…cfd0` | 14.9 MB | 2026-12-04 |
+| DINOv2-S | `models/dinov2-s.onnx` | Apache-2.0 | [facebook/dinov2-small](https://huggingface.co/facebook/dinov2-small/tree/ed25f3a31f01632728cabb09d1542f84ab7b0056) @ `ed25f3a3` | `94cdb026…48b8` | 86.6 MB | 2026-12-04 |
 
 The RF-DETR sha256s are of the files the exporter wrote on the date shown (torch 2.15.0,
 transformers 5.25.1, see `tools/export-rfdetr/uv.lock`); YAMNet's is from tensorflow 2.15.1 and
-tf2onnx 1.16.1 (`tools/export-yamnet/uv.lock`). A re-export with other library versions may produce
-a different hash with the same behaviour; check outputs, not only hashes.
+tf2onnx 1.16.1 (`tools/export-yamnet/uv.lock`); DINOv2-S's from torch 2.15.0 and transformers
+5.25.1 (`tools/export-dinov2/uv.lock`). A re-export with other library versions may produce a
+different hash with the same behaviour; check outputs, not only hashes.
+
+Trained heads (`models/bark-head*.json`, `models/posture-head*.json`) are not listed: they are
+trained on the user's own labelled data with `tools/bark-head` and `tools/posture-head`, stay on
+the machine and are gitignored. Each records the sha256 of the model whose embeddings it was
+trained on, and the daemon refuses it with any other model.
 
 ## Shared contract (both RF-DETR models)
 
@@ -108,6 +115,48 @@ has no such op (rfdetr's own export mode does the same).
 - **Size:** 14.9 MB (14938294 bytes). The export is byte-for-byte reproducible with the pinned
   lock file.
 - **Date added:** 2026-12-04
+
+## DINOv2-S (dog identity embeddings, phase 4)
+
+### DINOv2-S
+
+- **File:** `models/dinov2-s.onnx`
+- **Source:** Meta's DINOv2 ViT-S/14 image encoder, self-supervised (no labels), as published by
+  Meta on Hugging Face: https://huggingface.co/facebook/dinov2-small, commit
+  `ed25f3a31f01632728cabb09d1542f84ab7b0056` (2023-09-06). The exporter downloads only
+  `config.json` (547 bytes, sha256
+  `1809f83e3bdb1609a501a610ad4a742f4fd8ae44d72ca4aa0df52d1f2ac8628d`) and `model.safetensors`
+  (88249960 bytes, sha256 `ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1`) at
+  that commit and checks both hashes; no remote code runs.
+- **Licence:** Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0, for the code and the
+  weights (the model card's licence; Meta relicensed DINOv2 code and weights from CC-BY-NC to
+  Apache-2.0 in August 2023).
+- **Export command:** `uv run --project tools/export-dinov2 python tools/export-dinov2/export.py`
+  (it also writes the Rust parity fixture `crates/dd-vision/tests/fixtures/dinov2_reference.json`).
+- **Input:** `pixel_values`, shape `[1, 3, 224, 224]`, dtype `float32`, layout NCHW, colour order
+  RGB, normalisation /255 then ImageNet mean `[0.485, 0.456, 0.406]` / std
+  `[0.229, 0.224, 0.225]` (dd-vision `preprocess::MEAN`/`STD`). Batch is static 1. Resize policy:
+  the detection box plus 5 % margin, letterboxed (aspect kept) onto a 224 x 224 mean-grey canvas
+  (`crates/dd-vision/src/embed/crop.rs`).
+- **Outputs:** `embedding`: `[1, 384]` float32, Hugging Face `pooler_output` (the CLS token after
+  the final LayerNorm). Not normalised; dd-vision L2-normalises it, and identity matching uses
+  cosine similarity of the normalised vectors.
+- **Opset:** 17. The position embeddings are interpolated for the 16 x 16 patch grid once at
+  export and baked in as a constant (no `Resize` op in the graph).
+- **Checks:** ONNX Runtime (CPU) vs PyTorch on three synthetic images (integer recipes in
+  `export.py`, no photos): max abs 3.45e-5.
+- **sha256:** `94cdb0269ffe47a00758ce59b8f1b2bf59116f0aa64fedbbac1ded6e497b48b8`
+- **Size:** 86.6 MB (86629827 bytes). Two exports with the pinned lock file were byte-for-byte
+  identical.
+- **Date added:** 2026-12-04
+- **At run time:** `analytics.embed_model` (default `<data_dir>/models/dinov2-s.onnx`) and
+  `analytics.embed_model_sha256` (default `DINOV2_S_SHA256` in
+  `packages/shared/src/server-config.ts`, the sha256 above). The daemon checks the hash when it
+  loads the model; on a mismatch it runs without embeddings and the health page shows the
+  embedder as `error`. A missing file shows it as `no_model`; detection is not affected either
+  way.
+- **Posture head (optional):** `tools/posture-head` trains a softmax head over these embeddings
+  from the user's own posture labels (`models/posture-head.json`, gitignored, not listed here).
 
 ## At run time: location and hash checks
 

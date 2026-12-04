@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  defaultIdentitySettings,
   loadServerConfig,
   parseCameraConfig,
   parseServerConfig,
@@ -13,7 +14,7 @@ import {
   serverDataPaths,
   settingsFromServerConfig,
 } from "../src/index.js";
-import { RFDETR_N_SHA256, YAMNET_SHA256 } from "../src/server-config.js";
+import { DINOV2_S_SHA256, RFDETR_N_SHA256, YAMNET_SHA256 } from "../src/server-config.js";
 
 const CONFIG_DIR = fileURLToPath(new URL("../../../config/", import.meta.url));
 const read = (name: string) => readFileSync(join(CONFIG_DIR, name), "utf8");
@@ -191,6 +192,49 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     const section = models.slice(models.indexOf("### YAMNet"));
     expect(section).toContain("`models/yamnet.onnx`");
     expect(section).toContain(`\`${YAMNET_SHA256}\``);
+  });
+
+  it("the default embedding model hash is DINOv2-S's in models/MODELS.md", () => {
+    const models = readFileSync(new URL("../../../models/MODELS.md", import.meta.url), "utf8");
+    const section = models.slice(models.indexOf("### DINOv2-S"));
+    expect(section).toContain("`models/dinov2-s.onnx`");
+    expect(section).toContain(`\`${DINOV2_S_SHA256}\``);
+  });
+
+  it("defaults the embedder under data_dir and resolves the identity paths", () => {
+    const defaults = parse("version: 1\ndata_dir: /data/dd\nrecordings: { dir: /data/rec }\n");
+    expect(defaults.analytics).toMatchObject({
+      embedder: "dinov2",
+      embed_model: "/data/dd/models/dinov2-s.onnx",
+      embed_model_sha256: DINOV2_S_SHA256,
+      embed_ep: "cpu",
+      posture_head: null,
+      posture_head_sha256: null,
+    });
+    const head = "c".repeat(64);
+    const given = parse(
+      `${MINIMAL}analytics: { embedder: fake, embed_ep: auto, embed_model: ./m/d.onnx, posture_head: ~/p.json, posture_head_sha256: "${head}" }\n`,
+    );
+    expect(given.analytics).toMatchObject({
+      embedder: "fake",
+      embed_ep: "auto",
+      embed_model: `${BASE}/m/d.onnx`,
+      posture_head: `${HOME}/p.json`,
+      posture_head_sha256: head,
+    });
+  });
+
+  it("rejects a bad identity config", () => {
+    expect(() =>
+      parse(`${MINIMAL}analytics: { posture_head_sha256: "${"d".repeat(64)}" }\n`),
+    ).toThrow(/analytics\.posture_head: posture_head and posture_head_sha256 must be set together/);
+    expect(() => parse(`${MINIMAL}analytics: { embedder: clip }\n`)).toThrow(/analytics\.embedder/);
+    expect(() => parse(`${MINIMAL}analytics: { embed_ep: coreml }\n`)).toThrow(
+      /analytics\.embed_ep/,
+    );
+    expect(() => parse(`${MINIMAL}analytics: { embed_model_sha256: "ABC" }\n`)).toThrow(
+      /analytics\.embed_model_sha256: must be 64 lowercase hex digits/,
+    );
   });
 
   it("defaults the audio model under data_dir and resolves the audio paths", () => {
@@ -452,6 +496,7 @@ describe("derived values", () => {
       analyticsSpoolDir: "/d/analytics/spool",
       coremlCacheDir: "/d/analytics/coreml-cache",
       thumbnailsDir: "/d/thumbnails",
+      cropsDir: "/d/analytics/crops",
     });
   });
 
@@ -485,6 +530,7 @@ notify: { disk_low: false }
           attributionWindowS: 5,
           protectBarkFootage: false,
         },
+        identity: defaultIdentitySettings(),
       },
     });
     // Each call returns fresh arrays.

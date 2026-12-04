@@ -356,6 +356,50 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 
 **Exit:** dog identity at least 90% correct per track on a held-out week, measured with the labelling UI. Below that, add a coloured collar as a fallback cue.
 
+**Phase 4 status (2026-12-04): identity and activity implemented and tested on a synthetic two-dog scene; the user's labels and the exit criterion open**
+- Built:
+  - `dd-vision` embed module: DINOv2-S through `ort` (CLS after the final LayerNorm, L2-normalised, 384 floats), letterboxed crops with a margin, day/IR lighting from the frame's colour (mean chroma), an optional posture head (a softmax over the embedding), and a colour-statistics fake embedder for tests. `tools/export-dinov2` exports the model reproducibly from a pinned Hugging Face revision (sha256 in `models/MODELS.md`, Rust parity within 1e-8).
+  - `dd-daemon` embeds crops of confirmed dog tracks on its own thread, from frames it already decodes (main frames, sub frames when there is no main pass), so no extra camera session. It sends a burst of 5 at 2 s, then every 10 s while moving or 30 s at rest, at most 24 per track and 2 per second overall. It skips crops at the frame edge, under 64 px or overlapping another dog, writes the crop JPEG (directories 0700, files 0600) and sends `track.embedding` (protocol v4). Samples carry speed in body lengths per second.
+  - Node: tables `dogs`, `track_embeddings`, `crop_labels`, `track_identities`, `identity_spans`, `activity_segments`, `zone_visits` and `interactions` (migration `0003_identity`).
+    - Nearest-centroid matching per lighting, with a minimum score, a minimum margin and a majority vote per track; otherwise "unknown". A lighting is used only when every dog has 3 crops in it.
+    - The gallery comes from crop labels and corrections, rebuilt after every change, and past tracks are re-identified.
+    - Corrections are stored next to the matcher's answer and move the track's activity.
+    - Activity segments, playing and zone visits with transitions.
+    - Held-out spans are excluded in SQL from the gallery, the tuning sweep and the export.
+    - The evaluation counts unknown as wrong.
+  - Web: Dogs, crop labelling `/identity/label` (keyboard first), blind review and evaluation `/identity/review`, identity in the event drawer and list, an activity lane on the timeline, identity settings and the embedder in the health card.
+  - `deploy/install.sh` installs `dinov2-s.onnx`, sha256 checked. It is optional: without it the embedder shows `no_model`. `docs/identity.md` is the user guide.
+- Changed from the plan above: the posture head is a JSON softmax over the DINOv2 embedding (`tools/posture-head`, trained on the user's posture labels), not a separate ONNX model; no head ships until there are labels. Labelled crop JPEGs are kept forever, so a later model change can re-embed them.
+- Measured (dev Mac, synthetic footage only; `apps/server/test/real/results-phase4.md`):
+  - `identity.int.test.ts`, with the real `dd-daemon`, the fake embedder and the two-dogs scene:
+    - crops arrive and every track stays unknown ("gallery incomplete") until crops are labelled;
+    - one cycle of labelled crops identifies every track of the next cycle that has 2 or more crops, and the browser gets `track.identity`;
+    - a correction moves the track's segments to the other dog and back;
+    - zone visits record a transition (with a 2 s visit gap);
+    - a held-out span is blind, refuses crop labels and every export touching it, and does not change the gallery;
+    - IR crops never use the day gallery;
+    - the camera keeps its 2 sessions.
+  - DINOv2-S on the CPU: 26.5 ms p50 and 28–35 ms p95 per crop. Its CPU is within the noise of a one-minute sample, about 1 % of one core at this scene's 0.3 crops/s and at most about 6 % at the 2/s cap. It adds about 110 MB RSS. It separates the two synthetic dogs: leave-one-out 100 % of the crops in three runs, and 15/15 tracks of the next cycle.
+  - The fake embedder (colour) cannot tell the dogs apart in greyscale: IR margins are 0.006–0.008, below `minMargin` 0.05, so IR tracks stay unknown unless the margin is lowered.
+- Found on the way (not fixed in phase 4):
+  - The tracker breaks fast play (±0.6 BL at 1.25 Hz) into fragments, including two simultaneous tracks of the same dog and one switch from dog A to dog B two body lengths away. Fragments rarely get a crop. So a held-out cycle scored accuracy 0.31–0.50 while every identified track was right.
+  - **Playing is not detected** in the scene's play phase. The daemon's speed is an EWMA (1 s) of the velocity, which cancels back-and-forth motion, and samples about every 0.8 s alias the 1.25 Hz oscillation. `running` is never reached in the 0.4 s-leg ping-pong run for the same reason. The suite keeps playing as an expected failure.
+  - The tracker does not confirm a dog running 3 BL/s at 5 fps (found by T3 in its unit tests); at the idle 5 fps a fast dog may pass without a track.
+  - The default `visitGapMs` (30 s) merges a dog's visits across short absences, so a zone transition needs the dog away for 30 s.
+  - Fixed: `dd-daemon` sent the fake embedder's sha256 as "fake", and Node's schema refused the whole hello. It now sends 64 zeros.
+- Open:
+  - The user's labels: crops by day and IR on `/identity/label`, then a held-out week reviewed blind. Then the exit criterion with `/api/identity/evaluation?heldOut=true`.
+  - The user's decisions:
+    - whether unknown counts as wrong (default yes, coverage shown beside it);
+    - which tracks count (all dog tracks, or only those with enough crops; see the fragments above);
+    - which week is held out;
+    - crop retention (labelled crops kept forever, about 10 KB each);
+    - the thresholds after tuning (minScore 0.5, minMargin 0.05, minShare 0.6), the speeds and the playing distance;
+    - whether to train the posture head;
+    - the coloured-collar fallback, which does not help in IR.
+  - The real-dog soak (open since phase 2b), needed before any real-footage number, including DINOv2's day/IR separation of the two real dogs and the embed CPU on the Mac mini (CoreML `embed_ep: auto` unmeasured).
+  - The tracker and activity gaps above: fast play fragments tracks, and playing and running are not detected in fast oscillating motion.
+
 ### Phase 5: Statistics and dashboards (about 2–3 weeks)
 
 - **Rollups:** `rollup_minute`, updated as episodes and segments close; `rollup_day`, rebuilt nightly and for days touched by a correction; `heat_grid`, a 64×36 grid per camera preset, split day and night. Dashboards read rollups only.

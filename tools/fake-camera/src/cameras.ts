@@ -56,6 +56,8 @@ export interface FakeCameraSpec {
   dogImage?: string;
   /** The dog's size and resting spot; set together with dogImage. */
   dogLayout?: DogWalkLayout;
+  /** The two-dogs scene (two-dogs.ts): this photo, twice. Never set together with dogImage. */
+  twoDogs?: { image: string; irAtUnixS?: number };
   main: FakeStream;
   sub: FakeStream;
 }
@@ -71,14 +73,27 @@ export interface DogWalkOptions {
   heightFraction?: number;
 }
 
+/** The two-dogs scene (two-dogs.ts) with this photo (fixtures.ts). */
+export interface TwoDogsOptions {
+  image: string;
+  /** Cameras that show it (default: fake-1 only). */
+  cameras?: string[];
+  /** The picture turns greyscale (IR mode) this many seconds after the cameras are built. */
+  irAfterS?: number;
+}
+
 export interface CameraOptions {
   /** 1280x720 main streams instead of 2880x1620, to save CPU. */
   light?: boolean;
   ports?: FakePorts;
   /** The dog-walk scene on `dogWalk.cameras` (default: fake-1 only). */
   dogWalk?: DogWalkOptions;
+  /** The two-dogs scene on `twoDogs.cameras` (default: fake-1 only); wins over `dogWalk`. */
+  twoDogs?: TwoDogsOptions;
   /** Audio scene of every camera (default "tone"). */
   audio?: AudioScene;
+  /** Unix ms the `twoDogs.irAfterS` delay counts from (default: now). */
+  nowMs?: number;
 }
 
 export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
@@ -91,13 +106,32 @@ export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
   const dogCameras = options.dogWalk?.cameras ?? ["fake-1"];
   // Validates the scene name and height up front (throws), even for a camera list without a match.
   const dogLayout = options.dogWalk ? dogWalkLayout(options.dogWalk) : undefined;
+  const twoDogs = options.twoDogs;
+  const twoCameras = twoDogs?.cameras ?? ["fake-1"];
+  if (
+    twoDogs?.irAfterS !== undefined &&
+    !(twoDogs.irAfterS >= 0 && Number.isFinite(twoDogs.irAfterS))
+  ) {
+    throw new Error(`irAfterS must be a number of seconds >= 0, got ${twoDogs.irAfterS}`);
+  }
+  const irAtUnixS =
+    twoDogs?.irAfterS === undefined
+      ? undefined
+      : (options.nowMs ?? Date.now()) / 1000 + twoDogs.irAfterS;
   return defs.map((d, i) => ({
     ...d,
     audio: options.audio ?? "tone",
     onvifPort: ports.onvifBase + i,
-    ...(options.dogWalk && dogLayout && dogCameras.includes(d.id)
-      ? { dogImage: options.dogWalk.image, dogLayout }
-      : {}),
+    ...(twoDogs && twoCameras.includes(d.id)
+      ? {
+          twoDogs: {
+            image: twoDogs.image,
+            ...(irAtUnixS === undefined ? {} : { irAtUnixS }),
+          },
+        }
+      : options.dogWalk && dogLayout && dogCameras.includes(d.id)
+        ? { dogImage: options.dogWalk.image, dogLayout }
+        : {}),
     main: {
       name: `${d.id}-main`,
       kind: "main",

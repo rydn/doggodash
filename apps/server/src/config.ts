@@ -4,6 +4,7 @@ import {
   loadCameraConfig,
   loadServerConfig,
   mergeAudioSettings,
+  mergeIdentitySettings,
   resolveCameraConfigPath,
   resolveServerConfigPath,
   type ServerConfig,
@@ -57,11 +58,13 @@ const LEAVES = {
   "analytics.spoolMaxMb": settingsSchema.shape.analytics.shape.spoolMaxMb,
   // One row for the whole audio object: a patch is merged into the current value first.
   "analytics.audio": settingsSchema.shape.analytics.shape.audio,
+  // The same for identity (phase 4) and its embed settings.
+  "analytics.identity": settingsSchema.shape.analytics.shape.identity,
 } as const;
 
 type LeafKey = keyof typeof LEAVES;
 
-/** `current` is the effective settings the patch applies to (partial audio patches merge). */
+/** `current` is the effective settings the patch applies to (partial audio/identity patches merge). */
 function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] {
   const out: [LeafKey, unknown][] = [];
   if (patch.retentionDays !== undefined) out.push(["retentionDays", patch.retentionDays]);
@@ -72,12 +75,15 @@ function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] 
   if (n?.diskLow !== undefined) out.push(["notify.diskLow", n.diskLow]);
   if (n?.recorderDegraded !== undefined) out.push(["notify.recorderDegraded", n.recorderDegraded]);
   // The patch schema is strict, so every analytics key names a leaf.
-  const { audio, ...analytics } = patch.analytics ?? {};
+  const { audio, identity, ...analytics } = patch.analytics ?? {};
   for (const [key, value] of Object.entries(analytics)) {
     if (value !== undefined) out.push([`analytics.${key}` as LeafKey, value]);
   }
   if (audio !== undefined) {
     out.push(["analytics.audio", mergeAudioSettings(current.analytics.audio, audio)]);
+  }
+  if (identity !== undefined) {
+    out.push(["analytics.identity", mergeIdentitySettings(current.analytics.identity, identity)]);
   }
   return out;
 }

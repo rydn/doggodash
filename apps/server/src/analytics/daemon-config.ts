@@ -3,7 +3,8 @@
 //   talk-back pause), sent as the `config` message after every hello and on every change;
 // - the config file <run>/dd-daemon.json (0600, atomic, NO secrets: the token is only in the
 //   DD_DAEMON_TOKEN env), which adds the static parts (listen port, model, execution provider,
-//   paths) so a daemon restart while Node is busy starts from the latest state.
+//   paths, the identity embedder) so a daemon restart while Node is busy starts from the latest
+//   state.
 // Everything here is pure except writeDaemonConfigFile and the stream gates' memory.
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -23,6 +24,7 @@ import {
   type Zone as DaemonZone,
   type DetectionSettings,
   zoneSchema as daemonZoneSchema,
+  type EmbedSettings,
   PROTOCOL_VERSION,
 } from "@doggodash/shared/daemon";
 
@@ -45,6 +47,8 @@ export const AUDIO_EPISODE_DEFAULTS: Readonly<AudioEpisodeParams> = {
 export const DAEMON_CONFIG_VERSION = 1;
 /** ONNX Runtime intra-op threads written to the daemon config (the CPU fallback needs ~4 for 2 cameras). */
 export const DAEMON_INTRA_THREADS = 4;
+/** The embedder's own intra-op threads (design-3: one, its rate is capped by maxPerSecond). */
+export const EMBED_INTRA_THREADS = 1;
 /** In the run dir, next to the pidfiles. */
 export const DAEMON_CONFIG_FILE = "dd-daemon.json";
 /** The per-start bearer token: env only, never argv or a file. */
@@ -90,6 +94,8 @@ export interface DaemonConfigFile {
   spoolDir: string;
   /** Bark detection's tagger (and optional head). A missing file: audio state no_model. */
   audio: DaemonAudioConfig;
+  /** Identity embeddings (design-3); null when analytics.embedder is off. */
+  embedder: DaemonEmbedderConfig | null;
   /** Same content as the latest `config` message. */
   runtime: ConfigUpdate;
 }
@@ -98,6 +104,19 @@ export interface DaemonConfigFile {
 export interface DaemonAudioConfig {
   tagger: { kind: "yamnet"; path: string; sha256: string } | { kind: "tone"; markerHz: number };
   head: { path: string; sha256: string } | null;
+}
+
+/**
+ * The `embedder` block of dd-daemon.json (crates/dd-daemon/src/config.rs EmbedderDaemonConfig).
+ * A missing model file is the daemon's to report (embed state no_model).
+ */
+export interface DaemonEmbedderConfig {
+  embedder: { kind: "dinov2"; path: string; sha256: string } | { kind: "fake" };
+  postureHead: { path: string; sha256: string } | null;
+  /** Absolute; <cropDir>/<camera>/<YYYY-MM-DD>/<embeddingId>.jpg. */
+  cropDir: string;
+  ep: ServerConfig["analytics"]["embed_ep"];
+  intraThreads: number;
 }
 
 /** One configured camera as the runtime config needs it. */
@@ -160,8 +179,13 @@ export interface RuntimeConfigResult {
 
 type DetectionValues = Pick<
   AnalyticsSettings,
-  "classes" | "minScore" | "threshold" | "minArea" | "maxArea" | "spoolMaxMb" | "audio"
+  "classes" | "minScore" | "threshold" | "minArea" | "maxArea" | "spoolMaxMb" | "audio" | "identity"
 >;
+
+/** The daemon's embed settings: embeddings run only while identity and embed are both on. */
+function daemonEmbedSettings(identity: AnalyticsSettings["identity"]): EmbedSettings {
+  return { ...identity.embed, enabled: identity.enabled && identity.embed.enabled };
+}
 
 /**
  * The daemon's DetectionSettings. The settings API has no cross-field check, but the daemon
@@ -198,6 +222,7 @@ export function daemonDetectionSettings(
       gateDbfs: values.audio.gateDbfs,
       ...episode,
     },
+    embed: daemonEmbedSettings(values.identity),
     spoolMaxMb: values.spoolMaxMb,
     spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
   };
@@ -229,6 +254,18 @@ function withOverrides(settings: DetectionValues, overrides: DetectionOverrides)
         growl: overrides.audioThresholds?.growl ?? settings.audio.thresholds.growl,
       },
     },
+    // The camera's embed values replace the global ones key by key (identity.enabled stays global).
+    identity: overrides.embed
+      ? {
+          ...settings.identity,
+          embed: {
+            ...settings.identity.embed,
+            ...Object.fromEntries(
+              Object.entries(overrides.embed).filter(([, value]) => value !== undefined),
+            ),
+          },
+        }
+      : settings.identity,
   };
 }
 
@@ -419,6 +456,27 @@ export function daemonAudioConfig(analytics: ServerConfig["analytics"]): DaemonA
   };
 }
 
+/** The `embedder` block from the server config (analytics.embedder, embed_*, posture_head*). */
+export function daemonEmbedderConfig(
+  analytics: ServerConfig["analytics"],
+  paths: Pick<ServerDataPaths, "cropsDir">,
+): DaemonEmbedderConfig | null {
+  if (analytics.embedder === "off") return null;
+  return {
+    embedder:
+      analytics.embedder === "fake"
+        ? { kind: "fake" }
+        : { kind: "dinov2", path: analytics.embed_model, sha256: analytics.embed_model_sha256 },
+    postureHead:
+      analytics.posture_head !== null && analytics.posture_head_sha256 !== null
+        ? { path: analytics.posture_head, sha256: analytics.posture_head_sha256 }
+        : null,
+    cropDir: paths.cropsDir,
+    ep: analytics.embed_ep,
+    intraThreads: EMBED_INTRA_THREADS,
+  };
+}
+
 /** The whole config file for a runtime config. */
 export function buildDaemonConfigFile(
   config: ServerConfig,
@@ -440,6 +498,7 @@ export function buildDaemonConfigFile(
     coremlCacheDir: paths.coremlCacheDir,
     spoolDir: paths.analyticsSpoolDir,
     audio: daemonAudioConfig(config.analytics),
+    embedder: daemonEmbedderConfig(config.analytics, paths),
     runtime,
   };
 }

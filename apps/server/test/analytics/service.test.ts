@@ -36,6 +36,8 @@ import {
   barkEnd,
   barkStart,
   cameraState,
+  embedHealth,
+  embedModelInfo,
   FakeDaemon,
   type FakeDaemonOptions,
   fakeDaemonSpawn,
@@ -889,5 +891,77 @@ describe("analytics audio", () => {
       cameraId: "fake-2",
       episodeId: stale.id,
     });
+  });
+});
+
+describe("analytics embeddings", () => {
+  it("writes the embedder block and settings.embed, creates the crops dir 0700 and reports embed", async () => {
+    const h = await harness({
+      yaml: "  embedder: fake\n",
+      daemon: { embedModel: embedModelInfo() },
+    });
+    await running(h);
+    const cropsDir = h.services.paths.cropsDir;
+    expect(statSync(cropsDir).mode & 0o777).toBe(0o700);
+    expect(h.readConfig().embedder).toEqual({
+      embedder: { kind: "fake" },
+      postureHead: null,
+      cropDir: cropsDir,
+      ep: "cpu",
+      intraThreads: 1,
+    });
+    expect(h.daemon.messages("config").at(-1)?.settings.embed).toMatchObject({
+      enabled: true,
+      maxPerTrack: 24,
+    });
+    // The hello hands the embedder's model to identity (the gallery is keyed by it).
+    expect(h.analytics.identity.status().model).toBe("fake");
+    // Connected without a health yet: the hello's model, ready.
+    expect(h.analytics.analyticsStatus().embed).toMatchObject({
+      state: "ready",
+      model: "fake",
+      postureHead: false,
+      inferP50Ms: null,
+    });
+    h.daemon.send(
+      health(
+        [
+          { cameraId: "fake-1", state: "analysing" },
+          { cameraId: "fake-2", state: "analysing" },
+        ],
+        undefined,
+        embedHealth({ queued: 2, dropped: 3, inferMs: [40, 10, 30, 20] }),
+      ),
+    );
+    await waitFor(() => h.analytics.analyticsStatus().embed?.queued === 2, 3000, "embed health");
+    expect(analyticsStatusSchema.parse(h.analytics.analyticsStatus()).embed).toEqual({
+      state: "ready",
+      reason: null,
+      model: "fake",
+      postureHead: false,
+      inferP50Ms: 20,
+      inferP95Ms: 40,
+      queued: 2,
+      embedded: 10,
+      dropped: 3,
+      cropWriteErrors: 0,
+    });
+
+    // identity.enabled off turns the daemon's embeddings off.
+    const rev = h.daemon.messages("config").at(-1)?.rev ?? 0;
+    h.services.settings.patch({ analytics: { identity: { enabled: false } } });
+    await waitFor(() => (h.daemon.messages("config").at(-1)?.rev ?? 0) > rev, 3000, "new rev");
+    expect(h.daemon.messages("config").at(-1)?.settings.embed.enabled).toBe(false);
+
+    h.spawn.last()?.crash();
+    await waitFor(() => h.analytics.analyticsStatus().embed === null, 3000, "embed gone");
+  });
+
+  it("reports no embed and writes no embedder block when embeddings are off", async () => {
+    const h = await harness({ yaml: '  embedder: "off"\n' });
+    await running(h);
+    expect(h.readConfig().embedder).toBeNull();
+    expect(existsSync(h.services.paths.cropsDir)).toBe(false);
+    expect(h.analytics.analyticsStatus().embed).toBeNull();
   });
 });

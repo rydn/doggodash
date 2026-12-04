@@ -159,6 +159,9 @@ pub(crate) enum Expiry {
     End,
 }
 
+/// Time constant of the speed smoothing, in seconds.
+const SPEED_TAU_S: f64 = 1.0;
+
 /// One live track.
 #[derive(Debug)]
 pub(crate) struct Track<C> {
@@ -168,6 +171,8 @@ pub(crate) struct Track<C> {
     pub(crate) start_ms: i64,
     kalman: KalmanState,
     kalman_ts_ms: i64,
+    /// Smoothed speed in body lengths per second; `None` until the second observation.
+    speed: Option<f64>,
     last: Sample,
     preset_id: Option<i64>,
     pose_epoch: u64,
@@ -221,6 +226,7 @@ impl<C: Copy + Eq> Track<C> {
             bbox: obs.bbox,
             score: obs.score,
             stationary: false,
+            speed: 0.0,
         };
         let mut scores = ScoreHistory::new(config.lifecycle.score_history);
         scores.push(obs.score);
@@ -231,6 +237,7 @@ impl<C: Copy + Eq> Track<C> {
             start_ms: ts_ms,
             kalman: config.kalman.initiate(obs.bbox.to_xyah()),
             kalman_ts_ms: ts_ms,
+            speed: None,
             last: first,
             preset_id: pose.preset_id,
             pose_epoch: pose.epoch,
@@ -341,11 +348,13 @@ impl<C: Copy + Eq> Track<C> {
         }
         let was_stationary = self.is_stationary();
         let stationary = self.motion.observe(ts_ms, obs.bbox, &config.lifecycle);
+        let speed = self.update_speed(ts_ms, obs.bbox, lifecycle.frame_aspect);
         let sample = Sample {
             ts_ms,
             bbox: obs.bbox,
             score: obs.score,
             stationary,
+            speed,
         };
         self.scores.push(obs.score);
         self.vote(obs, source);
@@ -356,6 +365,30 @@ impl<C: Copy + Eq> Track<C> {
             self.push_sample(ready);
         }
         self.observe_zones(zones);
+    }
+
+    /// Fold the Kalman velocity (after the update with `bbox`) into the smoothed speed in body
+    /// lengths per second: the velocity in height units over the body, `max(w * aspect, h)`.
+    fn update_speed(&mut self, ts_ms: i64, bbox: BBox, aspect: f64) -> f64 {
+        let body = (bbox.w * aspect).max(bbox.h);
+        let instant = if body > 0.0 {
+            (self.kalman.mean[4] * aspect).hypot(self.kalman.mean[5]) / body
+        } else {
+            0.0
+        };
+        if !instant.is_finite() {
+            return self.speed.unwrap_or(0.0);
+        }
+        let dt_s = (ts_ms - self.last.ts_ms).max(0) as f64 / 1_000.0;
+        let next = match self.speed {
+            Some(previous) => {
+                let alpha = 1.0 - (-dt_s / SPEED_TAU_S).exp();
+                previous + alpha * (instant - previous)
+            }
+            None => instant,
+        };
+        self.speed = Some(next);
+        next
     }
 
     /// Add `obs`'s score (from `source`) to its class's vote. The class changes only when

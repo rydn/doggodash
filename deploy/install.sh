@@ -15,6 +15,9 @@
 #   --audio-model FILE      YAMNet model to install as <data dir>/models/yamnet.onnx; its sha256
 #                           must be YAMNET_SHA256 (default: <repo>/models/yamnet.onnx; without
 #                           it bark detection stays off, with a warning)
+#   --embed-model FILE      DINOv2-S model to install as <data dir>/models/dinov2-s.onnx; its
+#                           sha256 must be DINOV2_S_SHA256 (default: <repo>/models/dinov2-s.onnx;
+#                           without it dog identity stays off, with a warning)
 #   --skip-build            install the existing build (including target/release/dd-daemon)
 #   --ntfy                  also install the ntfy agent; needs --ntfy-base-url
 #   --ntfy-bin PATH         default: ntfy on PATH
@@ -43,6 +46,8 @@ node=""
 model="$REPO/models/rfdetr-n.onnx"
 audio_model="$REPO/models/yamnet.onnx"
 audio_model_required=0
+embed_model="$REPO/models/dinov2-s.onnx"
+embed_model_required=0
 skip_build=0
 with_ntfy=0
 ntfy_bin=""
@@ -52,7 +57,7 @@ ntfy_token_file=""
 with_newsyslog=0
 render_only=""
 
-usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -65,6 +70,7 @@ while [ $# -gt 0 ]; do
   --node) need_arg "$1" $# && node="$2" && shift 2 ;;
   --model) need_arg "$1" $# && model="$2" && shift 2 ;;
   --audio-model) need_arg "$1" $# && audio_model="$2" && audio_model_required=1 && shift 2 ;;
+  --embed-model) need_arg "$1" $# && embed_model="$2" && embed_model_required=1 && shift 2 ;;
   --skip-build) skip_build=1 && shift ;;
   --ntfy) with_ntfy=1 && shift ;;
   --ntfy-bin) need_arg "$1" $# && ntfy_bin="$2" && shift 2 ;;
@@ -87,14 +93,18 @@ server_config="$(abs_path "$server_config")"
 cameras="$(abs_path "$cameras")"
 model="$(abs_path "$model")"
 audio_model="$(abs_path "$audio_model")"
+embed_model="$(abs_path "$embed_model")"
 for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_config" \
-  "cameras file=$cameras" "model=$model" "audio model=$audio_model" "repo=$REPO"; do
+  "cameras file=$cameras" "model=$model" "audio model=$audio_model" \
+  "embed model=$embed_model" "repo=$REPO"; do
   check_path_chars "${pair%%=*}" "${pair#*=}"
 done
-# Where the server looks for them by default (analytics.binary, .model and .audio_model).
+# Where the server looks for them by default (analytics.binary, .model, .audio_model and
+# .embed_model).
 daemon_dest="$data_dir/bin/dd-daemon"
 model_dest="$data_dir/models/rfdetr-n.onnx"
 audio_model_dest="$data_dir/models/yamnet.onnx"
+embed_model_dest="$data_dir/models/dinov2-s.onnx"
 # cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in (the repo).
 daemon_build="$(cd "$REPO" && abs_path "${CARGO_TARGET_DIR:-target}")/release/dd-daemon"
 case "$log_dir" in
@@ -200,6 +210,11 @@ audio_model_sha="$(yamnet_sha256 "$REPO")" || exit 1
 audio_model="$(optional_model_source "$audio_model" "$audio_model_dest" "$audio_model_sha" \
   "$audio_model_required" "bark detection stays off (audio no_model) until it is installed; export it (tools/export-yamnet, models/MODELS.md) and re-run")" ||
   exit 1
+# The DINOv2-S model (dog identity) is optional too: without it the daemon reports embed no_model.
+embed_model_sha="$(dinov2_s_sha256 "$REPO")" || exit 1
+embed_model="$(optional_model_source "$embed_model" "$embed_model_dest" "$embed_model_sha" \
+  "$embed_model_required" "dog identity stays off (embeddings no_model) until it is installed; export it (tools/export-dinov2, models/MODELS.md) and re-run")" ||
+  exit 1
 
 # ---- build ----
 if [ "$skip_build" -eq 0 ]; then
@@ -234,6 +249,11 @@ if [ -n "$audio_model" ]; then
   install_file "$audio_model" "$audio_model_dest" 644 "$audio_model_sha"
 elif [ -f "$audio_model_dest" ] && [ "$(sha256_of "$audio_model_dest")" = "$audio_model_sha" ]; then
   log "up to date: $audio_model_dest"
+fi
+if [ -n "$embed_model" ]; then
+  install_file "$embed_model" "$embed_model_dest" 644 "$embed_model_sha"
+elif [ -f "$embed_model_dest" ] && [ "$(sha256_of "$embed_model_dest")" = "$embed_model_sha" ]; then
+  log "up to date: $embed_model_dest"
 fi
 rendered="$data_dir/deploy"
 rm -rf "$rendered"

@@ -3,7 +3,10 @@
 // envelope that is already there is skipped, so the daemon's at-least-once delivery stores
 // everything exactly once. Track updates and ends for an unknown track are skipped (events_in
 // still records them). Audio messages (audio.state, bark.start, bark.end) are stored by
-// audio/ingest.ts in the same transaction. Node then acks the frame's highest seq.
+// audio/ingest.ts in the same transaction, track.embedding by identity/ingest.ts; at the end of
+// the frame transaction the identity hook re-identifies the touched tracks and derives activity
+// for the ended ones (in a savepoint: a failure there never loses the frame). Node then acks the
+// frame's highest seq.
 import {
   cameraPoseLog,
   cameraPresets,
@@ -33,6 +36,11 @@ import {
   onDogTrack,
   UNKNOWN_TAGGER,
 } from "../audio/ingest.js";
+import {
+  createPendingIdentity,
+  type IdentityIngestHook,
+  ingestEmbedding,
+} from "../identity/ingest.js";
 import type { Logger } from "../log.js";
 import type { Clock } from "../scheduler.js";
 
@@ -45,6 +53,8 @@ export interface IngestDeps {
   clock: Clock;
   /** Read once per frame (default: a 5 s attribution window, tagger "unknown"). */
   audio?: () => AudioIngestSettings;
+  /** Identity (IdentityService): model keys and the per-frame identity / activity work. */
+  identity?: IdentityIngestHook;
 }
 
 export interface IngestOutcome {
@@ -63,6 +73,10 @@ export interface IngestOutcome {
   cameraStates: CameraStateChange[];
   /** New audio.state bodies in order (committed), for audio coverage and status. */
   audioStates: AudioStateChange[];
+  /** Tracks (database ids) that got new embeddings, ended, or started in the frame. */
+  embeddedTracks: number[];
+  endedTracks: number[];
+  startedTracks: number[];
 }
 
 /** The frame could not be stored at all (e.g. the database is gone): do not ack it. */
@@ -92,6 +106,9 @@ interface Accumulator {
   events: ServerEvent[];
   cameraStates: CameraStateChange[];
   audioStates: AudioStateChange[];
+  embeddedTracks: Set<number>;
+  endedTracks: Set<number>;
+  startedTracks: Set<number>;
 }
 
 /** Without the audio dependency: design-5's default attribution window. */
@@ -111,7 +128,13 @@ const sampleRow = (trackId: number, s: Sample) => ({
   h: s.box[3],
   score: s.score,
   stationary: s.stationary,
+  speed: speedOf(s.speed),
 });
+
+/** Body lengths per second, NULL when absent (older daemons); the columns have no CHECK. */
+function speedOf(v: number | undefined): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : null;
+}
 
 export function createIngest(deps: IngestDeps): Ingest {
   const { db } = deps.db;
@@ -201,6 +224,8 @@ export function createIngest(deps: IngestDeps): Ingest {
       return false;
     }
     tx.insert(trackSamples).values(sampleRow(row.id, first)).run();
+    createPendingIdentity(tx, row.id, body.class);
+    acc.startedTracks.add(row.id);
     acc.events.push({
       type: "track.started",
       cameraId: body.cameraId,
@@ -325,10 +350,12 @@ export function createIngest(deps: IngestDeps): Ingest {
         bestY: y,
         bestW: w,
         bestH: h,
+        maxSpeed: speedOf(body.stats.maxSpeed),
       })
       .where(eq(tracks.id, track.id))
       .run();
     closeVisits(tx, track.id, endMs);
+    acc.endedTracks.add(track.id);
     if (track.endMs === null) {
       acc.events.push({ type: "track.ended", cameraId: track.cameraId, trackId: track.id });
     }
@@ -374,6 +401,15 @@ export function createIngest(deps: IngestDeps): Ingest {
         if (startMs !== null) onDogTrack(tx, { class: body.class, startMs }, audio, acc);
         break;
       }
+      case "track.embedding": {
+        const trackId = ingestEmbedding(tx, body, {
+          nowMs: audio.nowMs,
+          log,
+          modelKey: (name) => deps.identity?.modelKey(name) ?? name,
+        });
+        if (trackId !== null) acc.embeddedTracks.add(trackId);
+        break;
+      }
       case "camera.state": {
         const { type: _type, ...change } = body;
         acc.cameraStates.push(change);
@@ -392,7 +428,31 @@ export function createIngest(deps: IngestDeps): Ingest {
     events: [],
     cameraStates: [],
     audioStates: [],
+    embeddedTracks: new Set(),
+    endedTracks: new Set(),
+    startedTracks: new Set(),
   });
+
+  const frameOf = (
+    acc: Accumulator,
+  ): Pick<IngestOutcome, "embeddedTracks" | "endedTracks" | "startedTracks"> => ({
+    embeddedTracks: [...acc.embeddedTracks],
+    endedTracks: [...acc.endedTracks],
+    startedTracks: [...acc.startedTracks],
+  });
+
+  /** Identity / activity for the touched tracks, in a savepoint of the frame transaction. */
+  function identityWork(tx: Tx, acc: Accumulator): void {
+    const hook = deps.identity;
+    if (!hook) return;
+    if (acc.embeddedTracks.size === 0 && acc.endedTracks.size === 0) return;
+    try {
+      const events = tx.transaction((sp) => hook.inFrame(sp, frameOf(acc)));
+      acc.events.push(...events);
+    } catch (err) {
+      log.error({ err }, "identity work of the frame failed; the frame is stored without it");
+    }
+  }
 
   return {
     ingest(envelopes, bootId) {
@@ -406,6 +466,9 @@ export function createIngest(deps: IngestDeps): Ingest {
           events: [],
           cameraStates: [],
           audioStates: [],
+          embeddedTracks: [],
+          endedTracks: [],
+          startedTracks: [],
         };
       }
       const upToSeq = spooled.reduce((m, e) => Math.max(m, e.seq ?? 0), 0);
@@ -420,6 +483,7 @@ export function createIngest(deps: IngestDeps): Ingest {
       try {
         db.transaction((tx) => {
           for (const envelope of spooled) applyOne(tx, envelope, audio, acc);
+          identityWork(tx, acc);
         });
       } catch (frameErr) {
         log.warn(
@@ -430,7 +494,10 @@ export function createIngest(deps: IngestDeps): Ingest {
         for (const envelope of spooled) {
           const one = fresh();
           try {
-            db.transaction((tx) => applyOne(tx, envelope, audio, one));
+            db.transaction((tx) => {
+              applyOne(tx, envelope, audio, one);
+              identityWork(tx, one);
+            });
           } catch (err) {
             failed++;
             log.error(
@@ -444,12 +511,24 @@ export function createIngest(deps: IngestDeps): Ingest {
           acc.events.push(...one.events);
           acc.cameraStates.push(...one.cameraStates);
           acc.audioStates.push(...one.audioStates);
+          for (const id of one.embeddedTracks) acc.embeddedTracks.add(id);
+          for (const id of one.endedTracks) acc.endedTracks.add(id);
+          for (const id of one.startedTracks) acc.startedTracks.add(id);
         }
         if (failed === spooled.length) {
           throw new IngestError("no message of the frame could be stored", { cause: frameErr });
         }
       }
-      return { upToSeq, failed, ...acc };
+      return {
+        upToSeq,
+        failed,
+        applied: acc.applied,
+        duplicates: acc.duplicates,
+        events: acc.events,
+        cameraStates: acc.cameraStates,
+        audioStates: acc.audioStates,
+        ...frameOf(acc),
+      };
     },
 
     closeStaleTracks(bootId, cutoffMs) {
@@ -470,6 +549,10 @@ export function createIngest(deps: IngestDeps): Ingest {
           closeVisits(tx, track.id, track.lastSeenMs);
           events.push({ type: "track.ended", cameraId: track.cameraId, trackId: track.id });
         }
+        const acc = fresh();
+        for (const track of stale) acc.endedTracks.add(track.id);
+        identityWork(tx, acc);
+        events.push(...acc.events);
       });
       if (events.length > 0) {
         log.info({ tracks: events.length }, "closed tracks left open by a previous daemon run");

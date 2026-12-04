@@ -2,8 +2,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   type DaemonEnvelope,
+  DEFAULT_EMBED_SETTINGS,
   daemonEnvelopeSchema,
   daemonFrameSchema,
+  decodeVector,
+  EMBED_DIM,
+  embedSettingsSchema,
+  encodeVector,
   isSpooled,
   type NodeMessage,
   nodeMessageSchema,
@@ -27,6 +32,11 @@ const DAEMON_TYPES = [
   "audio.state",
   "bark.start",
   "bark.end",
+  "track.embedding",
+  "hello",
+  "hello",
+  "health",
+  "health",
 ];
 const NODE_TYPES = ["ack", "config", "pose", "pause", "resume"];
 
@@ -78,6 +88,7 @@ describe("daemon protocol", () => {
       "audio.state",
       "bark.start",
       "bark.end",
+      "track.embedding",
     ]);
     for (const e of fixtures.daemon) {
       expect(e.seq !== null).toBe(isSpooled(e.body));
@@ -134,10 +145,111 @@ describe("daemon protocol", () => {
     const loudScore = envelope("bark.end");
     if (loudScore.body.type === "bark.end") loudScore.body.peakScore = 1.5;
     bad.push(loudScore);
+    const withEmbedding = (patch: Record<string, unknown>): unknown => {
+      const e = envelope("track.embedding");
+      return { ...e, body: { ...e.body, ...patch } };
+    };
+    bad.push(
+      withEmbedding({ vector: encodeVector(new Float32Array(EMBED_DIM - 1)) }),
+      withEmbedding({ vector: "not base64!" }),
+      withEmbedding({ vector: "" }),
+      withEmbedding({ source: "tile" }),
+      withEmbedding({ lighting: "night" }),
+      withEmbedding({ cropPath: "../etc/passwd" }),
+      withEmbedding({ cropPath: "/abs/path.jpg" }),
+      withEmbedding({ posture: { lying: 2, sitting: 0, standing: 0, other: 0 } }),
+      withEmbedding({ box: [0.5, 0.5, 1.5, 0.1] }),
+      { ...envelope("track.embedding"), seq: null },
+    );
+    const fast = envelope("track.start");
+    if (fast.body.type === "track.start") fast.body.first.speed = 51;
+    bad.push(fast);
+    const negSpeed = envelope("track.end");
+    if (negSpeed.body.type === "track.end") negSpeed.body.stats.maxSpeed = -1;
+    bad.push(negSpeed);
+    const embedState = fixtures.daemon.find(
+      (e) => e.body.type === "health" && e.body.embed !== null,
+    );
+    if (embedState && embedState.body.type === "health" && embedState.body.embed) {
+      const copy = structuredClone(embedState);
+      (copy.body as { embed: { state: string } }).embed.state = "warming";
+      bad.push(copy);
+    }
+    const badHead = fixtures.daemon.find(
+      (e) => e.body.type === "hello" && e.body.embedModel?.postureHead,
+    );
+    if (badHead) {
+      const copy = structuredClone(badHead);
+      (
+        copy.body as unknown as { embedModel: { postureHead: { sha256: string } } }
+      ).embedModel.postureHead.sha256 = "ABC";
+      bad.push(copy);
+    }
     for (const value of bad) {
       expect(daemonEnvelopeSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
     }
     expect(daemonFrameSchema.safeParse([]).success).toBe(false);
+  });
+
+  it("carries embeddings, speeds and the embedder in the fixtures", () => {
+    const bodies = fixtures.daemon.map((e) => e.body);
+    const start = bodies.find((b) => b.type === "track.start");
+    expect(start?.type === "track.start" && start.first.speed).toBe(0.5);
+    const end = bodies.find((b) => b.type === "track.end");
+    expect(end?.type === "track.end" && end.stats.maxSpeed).toBe(2.5);
+    const hellos = bodies.filter((b) => b.type === "hello");
+    expect(
+      hellos.map((h) => (h.type === "hello" ? (h.embedModel?.postureHead?.version ?? null) : -1)),
+    ).toEqual([1, null, null]);
+    expect(hellos.map((h) => h.type === "hello" && h.embedModel === null)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    const healths = bodies.filter((b) => b.type === "health");
+    expect(healths.map((h) => h.type === "health" && h.embed?.state)).toEqual([
+      "ready",
+      undefined,
+      "no_model",
+    ]);
+  });
+
+  it("decodes the Rust-encoded embedding vector", () => {
+    const e = fixtures.daemon.find((x) => x.body.type === "track.embedding");
+    if (e?.body.type !== "track.embedding") throw new Error("no track.embedding fixture");
+    const vector = decodeVector(e.body.vector);
+    expect(vector).toHaveLength(EMBED_DIM);
+    // Rust base64 length is ceil(dim * 4 / 3) rounded to a multiple of 4.
+    expect(e.body.vector).toHaveLength(Math.ceil((EMBED_DIM * 4) / 3) * 4);
+    const norm = Math.hypot(...vector);
+    expect(norm).toBeCloseTo(1, 5);
+    // The Rust fixture value i is ((i % 7) - 3) / norm of the raw ramp.
+    const raw = Array.from({ length: EMBED_DIM }, (_, i) => (i % 7) - 3);
+    const rawNorm = Math.hypot(...raw);
+    for (let i = 0; i < EMBED_DIM; i += 1) {
+      expect(vector[i]).toBeCloseTo((raw[i] ?? 0) / rawNorm, 6);
+    }
+    expect(decodeVector(encodeVector(vector))).toEqual(vector);
+    expect(encodeVector(vector)).toBe(e.body.vector);
+    expect(() => decodeVector("@@@@")).toThrow();
+  });
+
+  it("validates embedding settings", () => {
+    expect(embedSettingsSchema.parse(DEFAULT_EMBED_SETTINGS)).toEqual(DEFAULT_EMBED_SETTINGS);
+    const config = node("config");
+    const settings = config["settings"] as { embed: unknown };
+    expect(settings.embed).toEqual(DEFAULT_EMBED_SETTINGS);
+    for (const patch of [
+      { maxPerSecond: 0 },
+      { maxPerTrack: 0 },
+      { intervalMs: 50 },
+      { minCropPx: 0 },
+      { steadyIntervalMs: 1000 },
+    ]) {
+      expect(embedSettingsSchema.safeParse({ ...DEFAULT_EMBED_SETTINGS, ...patch }).success).toBe(
+        false,
+      );
+    }
   });
 
   it("rejects invalid node messages", () => {

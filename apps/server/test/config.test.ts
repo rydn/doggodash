@@ -59,6 +59,22 @@ describe("SettingsStore", () => {
     expect(store.reset("retentionDays").retentionDays).toBe(14);
   });
 
+  it("stores identity as one row and merges partial identity and embed patches", () => {
+    const db = memoryDb();
+    const store = new SettingsStore(db, config, { now: () => 5 });
+    store.patch({ analytics: { identity: { minScore: 0.6 } } });
+    const next = store.patch({ analytics: { identity: { embed: { maxPerTrack: 10 } } } });
+    const defaults = defaultAnalyticsSettings().identity;
+    expect(next.analytics.identity).toEqual({
+      ...defaults,
+      minScore: 0.6,
+      embed: { ...defaults.embed, maxPerTrack: 10 },
+    });
+    const rows = db.db.select().from(settingsTable).all();
+    expect(rows.map((r) => r.key)).toEqual(["analytics.identity"]);
+    expect(store.reset("analytics.identity").analytics.identity).toEqual(defaults);
+  });
+
   it("ignores unknown or invalid rows", () => {
     const db = memoryDb();
     db.db

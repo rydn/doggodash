@@ -165,3 +165,13 @@ export function dogWalkFilters(
     `[${bgLabel}][dog]overlay=x='${x}':y='${y}':eval=frame[${outLabel}]`
   );
 }
+
+/** The two-dogs scene (two-dogs.ts), which takes its own options (TwoDogsOptions). */
+export const TWO_DOGS_SCENE = "two-dogs";
+
+export function isTwoDogsScene(name: string): name is typeof TWO_DOGS_SCENE {
+  return name === TWO_DOGS_SCENE;
+}
+
+/** Every scene name `--scene` accepts. */
+export const SCENE_NAMES: string[] = [...Object.keys(DOG_WALK_SCENES), TWO_DOGS_SCENE];

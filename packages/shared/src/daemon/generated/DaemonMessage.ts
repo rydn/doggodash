@@ -6,8 +6,9 @@ import type { CameraStateChange } from "./CameraStateChange.js";
 import type { Health } from "./Health.js";
 import type { Hello } from "./Hello.js";
 import type { Paused } from "./Paused.js";
+import type { TrackEmbedding } from "./TrackEmbedding.js";
 import type { TrackEnd } from "./TrackEnd.js";
 import type { TrackStart } from "./TrackStart.js";
 import type { TrackUpdate } from "./TrackUpdate.js";
 
-export type DaemonMessage = { "type": "hello" } & Hello | { "type": "track.start" } & TrackStart | { "type": "track.update" } & TrackUpdate | { "type": "track.end" } & TrackEnd | { "type": "camera.state" } & CameraStateChange | { "type": "health" } & Health | { "type": "paused" } & Paused | { "type": "audio.state" } & AudioStateChange | { "type": "bark.start" } & BarkStart | { "type": "bark.end" } & BarkEnd;
+export type DaemonMessage = { "type": "hello" } & Hello | { "type": "track.start" } & TrackStart | { "type": "track.update" } & TrackUpdate | { "type": "track.end" } & TrackEnd | { "type": "camera.state" } & CameraStateChange | { "type": "health" } & Health | { "type": "paused" } & Paused | { "type": "audio.state" } & AudioStateChange | { "type": "bark.start" } & BarkStart | { "type": "bark.end" } & BarkEnd | { "type": "track.embedding" } & TrackEmbedding;

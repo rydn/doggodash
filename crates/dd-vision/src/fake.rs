@@ -4,7 +4,8 @@
 //! detections per call, so the daemon pipeline can be tested end to end with an ffmpeg lavfi
 //! input and no model. [`FakeDetector::color_blob`] looks at the pixels instead: it finds
 //! solid-colour rectangles (a lavfi `drawbox`) and, like RF-DETR N, misses them when they are
-//! too small in its input, so tiles and crops can be tested end to end too.
+//! too small in its input, so tiles and crops can be tested end to end too;
+//! [`FakeDetector::color_blobs`] does the same for several colours at once (two dogs).
 
 use std::fmt;
 
@@ -30,8 +31,8 @@ enum Script {
     },
     /// Called with the 0-based call index.
     Generator(Generator),
-    /// Looks for blobs of one colour in the frame.
-    ColorBlob(ColorBlob),
+    /// Looks for blobs of one or more colours in the frame.
+    ColorBlob(Vec<ColorBlob>),
 }
 
 /// What [`FakeDetector::color_blob`] looks for.
@@ -139,21 +140,34 @@ impl FakeDetector {
     /// `class` with `score`, but only when it is at least `min_px_h` pixels tall in the
     /// detector's input: the size cliff of RF-DETR N, which tiles and crops work around.
     pub fn color_blob(rgb: [u8; 3], class: ObjectClass, score: f32, min_px_h: u32) -> Self {
-        Self::with_script(Script::ColorBlob(ColorBlob {
-            rgb,
-            tolerance: DEFAULT_COLOR_TOLERANCE,
-            class,
-            score,
-            min_px_h: min_px_h as usize,
-        }))
+        Self::color_blobs(&[(rgb, class)], score, min_px_h)
+    }
+
+    /// [`Self::color_blob`] for several colours at once, each with its own class: one detector
+    /// finds e.g. two differently coloured dogs. Detections follow `blobs` order, then position.
+    pub fn color_blobs(blobs: &[([u8; 3], ObjectClass)], score: f32, min_px_h: u32) -> Self {
+        Self::with_script(Script::ColorBlob(
+            blobs
+                .iter()
+                .map(|&(rgb, class)| ColorBlob {
+                    rgb,
+                    tolerance: DEFAULT_COLOR_TOLERANCE,
+                    class,
+                    score,
+                    min_px_h: min_px_h as usize,
+                })
+                .collect(),
+        ))
     }
 
     /// A [`Self::color_blob`] detector with another per-channel tolerance (no effect on the
     /// scripted detectors).
     #[must_use]
     pub fn with_color_tolerance(mut self, tolerance: u8) -> Self {
-        if let Script::ColorBlob(blob) = &mut self.script {
-            blob.tolerance = tolerance;
+        if let Script::ColorBlob(blobs) = &mut self.script {
+            for blob in blobs {
+                blob.tolerance = tolerance;
+            }
         }
         self
     }
@@ -192,7 +206,7 @@ impl fmt::Debug for FakeDetector {
                 format!("{} frames, looping: {looping}", frames.len())
             }
             Script::Generator(_) => "generator".to_owned(),
-            Script::ColorBlob(blob) => format!("{blob:?}"),
+            Script::ColorBlob(blobs) => format!("{blobs:?}"),
         };
         f.debug_struct("FakeDetector")
             .field("script", &script)
@@ -226,7 +240,7 @@ impl Detector for FakeDetector {
                     .unwrap_or_default()
             }
             Script::Generator(f) => f(call),
-            Script::ColorBlob(blob) => blob.detect(frame),
+            Script::ColorBlob(blobs) => blobs.iter().flat_map(|b| b.detect(frame)).collect(),
         };
         detections.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok(detections)
@@ -362,6 +376,48 @@ mod tests {
             strict.detect(&frame(&vec![0u8; 384 * 384 * 3], 384, 384)),
             Err(DetectError::FrameSize { .. })
         ));
+    }
+
+    #[test]
+    fn color_blobs_find_each_colour_with_its_class() {
+        const CYAN: [u8; 3] = [0, 255, 255];
+        let mut data = canvas(384, 384, &[[20, 20, 80, 80]], MAGENTA);
+        for y in 200..300 {
+            for x in 200..260 {
+                data[(y * 384 + x) * 3..][..3].copy_from_slice(&CYAN);
+            }
+        }
+        let mut d = FakeDetector::color_blobs(
+            &[(MAGENTA, ObjectClass::Dog), (CYAN, ObjectClass::Cat)],
+            0.7,
+            64,
+        );
+        let found = d.detect(&frame(&data, 384, 384)).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].class, ObjectClass::Dog);
+        assert_eq!(
+            found[0].bbox,
+            BBox::new(20.0 / 384.0, 20.0 / 384.0, 80.0 / 384.0, 80.0 / 384.0)
+        );
+        assert_eq!(found[1].class, ObjectClass::Cat);
+        assert_eq!(
+            found[1].bbox,
+            BBox::new(200.0 / 384.0, 200.0 / 384.0, 60.0 / 384.0, 100.0 / 384.0)
+        );
+        // The tolerance applies to every colour; 0 still matches the exact colours.
+        let mut strict = FakeDetector::color_blobs(
+            &[(MAGENTA, ObjectClass::Dog), (CYAN, ObjectClass::Dog)],
+            0.7,
+            64,
+        )
+        .with_color_tolerance(0);
+        assert_eq!(strict.detect(&frame(&data, 384, 384)).unwrap().len(), 2);
+        assert_eq!(
+            FakeDetector::color_blobs(&[], 0.7, 1)
+                .detect(&frame(&data, 384, 384))
+                .unwrap(),
+            NONE
+        );
     }
 
     #[test]

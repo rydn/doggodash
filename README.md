@@ -10,7 +10,9 @@ push-to-talk. Phase 2 (on-device detection and tracking of dogs, people, cats an
 Rust daemon `dd-daemon`) is implemented and waiting for its real-camera soak. Phase 3 (bark
 detection: YAMNet on each camera's audio, bark episodes attributed to dog tracks, a labelling
 page for the evaluation) is implemented and tested on synthetic audio; it waits for a labelled
-sample of real barks.
+sample of real barks. Phase 4 (dog identity from DINOv2-S embeddings of labelled crops, activity,
+playing and zone visits) is implemented and tested on a synthetic two-dog scene; it waits for the
+user's labels and a held-out week ([`docs/identity.md`](docs/identity.md)).
 
 ## Layout
 
@@ -19,8 +21,8 @@ sample of real barks.
 | `apps/server`, `apps/web` | Node (Fastify) server and React web app. |
 | `packages/shared` | `@doggodash/shared`: config schemas and loaders, API contracts (zod), daemon protocol types, `redact()`. |
 | `packages/db` | Drizzle schema and migrations (SQLite); see its README. |
-| `crates/dd-*` | Rust analytics daemon `dd-daemon` and its libraries `dd-ingest` (frames and audio through ffmpeg), `dd-vision` (RF-DETR, tracking) and `dd-audio` (log-mel, YAMNet, bark episodes). |
-| `tools/` | Camera probe, synthetic cameras (`fake-camera`), the RF-DETR and YAMNet ONNX exports, the audio reference and fixtures, and the bark-head trainer (Python, uv). |
+| `crates/dd-*` | Rust analytics daemon `dd-daemon` and its libraries `dd-ingest` (frames and audio through ffmpeg), `dd-vision` (RF-DETR, tracking, DINOv2 embeddings) and `dd-audio` (log-mel, YAMNet, bark episodes). |
+| `tools/` | Camera probe, synthetic cameras (`fake-camera`), the RF-DETR, YAMNet and DINOv2-S ONNX exports, the audio reference and fixtures, and the bark-head and posture-head trainers (Python, uv). |
 | `spikes/` | Phase 0 experiments; each has a README and a committed `results.md`. |
 | `models/` | `MODELS.md` (source, licence, sha256); `.onnx` files are gitignored. |
 | `config/` | Example and dev configs; your `*.local.yaml` files are gitignored. |

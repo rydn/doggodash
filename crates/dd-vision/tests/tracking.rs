@@ -1528,3 +1528,100 @@ fn stale_frames_are_dropped_and_late_ones_clamped() {
     assert_eq!(cam.ended().len(), 1);
     assert_well_formed(&cam.events);
 }
+
+/// Body length of the test boxes in x, in normalised width: 0.12 wide at a 16:9 frame is
+/// 0.12 * 16/9 of the height, longer than the 0.2 height, so 1 body length per second is
+/// 0.12 of the width per second.
+const BODY_X: f64 = 0.12;
+
+/// The speed of the last sample of the only track after it walked at `bl_per_s` for
+/// `seconds` at `fps` frames per second.
+fn walked_speed(bl_per_s: f64, seconds: f64, fps: i64) -> f64 {
+    let mut cam = Cam::new();
+    let step = bl_per_s * BODY_X / fps as f64;
+    #[allow(clippy::cast_possible_truncation)] // a few seconds of frames
+    let frames = (seconds * fps as f64).round() as i32;
+    for i in 0..=frames {
+        cam.now = T0 + i64::from(i) * 1_000 / fps;
+        cam.frame(&[dog(0.02 + step * f64::from(i), 0.4)]);
+    }
+    let events = cam.tracker.end_all(EndReason::Shutdown);
+    cam.record(events);
+    let id = cam.started()[0].0;
+    cam.samples(id).last().expect("sample").speed
+}
+
+#[test]
+fn speed_is_in_body_lengths_per_second() {
+    // 3 BL/s moves a box most of its own width per frame at 5 fps, too far to match: 10 fps.
+    for (bl, fps) in [(0.5, 5), (1.0, 5), (3.0, 10)] {
+        let speed = walked_speed(bl, 2.0, fps);
+        assert!(
+            (speed - bl).abs() <= bl * 0.1,
+            "{bl} BL/s measured as {speed}"
+        );
+    }
+}
+
+#[test]
+fn a_still_box_has_no_speed_and_the_first_sample_is_zero() {
+    assert!(walked_speed(0.0, 3.0, 5) < 0.05);
+    let mut cam = Cam::new();
+    cam.frame(&[dog(walk_x(0), 0.4)]);
+    cam.frame(&[dog(walk_x(1), 0.4)]);
+    let first = match &cam.frame(&[dog(walk_x(2), 0.4)])[0] {
+        TrackEvent::Started { first, .. } => *first,
+        other => panic!("expected Started, got {other:?}"),
+    };
+    assert!(first.speed < 1e-9, "{}", first.speed);
+}
+
+#[test]
+fn max_speed_is_the_highest_sample_speed_of_the_track() {
+    let mut cam = Cam::new();
+    // Walk at 1 BL/s then run at 3 BL/s.
+    let mut x = 0.05;
+    for i in 0..30 {
+        x += if i < 15 { 0.024 } else { 0.072 } * 0.5;
+        cam.frame(&[dog(x * 2.0, 0.4)]);
+    }
+    let events = cam.tracker.end_all(EndReason::Shutdown);
+    cam.record(events);
+    let stats = cam.stats()[0];
+    assert!(stats.max_speed > 1.5, "{}", stats.max_speed);
+    let id = cam.started()[0].0;
+    let top = cam
+        .samples(id)
+        .iter()
+        .map(|s| s.speed)
+        .fold(0.0_f64, f64::max);
+    assert!(stats.max_speed >= top - 1e-9);
+}
+
+#[test]
+fn a_view_change_does_not_spike_the_speed() {
+    // 1 BL/s at 5 fps from the substream, a tile pass with a tighter box once a second.
+    let mut cam = Cam::new();
+    for i in 0..35_i32 {
+        let x = 0.05 + BODY_X * f64::from(i) * 0.2;
+        if i % 5 == 4 {
+            let tight = Observation {
+                class: Class::Dog,
+                bbox: BBox::new(x + 0.005, 0.41, 0.11, 0.18),
+                score: 0.9,
+            };
+            cam.view(&[tight], View::tile());
+        } else {
+            cam.view(&[dog(x, 0.4)], View::sub());
+        }
+    }
+    let events = cam.tracker.end_all(EndReason::Shutdown);
+    cam.record(events);
+    let id = cam.started()[0].0;
+    let samples = cam.samples(id);
+    assert!(samples.len() > 5);
+    for sample in &samples {
+        assert!(sample.speed < 1.5, "spiked to {} BL/s", sample.speed);
+    }
+    assert!(cam.stats()[0].max_speed < 1.5);
+}

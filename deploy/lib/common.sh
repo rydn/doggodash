@@ -127,6 +127,10 @@ rfdetr_n_sha256() { shared_sha256 "$1" RFDETR_N_SHA256; }
 # analytics.audio_model by default (the same value as models/MODELS.md and the example config).
 yamnet_sha256() { shared_sha256 "$1" YAMNET_SHA256; }
 
+# dinov2_s_sha256 <repo>: DINOV2_S_SHA256 from packages/shared, the hash the server expects of
+# analytics.embed_model by default (the same value as models/MODELS.md and the example config).
+dinov2_s_sha256() { shared_sha256 "$1" DINOV2_S_SHA256; }
+
 # optional_model_source <src> <dest> <sha256> <required 0|1> <what is missing without it>
 # Prints the file to install at dest: nothing when dest already holds that sha256, or when src
 # is missing and not required (a warning says what stays off). A src with another sha256 is

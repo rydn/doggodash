@@ -53,6 +53,8 @@ pub struct Sample {
     pub score: f64,
     /// Whether the track was stationary at that time.
     pub stationary: bool,
+    /// Smoothed speed in body lengths per second (0 for the first observation of a track).
+    pub speed: f64,
 }
 
 /// Summary of a track, sent when it ends.
@@ -72,6 +74,8 @@ pub struct TrackStats {
     pub stationary_ms: i64,
     /// Time spent moving between the first and the last detection.
     pub moving_ms: i64,
+    /// Highest smoothed speed of any detection, in body lengths per second.
+    pub max_speed: f64,
 }
 
 /// Detections of a track per source.
@@ -237,6 +241,7 @@ pub(crate) struct StatsAcc {
     best: Sample,
     stationary_ms: i64,
     moving_ms: i64,
+    max_speed: f64,
 }
 
 impl StatsAcc {
@@ -254,6 +259,7 @@ impl StatsAcc {
             best: first,
             stationary_ms: 0,
             moving_ms: 0,
+            max_speed: first.speed,
         }
     }
 
@@ -272,6 +278,9 @@ impl StatsAcc {
         *bin = bin.saturating_add(1);
         if sample.score > self.best.score {
             self.best = sample;
+        }
+        if sample.speed.is_finite() {
+            self.max_speed = self.max_speed.max(sample.speed);
         }
         let elapsed = elapsed_ms.max(0);
         if was_stationary {
@@ -303,6 +312,7 @@ impl StatsAcc {
             hits_by_source: self.by_source,
             stationary_ms: self.stationary_ms,
             moving_ms: self.moving_ms,
+            max_speed: self.max_speed,
         }
     }
 
@@ -340,6 +350,7 @@ mod tests {
             bbox: BBox::new(0.1, 0.1, 0.1, 0.1),
             score,
             stationary,
+            speed: 0.0,
         }
     }
 

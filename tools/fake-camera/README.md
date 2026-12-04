@@ -55,6 +55,35 @@ the frame height; `apps/server/test/real/results-phase2b.md`), so only the main-
 crop pass finds it. `--dog-height F` (or `dogWalk.heightFraction`) sets the dog's height as a
 fraction of the frame height, `0 < F <= 1`, for either scene.
 
+## Two-dogs scene
+
+```sh
+pnpm fake-camera --light --scene two-dogs                 # fake-1: two dogs on the lawn
+pnpm fake-camera --light --scene two-dogs --ir-after 120  # greyscale (IR mode) after 120 s
+```
+
+For identity and activity tests (phase 4): the same public-domain photo twice, dog A as it is and
+dog B mirrored and recoloured (`hflip,hue=h=180:s=0.7`, a blue-grey dog), each about 30% of the
+frame height (0.305, see `src/two-dogs.ts` for why). The cycle is 60 s of Unix time, so a test
+knows where each dog is without labels: `twoDogsAt(Date.now())`, `dogX("A", secondsIn)`,
+`dogAtX(unixMs, x)`, `dogSpeed`, `boxOverlap` (`src/two-dogs.ts`). Positions are the dog's centre as
+a fraction of the frame width; BL is a dog's box width (about 0.217 W).
+
+| Seconds | A | B |
+| --- | --- | --- |
+| 0-4 | walks in from the left (0.44 BL/s) | walks in from the right |
+| 4-10 | stands, 1.25 BL left of B | stands |
+| 10-22 | plays: +-0.6 BL at 1.25 Hz, opposite phase to B (relative speed up to 9 BL/s, boxes never touch) | the same, mirrored |
+| 22-40 | rests centre-left (0.26 W) | walks right at 0.35 BL/s, leaves at ~27 s, back in from the right at 34 s |
+| 40-46 | runs back and forth in the left third (2.6 BL/s) | runs back and forth in the right third |
+| 46-46.5 | runs out left | runs out right |
+| 46.5-60 | absent | absent |
+
+`--ir-after S` (or `twoDogs: { image, irAfterS }`) turns the whole picture greyscale S seconds after
+the cameras are built (`hue=s=0`), like a camera's IR mode. `apps/server/test/real/two-dogs-check.py`
+checks offline, on synthetic frames only, that RF-DETR N finds both dogs in colour and in greyscale
+at poses along this timeline.
+
 The photo is not committed. It is fetched once into `.dev-data/fixtures/dog.jpg` (gitignored) and
 checked against a pinned sha256 (`src/fixtures.ts`); offline or on a mismatch the scene tests skip
 and `--scene` exits with the reason.
@@ -133,6 +162,6 @@ const onvif = await startOnvifServer({ camera: fakeCameras()[0]!, rtspPort: 1855
 // ... onvif 1.1.1 against 127.0.0.1:onvif.port, then: await onvif.close();
 ```
 
-`startFakeCamera({ ports, runDir, dogWalk: { image, scene?, heightFraction? } })` starts everything (go2rtc and ffmpeg needed); pass other
+`startFakeCamera({ ports, runDir, dogWalk: { image, scene?, heightFraction? } })` (or `twoDogs: { image, cameras?, irAfterS? }`) starts everything (go2rtc and ffmpeg needed); pass other
 ports to run beside a `pnpm fake-camera`. `pnpm --filter @doggodash/fake-camera test` runs the
 unit tests; `RUN_INT=1` adds the end-to-end test with go2rtc and ffmpeg.

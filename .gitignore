@@ -32,3 +32,6 @@ __pycache__/
 
 # Trained on the user's own labelled audio; never committed
 models/bark-head*.json
+
+# Trained on the user's own labelled crops; never committed
+models/posture-head*.json

@@ -45,6 +45,7 @@ fn config(paused: bool, pose: CameraPose) -> ConfigUpdate {
             tile_fps: 1.0,
             crop_fps: 5.0,
             audio: dd_daemon::protocol::AudioSettings::default(),
+            embed: dd_daemon::protocol::EmbedSettings::default(),
             spool_max_mb: 256,
             spool_max_age_days: 7,
         },

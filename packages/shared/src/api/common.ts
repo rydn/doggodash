@@ -70,7 +70,7 @@ export function pageQuerySchema(defaultLimit: number, maxLimit: number) {
   });
 }
 
-export type HttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /**
  * One API route. `path` uses Fastify syntax (`:param`); `params`, `query` and `body` validate

@@ -17,9 +17,12 @@ import { type LabelSearch, parseLabelSearch } from "./pages/audio-label/label-ma
 import { LoginPage } from "./pages/auth/LoginPage.js";
 import { SetupPage } from "./pages/auth/SetupPage.js";
 import { CameraPage } from "./pages/camera/CameraPage.js";
+import { DogsPage } from "./pages/dogs/index.js";
 import { type EventsSearch, parseEventsSearch } from "./pages/events/filters.js";
 import { EventsPage } from "./pages/events/index.js";
 import { HealthPage } from "./pages/health/index.js";
+import { IdentityLabelPage } from "./pages/identity-label/index.js";
+import { IdentityReviewPage } from "./pages/identity-review/index.js";
 import { LivePage } from "./pages/live/LivePage.js";
 import { SettingsPage } from "./pages/settings/index.js";
 import { StoragePage } from "./pages/storage/index.js";
@@ -118,6 +121,24 @@ export const audioLabelRoute = createRoute({
   },
 });
 
+const dogsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/dogs",
+  component: DogsPage,
+});
+
+const identityLabelRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/identity/label",
+  component: IdentityLabelPage,
+});
+
+const identityReviewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/identity/review",
+  component: IdentityReviewPage,
+});
+
 const storageRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/storage",
@@ -145,6 +166,9 @@ const routeTree = rootRoute.addChildren([
     timelineRoute,
     eventsRoute,
     audioLabelRoute,
+    dogsRoute,
+    identityLabelRoute,
+    identityReviewRoute,
     storageRoute,
     healthRoute,
     settingsRoute,

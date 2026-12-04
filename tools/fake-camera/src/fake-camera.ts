@@ -18,6 +18,7 @@ import {
   fakeCameras,
   streamKindOf,
   streamName,
+  type TwoDogsOptions,
 } from "./cameras.js";
 import { startControlServer } from "./control.js";
 import { type Fault, FaultController } from "./faults.js";
@@ -50,6 +51,11 @@ export interface FakeCameraOptions {
    * (fixtures.ts), on fake-1 unless `cameras`; `heightFraction` resizes the dog.
    */
   dogWalk?: DogWalkOptions;
+  /**
+   * The two-dogs scene (two-dogs.ts) with this photo, on fake-1 unless `cameras`; `irAfterS`
+   * turns the picture greyscale that many seconds after start. Wins over `dogWalk`.
+   */
+  twoDogs?: TwoDogsOptions;
   /** Audio scene of every camera: "tone" (default) or "barks" (audio-scenes.ts). */
   audio?: AudioScene;
   log?: (line: string) => void;
@@ -136,6 +142,7 @@ export async function startFakeCamera(options: FakeCameraOptions = {}): Promise<
     light: options.light ?? false,
     ports,
     ...(options.dogWalk ? { dogWalk: options.dogWalk } : {}),
+    ...(options.twoDogs ? { twoDogs: options.twoDogs } : {}),
     ...(options.audio ? { audio: options.audio } : {}),
   });
   const go2rtcBin =

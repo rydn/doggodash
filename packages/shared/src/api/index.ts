@@ -1,21 +1,25 @@
 // API contracts shared by apps/server and apps/web. Browser safe: zod only, no node: imports.
+import { activityRoutes } from "./activity.js";
 import { analyticsRoutes } from "./analytics.js";
 import { audioRoutes } from "./audio.js";
 import { authRoutes } from "./auth.js";
 import { cameraRoutes } from "./cameras.js";
 import { eventRoutes } from "./events.js";
+import { identityRoutes } from "./identity.js";
 import { liveRoutes } from "./live.js";
 import { ptzRoutes } from "./ptz.js";
 import { recordingRoutes } from "./recordings.js";
 import { storageRoutes } from "./storage.js";
 import { systemRoutes } from "./system.js";
 
+export * from "./activity.js";
 export * from "./analytics.js";
 export * from "./audio.js";
 export * from "./auth.js";
 export * from "./cameras.js";
 export * from "./common.js";
 export * from "./events.js";
+export * from "./identity.js";
 export * from "./live.js";
 export * from "./ptz.js";
 export * from "./recordings.js";
@@ -34,4 +38,6 @@ export const apiRoutes = {
   events: eventRoutes,
   analytics: analyticsRoutes,
   audio: audioRoutes,
+  identity: identityRoutes,
+  activity: activityRoutes,
 } as const;

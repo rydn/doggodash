@@ -70,6 +70,8 @@ nix = { version = "0.32.0", default-features = false, features = ["resource"] }
 memory-stats = "1.2.0"
 # Real-FFT for the log-mel front end in dd-audio.
 realfft = "3.5.1"
+# Embedding vectors on the wire (protocol v4); 0.22 is the copy axum already pulls in.
+base64 = "0.22.1"
 
 # Test-only. tokio-tungstenite stays on axum's minor so the graph has one copy.
 tempfile = "3.27.0"

@@ -32,8 +32,12 @@ export interface EventsSearch {
   zone?: number;
   /** Seconds. */
   minDuration?: number;
+  /** Tracks tab: a dog (id), or the effective identities "not_ours" / "unknown". */
+  dog?: number | "not_ours" | "unknown";
   /** The track whose detail drawer is open. */
   track?: number;
+  /** The drawer was opened from the blind review: hide the model's identity guesses. */
+  blind?: true;
   /** Barks tab: episode kind, attribution and review filters. */
   kind?: BarkKind;
   attribution?: BarkAttribution;
@@ -43,7 +47,7 @@ export interface EventsSearch {
 }
 
 /** Keys that open a drawer rather than filter the list. */
-const DRAWER_KEYS = ["track", "episode"] as const;
+const DRAWER_KEYS = ["track", "episode", "blind"] as const;
 
 export type EventsSearchPatch = { [K in keyof EventsSearch]?: EventsSearch[K] | undefined };
 
@@ -85,8 +89,14 @@ export function parseEventsSearch(search: Record<string, unknown>): EventsSearch
   if (zone !== undefined && out.camera !== undefined) out.zone = zone;
   const minDuration = positiveInt(search["minDuration"]);
   if (minDuration !== undefined) out.minDuration = minDuration;
+  const dogId = positiveInt(search["dog"]);
+  if (dogId !== undefined) out.dog = dogId;
+  else if (search["dog"] === "not_ours" || search["dog"] === "unknown") out.dog = search["dog"];
   const track = positiveInt(search["track"]);
-  if (track !== undefined) out.track = track;
+  if (track !== undefined) {
+    out.track = track;
+    if (search["blind"] === true || search["blind"] === "true") out.blind = true;
+  }
   const kind = barkKindSchema.safeParse(search["kind"]);
   if (kind.success) out.kind = kind.data;
   const attribution = barkAttributionSchema.safeParse(search["attribution"]);
@@ -126,7 +136,7 @@ export function isFiltered(search: EventsSearch, tab: EventsTab): boolean {
   const keys: readonly (keyof EventsSearch)[] =
     tab === "barks"
       ? ["camera", "from", "to", "kind", "attribution", "review"]
-      : ["camera", "class", "from", "to", "zone", "minDuration"];
+      : ["camera", "class", "from", "to", "zone", "minDuration", "dog"];
   return keys.some((k) => search[k] !== undefined);
 }
 
@@ -155,6 +165,8 @@ export type TrackFilterQuery = {
   to?: number;
   zoneId?: number;
   minDurationMs?: number;
+  dogId?: number;
+  identity?: "not_ours" | "unknown";
 };
 
 /** The track list query of the filters, or why they select nothing. */
@@ -170,6 +182,8 @@ export function trackFilterQuery(
   if (days.to !== undefined) query.to = days.to;
   if (search.zone !== undefined && search.camera !== undefined) query.zoneId = search.zone;
   if (search.minDuration !== undefined) query.minDurationMs = search.minDuration * 1000;
+  if (typeof search.dog === "number") query.dogId = search.dog;
+  else if (search.dog !== undefined) query.identity = search.dog;
   return { ok: true, query };
 }
 

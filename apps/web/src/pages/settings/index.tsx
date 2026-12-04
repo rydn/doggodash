@@ -14,6 +14,7 @@ import { ApiError, apiRequest, errorMessage } from "../../api/client.js";
 import { queryKeys } from "../../api/keys.js";
 import common from "../storage/Storage.module.css";
 import { AnalyticsFields, analyticsPatch, analyticsProblem } from "./AnalyticsFields.js";
+import { IdentityFields, identityPatch, identityProblem } from "./IdentityFields.js";
 import styles from "./Settings.module.css";
 
 export const settingsQuery = () =>
@@ -34,7 +35,8 @@ export function settingsPatch(current: Settings, next: Settings): SettingsPatch 
   }
   if (Object.keys(notify).length > 0) patch.notify = notify;
   const analytics = analyticsPatch(current.analytics, next.analytics);
-  if (analytics) patch.analytics = analytics;
+  const identity = identityPatch(current.analytics.identity, next.analytics.identity);
+  if (analytics || identity) patch.analytics = { ...analytics, ...(identity && { identity }) };
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
@@ -86,7 +88,7 @@ function SettingsForm({ current }: { current: Settings }) {
   const [draft, setDraft] = useState<Settings>(current);
   useEffect(() => setDraft(current), [current]);
   const patch = settingsPatch(current, draft);
-  const problem = analyticsProblem(draft.analytics);
+  const problem = identityProblem(draft.analytics.identity) ?? analyticsProblem(draft.analytics);
 
   const save = useMutation({
     mutationFn: (body: SettingsPatch) => apiRequest(apiRoutes.system.patchSettings, { body }),
@@ -152,6 +154,12 @@ function SettingsForm({ current }: { current: Settings }) {
       <AnalyticsFields
         value={draft.analytics}
         onChange={(analytics) => setDraft((d) => ({ ...d, analytics }))}
+      />
+      <IdentityFields
+        value={draft.analytics.identity}
+        onChange={(identity) =>
+          setDraft((d) => ({ ...d, analytics: { ...d.analytics, identity } }))
+        }
       />
       {problem && (
         <p role="alert" className={common["error"]}>

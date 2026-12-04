@@ -64,6 +64,17 @@ function insertTrack(handle: Handle) {
     .get();
 }
 
+/** A track row written with the phase-2 columns only (drizzle would name every schema column). */
+function insertPhase2Track(handle: Handle) {
+  handle.sqlite
+    .prepare(
+      `INSERT INTO tracks (uuid, camera_id, class, boot_id, start_ms, last_seen_ms, max_score,
+         best_ts_ms, best_x, best_y, best_w, best_h, created_ms)
+       VALUES (?, 'fake-1', 'dog', 'boot-1', ?, ?, 0.8, ?, 0.2, 0.3, 0.1, 0.2, ?)`,
+    )
+    .run(crypto.randomUUID(), NOW, NOW, NOW, NOW);
+}
+
 function insertLabel(handle: Handle, overrides: Partial<typeof audioLabels.$inferInsert> = {}) {
   return handle.db
     .insert(audioLabels)
@@ -348,7 +359,7 @@ describe("upgrading a phase-2 database", () => {
     const phase2 = openDb(file);
     migrateWithBackup(phase2, backups, { migrationsFolder: migrationsPrefix(dir, 2) });
     seedCamera(phase2);
-    insertTrack(phase2);
+    insertPhase2Track(phase2);
     phase2.sqlite
       .prepare(
         "INSERT INTO detection_settings (camera_id, enabled, overrides, updated_ms) VALUES ('fake-1', 1, '{\"threshold\":0.8}', ?)",
@@ -368,7 +379,11 @@ describe("upgrading a phase-2 database", () => {
       expect(result.applied).toBeGreaterThanOrEqual(1);
       expect(result.backupFile).not.toBeNull();
       expect(pendingMigrations(handle)).toBe(0);
-      expect(dump(handle)).toEqual(before);
+      // Later migrations add nullable columns (0003: tracks.max_speed); the old values stay.
+      const after = dump(handle).map((rows) =>
+        (rows as Record<string, unknown>[]).map(({ max_speed: _added, ...row }) => row),
+      );
+      expect(after).toEqual(before);
       expect(handle.sqlite.pragma("foreign_key_check")).toEqual([]);
       // The new tables work against the old rows.
       const ep = insertEpisode(handle, { trackId: 1 });

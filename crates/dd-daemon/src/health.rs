@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::embed::EmbedMonitor;
 use crate::protocol::{
     ActiveEp, AudioHealth, CameraHealth, CameraState, CameraStatus, CoremlState, EpStatus, Health,
     MainHealth, MainState, SpoolHealth,
@@ -103,6 +104,8 @@ struct Inner {
     /// Audio health per camera, as the `dd-audio` thread last published it. Empty when the
     /// daemon has no audio config, so every camera reports `audio: null`.
     audio: HashMap<String, AudioHealth>,
+    /// The embedder's counters; `None` without an embedder config (`embed: null`).
+    embed: Option<Arc<EmbedMonitor>>,
 }
 
 /// Shared between the pipeline (writer), the hub (reports) and the HTTP health route.
@@ -139,6 +142,7 @@ impl HealthState {
                 previous_ms: None,
                 last: None,
                 audio: HashMap::new(),
+                embed: None,
             })),
             boot_id,
             started_ms,
@@ -169,6 +173,11 @@ impl HealthState {
     /// Replaces the audio health of every camera (from the `dd-audio` thread).
     pub fn set_audio(&self, audio: HashMap<String, AudioHealth>) {
         self.lock().audio = audio;
+    }
+
+    /// Reports the embedder's state and counters as `health.embed`.
+    pub fn set_embed(&self, monitor: Arc<EmbedMonitor>) {
+        self.lock().embed = Some(monitor);
     }
 
     /// One camera's audio health, `None` without audio config (or before the first publish).
@@ -254,6 +263,7 @@ impl HealthState {
             ep: inner.ep.clone(),
             rss_bytes: rss_bytes(),
             spool,
+            embed: inner.embed.as_ref().map(|m| m.health()),
         };
         inner.previous = previous;
         inner.previous_main = previous_main;

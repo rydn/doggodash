@@ -43,11 +43,13 @@ use uuid::Uuid;
 use crate::config::{
     camera_zones, classes, filter_settings, main_sampler_config, sampler_config, track_class,
 };
+use crate::embed::{EmbedLink, EmbedOut, EmbedScheduler, Offer, TokenBucket};
 use crate::health::{CameraSnapshot, HealthState, INFER_WINDOW, MainSnapshot, ep_status};
 use crate::protocol::{
     BestSample, CameraConfig, CameraState, CameraStateChange, ConfigUpdate, DaemonMessage,
-    DetectionSettings, EndReason, MainState, Pause, Paused, Pose, Resume, Sample, TrackClass,
-    TrackEnd, TrackHits, TrackStart, TrackStats, TrackUpdate, ZoneEvent, ZoneEventKind, clamp_box,
+    DetectionSettings, EmbedSource, EndReason, MainState, Pause, Paused, Pose, Resume, Sample,
+    TrackClass, TrackEnd, TrackHits, TrackStart, TrackStats, TrackUpdate, ZoneEvent, ZoneEventKind,
+    clamp_box,
 };
 use crate::server::HubIn;
 use crate::smalldog::{Governor, PassError, Passes, SmallDog, to_detector_box, to_track_box};
@@ -92,6 +94,8 @@ pub struct PipelineOptions {
     pub main_on_cpu: bool,
     pub timing: SupervisorTiming,
     pub tracker: TrackerConfig,
+    /// The embed thread's queue; `None` keeps identity embeddings off.
+    pub embed: Option<EmbedLink>,
 }
 
 impl PipelineOptions {
@@ -102,7 +106,15 @@ impl PipelineOptions {
             main_on_cpu: false,
             timing: SupervisorTiming::default(),
             tracker: TrackerConfig::default(),
+            embed: None,
         }
+    }
+
+    /// Offers the cameras' dog crops to the embed thread.
+    #[must_use]
+    pub fn with_embed(mut self, link: EmbedLink) -> Self {
+        self.embed = Some(link);
+        self
     }
 
     /// Adds the main stream input.
@@ -359,6 +371,8 @@ struct Cam {
     inferred: u64,
     infer_ms: Vec<f64>,
     infer_next: usize,
+    /// Which of the camera's dog tracks are due for an identity embedding.
+    embed: EmbedScheduler,
 }
 
 fn pose_of(config: &CameraConfig) -> track::Pose {
@@ -399,6 +413,17 @@ fn proto_sample(s: &track::Sample) -> Sample {
         bbox: proto_box(s.bbox),
         score: s.score as f32,
         stationary: s.stationary,
+        speed: proto_speed(s.speed),
+    }
+}
+
+/// A tracker speed (body lengths per second) on the wire: finite, `0..=50`.
+#[allow(clippy::cast_possible_truncation)]
+fn proto_speed(v: f64) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 50.0) as f32
+    } else {
+        0.0
     }
 }
 
@@ -445,6 +470,7 @@ impl Cam {
             inferred: 0,
             infer_ms: Vec::with_capacity(INFER_WINDOW),
             infer_next: 0,
+            embed: EmbedScheduler::default(),
             config,
         }
     }
@@ -589,6 +615,7 @@ impl Cam {
                     stats,
                     best,
                 } => {
+                    self.embed.forget(track_id);
                     if let Some(i) = self.pending.iter().position(|(id, _)| *id == track_id) {
                         let (_, p) = self.pending.swap_remove(i);
                         if !p.is_empty() {
@@ -616,6 +643,43 @@ impl Cam {
                 outbox.emit(update(*track_id, batch));
             }
         }
+    }
+
+    /// Offers the frame's fresh dog tracks to the embed scheduler (after a tracker update).
+    fn offer_embed(
+        &mut self,
+        frame: &Rgb24Frame<'_>,
+        ts: i64,
+        source: EmbedSource,
+        observations: &[Observation<ObjectClass>],
+        embed: Option<&mut EmbedOut>,
+    ) {
+        let Some(out) = embed else {
+            return;
+        };
+        if !self.settings.embed.enabled {
+            return;
+        }
+        let tracks: Vec<_> = self
+            .tracker
+            .tracks()
+            .filter(|t| self.is_dog(t.class))
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        let offer = Offer {
+            camera_id: &self.config.camera_id,
+            frame,
+            ts_ms: ts,
+            source,
+            main_running: self.main.ingest.is_some(),
+            moving: self.config.pose.moving,
+            settings: &self.settings.embed,
+            tracks: &tracks,
+            observations,
+        };
+        self.embed.offer(&offer, out);
     }
 
     fn pending_for(&mut self, track_id: Uuid) -> &mut PendingUpdate {
@@ -663,6 +727,7 @@ fn track_end(
                 tile: stats.hits_by_source.tile,
                 crop: stats.hits_by_source.crop,
             },
+            max_speed: proto_speed(stats.max_speed),
         },
         best: BestSample {
             ts_ms: ts(best.ts_ms),
@@ -686,6 +751,7 @@ fn main_passes(
     passes: &mut Passes,
     governor: &Governor,
     outbox: &Outbox,
+    embed: &mut Option<EmbedOut>,
     frame: &Frame,
 ) -> Result<(), PassError> {
     let canvas = Rgb24Frame::new(frame.width, frame.height, &frame.data)?;
@@ -706,6 +772,13 @@ fn main_passes(
             let observations = cam.observations(&detections);
             let events = cam.tracker.update_view(ts, &observations, View::tile());
             cam.emit_events(events, ts, outbox);
+            cam.offer_embed(
+                &canvas,
+                ts,
+                EmbedSource::Main,
+                &observations,
+                embed.as_mut(),
+            );
             // A small dog found by this pass is cropped from the next frame on.
             cam.main.small.refresh(ts, cam.tracker.tracks(), is_dog);
         } else {
@@ -733,6 +806,13 @@ fn main_passes(
             .tracker
             .update_view(ts, &observations, View::crop(region));
         cam.emit_events(events, ts, outbox);
+        cam.offer_embed(
+            &canvas,
+            ts,
+            EmbedSource::Main,
+            &observations,
+            embed.as_mut(),
+        );
     }
     cam.main.small.refresh(ts, cam.tracker.tracks(), is_dog);
     Ok(())
@@ -758,6 +838,8 @@ struct Worker {
     /// The thread's busy ratio: sheds tile passes, then crops.
     governor: Governor,
     passes: Passes,
+    /// The embed queue and the daemon-wide rate cap; `None` without an embedder.
+    embed: Option<EmbedOut>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -778,6 +860,11 @@ impl Worker {
             Ok(d) => (Some(d), None),
             Err(e) => (None, Some(e)),
         };
+        let embed = options.embed.clone().map(|link| EmbedOut {
+            link,
+            bucket: TokenBucket::default(),
+            max_per_second: crate::protocol::EmbedSettings::default().max_per_second,
+        });
         Self {
             cams: Vec::new(),
             detector,
@@ -794,6 +881,7 @@ impl Worker {
             coreml: false,
             governor: Governor::new(),
             passes: Passes::new(),
+            embed,
         }
     }
 
@@ -1042,6 +1130,10 @@ impl Worker {
                 .position(|id| id == c.id())
                 .unwrap_or(usize::MAX)
         });
+        if let Some(embed) = &mut self.embed {
+            embed.max_per_second = global.embed.max_per_second;
+            embed.link.monitor().set_enabled(global.embed.enabled);
+        }
         self.settings = Some(global);
         self.next = 0;
     }
@@ -1347,9 +1439,9 @@ impl Worker {
             {
                 let started = Instant::now();
                 let result = Rgb24Frame::new(frame.width, frame.height, &frame.data)
-                    .and_then(|rgb| detector.detect(&rgb));
+                    .and_then(|rgb| detector.detect(&rgb).map(|d| (rgb, d)));
                 match result {
-                    Ok(detections) => {
+                    Ok((rgb, detections)) => {
                         cam.record_infer(started.elapsed().as_secs_f64() * 1000.0);
                         let observations = cam.observations(&detections);
                         // With the main stream searched, small tracks are not missed by the sub.
@@ -1360,6 +1452,13 @@ impl Worker {
                         };
                         let events = cam.tracker.update_view(frame.ts_ms, &observations, view);
                         cam.emit_events(events, frame.ts_ms, &self.outbox);
+                        cam.offer_embed(
+                            &rgb,
+                            frame.ts_ms,
+                            EmbedSource::Sub,
+                            &observations,
+                            self.embed.as_mut(),
+                        );
                     }
                     Err(e) => {
                         self.detect_errors += 1;
@@ -1401,6 +1500,7 @@ impl Worker {
                 &mut self.passes,
                 &self.governor,
                 &self.outbox,
+                &mut self.embed,
                 &frame,
             ) {
                 self.detect_errors += 1;
@@ -1424,7 +1524,23 @@ impl Worker {
             self.stop_main(i);
             self.stop_ingest(i);
         }
+        // The embed thread drains its queue and exits once this was the last link.
+        self.embed = None;
+        self.options.embed = None;
         self.publish();
         tracing::info!("pipeline stopped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proto_speed;
+
+    #[test]
+    fn speeds_are_clamped_to_the_wire_range() {
+        assert!((proto_speed(1.5) - 1.5).abs() < f32::EPSILON);
+        assert!(proto_speed(-1.0).abs() < f32::EPSILON);
+        assert!((proto_speed(120.0) - 50.0).abs() < f32::EPSILON);
+        assert!(proto_speed(f64::NAN).abs() < f32::EPSILON);
     }
 }

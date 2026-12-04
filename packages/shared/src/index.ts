@@ -21,6 +21,7 @@ export {
   ALLOWED_CLIENTS,
   type AllowedClient,
   DEFAULT_SERVER_CONFIG_PATH,
+  DINOV2_S_SHA256,
   EXAMPLE_SERVER_CONFIG_PATH,
   loadServerConfig,
   NTFY_TOKEN_ENV,

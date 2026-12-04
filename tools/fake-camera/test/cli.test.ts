@@ -21,7 +21,9 @@ describe("fake-camera CLI arguments", () => {
 
   it("refuses an unknown scene, naming the known ones", async () => {
     expect(await main(["--scene", "cat-walk"])).toBe(2);
-    expect(printed(errors)).toMatch(/unknown --scene cat-walk \(known: dog-walk, dog-walk-small\)/);
+    expect(printed(errors)).toMatch(
+      /unknown --scene cat-walk \(known: dog-walk, dog-walk-small, two-dogs\)/,
+    );
   });
 
   it("lists --audio in the help and refuses an unknown one, naming the known ones", async () => {

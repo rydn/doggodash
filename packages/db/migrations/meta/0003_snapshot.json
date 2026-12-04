@@ -1,0 +1,3711 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "045b7b33-95c9-49c0-ad10-0967d33418a9",
+  "prevId": "e3c083cb-384c-44d5-975f-4f7c5d268429",
+  "tables": {
+    "activity_segments": {
+      "name": "activity_segments",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "track_id": {
+          "name": "track_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "preset_id": {
+          "name": "preset_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "dog_id": {
+          "name": "dog_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "posture": {
+          "name": "posture",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "mean_speed": {
+          "name": "mean_speed",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "samples": {
+          "name": "samples",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "activity_segments_track_start": {
+          "name": "activity_segments_track_start",
+          "columns": ["track_id", "start_ms"],
+          "isUnique": true
+        },
+        "activity_segments_dog_start": {
+          "name": "activity_segments_dog_start",
+          "columns": ["dog_id", "start_ms"],
+          "isUnique": false
+        },
+        "activity_segments_camera_start": {
+          "name": "activity_segments_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "activity_segments_track_id_tracks_id_fk": {
+          "name": "activity_segments_track_id_tracks_id_fk",
+          "tableFrom": "activity_segments",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "activity_segments_camera_id_cameras_id_fk": {
+          "name": "activity_segments_camera_id_cameras_id_fk",
+          "tableFrom": "activity_segments",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "activity_segments_preset_id_camera_presets_id_fk": {
+          "name": "activity_segments_preset_id_camera_presets_id_fk",
+          "tableFrom": "activity_segments",
+          "tableTo": "camera_presets",
+          "columnsFrom": ["preset_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "activity_segments_dog_id_dogs_id_fk": {
+          "name": "activity_segments_dog_id_dogs_id_fk",
+          "tableFrom": "activity_segments",
+          "tableTo": "dogs",
+          "columnsFrom": ["dog_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "activity_segments_state": {
+          "name": "activity_segments_state",
+          "value": "\"activity_segments\".\"state\" IN ('stationary', 'walking', 'running')"
+        },
+        "activity_segments_posture": {
+          "name": "activity_segments_posture",
+          "value": "\"activity_segments\".\"posture\" IS NULL OR \"activity_segments\".\"posture\" IN ('lying', 'sitting', 'standing', 'other')"
+        },
+        "activity_segments_end_after_start": {
+          "name": "activity_segments_end_after_start",
+          "value": "\"activity_segments\".\"end_ms\" >= \"activity_segments\".\"start_ms\""
+        },
+        "activity_segments_counts": {
+          "name": "activity_segments_counts",
+          "value": "\"activity_segments\".\"mean_speed\" >= 0 AND \"activity_segments\".\"samples\" >= 0"
+        }
+      }
+    },
+    "analytics_coverage": {
+      "name": "analytics_coverage",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "analytics_coverage_camera_start": {
+          "name": "analytics_coverage_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        },
+        "analytics_coverage_camera_end": {
+          "name": "analytics_coverage_camera_end",
+          "columns": ["camera_id", "end_ms"],
+          "isUnique": false
+        },
+        "analytics_coverage_end": {
+          "name": "analytics_coverage_end",
+          "columns": ["end_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "analytics_coverage_camera_id_cameras_id_fk": {
+          "name": "analytics_coverage_camera_id_cameras_id_fk",
+          "tableFrom": "analytics_coverage",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "analytics_coverage_state": {
+          "name": "analytics_coverage_state",
+          "value": "\"analytics_coverage\".\"state\" IN ('analysing', 'paused_talk', 'ptz_moving', 'stream_error', 'daemon_down', 'disabled', 'error')"
+        },
+        "analytics_coverage_end_after_start": {
+          "name": "analytics_coverage_end_after_start",
+          "value": "\"analytics_coverage\".\"end_ms\" >= \"analytics_coverage\".\"start_ms\""
+        }
+      }
+    },
+    "audio_coverage": {
+      "name": "audio_coverage",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "audio_coverage_camera_start": {
+          "name": "audio_coverage_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        },
+        "audio_coverage_camera_end": {
+          "name": "audio_coverage_camera_end",
+          "columns": ["camera_id", "end_ms"],
+          "isUnique": false
+        },
+        "audio_coverage_end": {
+          "name": "audio_coverage_end",
+          "columns": ["end_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "audio_coverage_camera_id_cameras_id_fk": {
+          "name": "audio_coverage_camera_id_cameras_id_fk",
+          "tableFrom": "audio_coverage",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "audio_coverage_state": {
+          "name": "audio_coverage_state",
+          "value": "\"audio_coverage\".\"state\" IN ('listening', 'paused_talk', 'no_stream', 'stream_error', 'daemon_down', 'disabled', 'no_model', 'error')"
+        },
+        "audio_coverage_end_after_start": {
+          "name": "audio_coverage_end_after_start",
+          "value": "\"audio_coverage\".\"end_ms\" >= \"audio_coverage\".\"start_ms\""
+        }
+      }
+    },
+    "audio_label_spans": {
+      "name": "audio_label_spans",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "complete": {
+          "name": "complete",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "held_out": {
+          "name": "held_out",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "audio_label_spans_camera_start": {
+          "name": "audio_label_spans_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "audio_label_spans_camera_id_cameras_id_fk": {
+          "name": "audio_label_spans_camera_id_cameras_id_fk",
+          "tableFrom": "audio_label_spans",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "audio_label_spans_times": {
+          "name": "audio_label_spans_times",
+          "value": "\"audio_label_spans\".\"end_ms\" > \"audio_label_spans\".\"start_ms\" AND \"audio_label_spans\".\"end_ms\" - \"audio_label_spans\".\"start_ms\" <= 86400000"
+        },
+        "audio_label_spans_complete_bool": {
+          "name": "audio_label_spans_complete_bool",
+          "value": "\"audio_label_spans\".\"complete\" IN (0, 1)"
+        },
+        "audio_label_spans_held_out_bool": {
+          "name": "audio_label_spans_held_out_bool",
+          "value": "\"audio_label_spans\".\"held_out\" IN (0, 1)"
+        },
+        "audio_label_spans_note": {
+          "name": "audio_label_spans_note",
+          "value": "\"audio_label_spans\".\"note\" IS NULL OR length(\"audio_label_spans\".\"note\") <= 500"
+        }
+      }
+    },
+    "audio_labels": {
+      "name": "audio_labels",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "episode_id": {
+          "name": "episode_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "label": {
+          "name": "label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "bark_count": {
+          "name": "bark_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "audio_labels_episode": {
+          "name": "audio_labels_episode",
+          "columns": ["episode_id"],
+          "isUnique": true,
+          "where": "\"audio_labels\".\"episode_id\" IS NOT NULL"
+        },
+        "audio_labels_camera_start": {
+          "name": "audio_labels_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "audio_labels_camera_id_cameras_id_fk": {
+          "name": "audio_labels_camera_id_cameras_id_fk",
+          "tableFrom": "audio_labels",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "audio_labels_episode_id_bark_episodes_id_fk": {
+          "name": "audio_labels_episode_id_bark_episodes_id_fk",
+          "tableFrom": "audio_labels",
+          "tableTo": "bark_episodes",
+          "columnsFrom": ["episode_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "audio_labels_label": {
+          "name": "audio_labels_label",
+          "value": "\"audio_labels\".\"label\" IN ('bark', 'howl', 'whine', 'growl', 'not_dog', 'other_dog', 'unsure')"
+        },
+        "audio_labels_source": {
+          "name": "audio_labels_source",
+          "value": "\"audio_labels\".\"source\" IN ('episode', 'manual')"
+        },
+        "audio_labels_times": {
+          "name": "audio_labels_times",
+          "value": "\"audio_labels\".\"end_ms\" >= \"audio_labels\".\"start_ms\" AND \"audio_labels\".\"end_ms\" - \"audio_labels\".\"start_ms\" <= 600000"
+        },
+        "audio_labels_bark_count": {
+          "name": "audio_labels_bark_count",
+          "value": "\"audio_labels\".\"bark_count\" IS NULL OR \"audio_labels\".\"bark_count\" >= 0"
+        },
+        "audio_labels_note": {
+          "name": "audio_labels_note",
+          "value": "\"audio_labels\".\"note\" IS NULL OR length(\"audio_labels\".\"note\") <= 500"
+        }
+      }
+    },
+    "audit_log": {
+      "name": "audit_log",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ts_ms": {
+          "name": "ts_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "actor": {
+          "name": "actor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "detail": {
+          "name": "detail",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "ip": {
+          "name": "ip",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "audit_log_ts": {
+          "name": "audit_log_ts",
+          "columns": ["ts_ms"],
+          "isUnique": false
+        },
+        "audit_log_action_ts": {
+          "name": "audit_log_action_ts",
+          "columns": ["action", "ts_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "audit_log_actor": {
+          "name": "audit_log_actor",
+          "value": "\"audit_log\".\"actor\" IN ('user', 'system')"
+        }
+      }
+    },
+    "bark_episodes": {
+      "name": "bark_episodes",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "uuid": {
+          "name": "uuid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "boot_id": {
+          "name": "boot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_reason": {
+          "name": "end_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "bark_count": {
+          "name": "bark_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "windows": {
+          "name": "windows",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "positive_windows": {
+          "name": "positive_windows",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "peak_score": {
+          "name": "peak_score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "peak_ms": {
+          "name": "peak_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "mean_score": {
+          "name": "mean_score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "confidence": {
+          "name": "confidence",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "peaks": {
+          "name": "peaks",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "peak_dbfs": {
+          "name": "peak_dbfs",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "clip_start_ms": {
+          "name": "clip_start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "clip_end_ms": {
+          "name": "clip_end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "scores": {
+          "name": "scores",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "tagger": {
+          "name": "tagger",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "head_version": {
+          "name": "head_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "continuation_of_id": {
+          "name": "continuation_of_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "duplicate_of_id": {
+          "name": "duplicate_of_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attribution": {
+          "name": "attribution",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'pending'"
+        },
+        "track_id": {
+          "name": "track_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attribution_confidence": {
+          "name": "attribution_confidence",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attribution_candidates": {
+          "name": "attribution_candidates",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "review": {
+          "name": "review",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'unreviewed'"
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "bark_episodes_uuid_unique": {
+          "name": "bark_episodes_uuid_unique",
+          "columns": ["uuid"],
+          "isUnique": true
+        },
+        "bark_episodes_camera_start": {
+          "name": "bark_episodes_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        },
+        "bark_episodes_start": {
+          "name": "bark_episodes_start",
+          "columns": ["start_ms"],
+          "isUnique": false
+        },
+        "bark_episodes_end": {
+          "name": "bark_episodes_end",
+          "columns": ["end_ms"],
+          "isUnique": false
+        },
+        "bark_episodes_track": {
+          "name": "bark_episodes_track",
+          "columns": ["track_id"],
+          "isUnique": false
+        },
+        "bark_episodes_open": {
+          "name": "bark_episodes_open",
+          "columns": ["camera_id", "boot_id"],
+          "isUnique": false,
+          "where": "\"bark_episodes\".\"end_ms\" IS NULL"
+        },
+        "bark_episodes_continuation": {
+          "name": "bark_episodes_continuation",
+          "columns": ["continuation_of_id"],
+          "isUnique": false,
+          "where": "\"bark_episodes\".\"continuation_of_id\" IS NOT NULL"
+        },
+        "bark_episodes_duplicate": {
+          "name": "bark_episodes_duplicate",
+          "columns": ["duplicate_of_id"],
+          "isUnique": false,
+          "where": "\"bark_episodes\".\"duplicate_of_id\" IS NOT NULL"
+        }
+      },
+      "foreignKeys": {
+        "bark_episodes_camera_id_cameras_id_fk": {
+          "name": "bark_episodes_camera_id_cameras_id_fk",
+          "tableFrom": "bark_episodes",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "bark_episodes_continuation_of_id_bark_episodes_id_fk": {
+          "name": "bark_episodes_continuation_of_id_bark_episodes_id_fk",
+          "tableFrom": "bark_episodes",
+          "tableTo": "bark_episodes",
+          "columnsFrom": ["continuation_of_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "bark_episodes_duplicate_of_id_bark_episodes_id_fk": {
+          "name": "bark_episodes_duplicate_of_id_bark_episodes_id_fk",
+          "tableFrom": "bark_episodes",
+          "tableTo": "bark_episodes",
+          "columnsFrom": ["duplicate_of_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "bark_episodes_track_id_tracks_id_fk": {
+          "name": "bark_episodes_track_id_tracks_id_fk",
+          "tableFrom": "bark_episodes",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "bark_episodes_kind": {
+          "name": "bark_episodes_kind",
+          "value": "\"bark_episodes\".\"kind\" IN ('bark', 'howl', 'whine', 'growl')"
+        },
+        "bark_episodes_end_reason": {
+          "name": "bark_episodes_end_reason",
+          "value": "\"bark_episodes\".\"end_reason\" IS NULL OR \"bark_episodes\".\"end_reason\" IN ('quiet', 'max_duration', 'paused', 'stream_lost', 'disabled', 'shutdown', 'daemon_restart')"
+        },
+        "bark_episodes_end_reason_iff_closed": {
+          "name": "bark_episodes_end_reason_iff_closed",
+          "value": "(\"bark_episodes\".\"end_ms\" IS NULL) = (\"bark_episodes\".\"end_reason\" IS NULL)"
+        },
+        "bark_episodes_end_after_start": {
+          "name": "bark_episodes_end_after_start",
+          "value": "\"bark_episodes\".\"end_ms\" IS NULL OR \"bark_episodes\".\"end_ms\" >= \"bark_episodes\".\"start_ms\""
+        },
+        "bark_episodes_clip": {
+          "name": "bark_episodes_clip",
+          "value": "\"bark_episodes\".\"clip_start_ms\" IS NULL OR \"bark_episodes\".\"clip_end_ms\" IS NULL OR \"bark_episodes\".\"clip_end_ms\" >= \"bark_episodes\".\"clip_start_ms\""
+        },
+        "bark_episodes_attribution": {
+          "name": "bark_episodes_attribution",
+          "value": "\"bark_episodes\".\"attribution\" IN ('pending', 'visible', 'other_camera', 'unattributed')"
+        },
+        "bark_episodes_review": {
+          "name": "bark_episodes_review",
+          "value": "\"bark_episodes\".\"review\" IN ('unreviewed', 'confirmed', 'corrected', 'rejected')"
+        },
+        "bark_episodes_scores_unit": {
+          "name": "bark_episodes_scores_unit",
+          "value": "(\"bark_episodes\".\"peak_score\" IS NULL OR \"bark_episodes\".\"peak_score\" BETWEEN 0 AND 1) AND (\"bark_episodes\".\"mean_score\" IS NULL OR \"bark_episodes\".\"mean_score\" BETWEEN 0 AND 1) AND (\"bark_episodes\".\"confidence\" IS NULL OR \"bark_episodes\".\"confidence\" BETWEEN 0 AND 1) AND (\"bark_episodes\".\"attribution_confidence\" IS NULL OR \"bark_episodes\".\"attribution_confidence\" BETWEEN 0 AND 1)"
+        },
+        "bark_episodes_counts": {
+          "name": "bark_episodes_counts",
+          "value": "(\"bark_episodes\".\"bark_count\" IS NULL OR \"bark_episodes\".\"bark_count\" >= 0) AND (\"bark_episodes\".\"windows\" IS NULL OR \"bark_episodes\".\"windows\" >= 0) AND (\"bark_episodes\".\"positive_windows\" IS NULL OR \"bark_episodes\".\"positive_windows\" >= 0) AND \"bark_episodes\".\"attribution_candidates\" >= 0"
+        },
+        "bark_episodes_peaks_json": {
+          "name": "bark_episodes_peaks_json",
+          "value": "\"bark_episodes\".\"peaks\" IS NULL OR (json_valid(\"bark_episodes\".\"peaks\") AND json_type(\"bark_episodes\".\"peaks\") = 'object')"
+        },
+        "bark_episodes_scores_json": {
+          "name": "bark_episodes_scores_json",
+          "value": "\"bark_episodes\".\"scores\" IS NULL OR (json_valid(\"bark_episodes\".\"scores\") AND json_type(\"bark_episodes\".\"scores\") = 'object')"
+        }
+      }
+    },
+    "camera_pose_log": {
+      "name": "camera_pose_log",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ts_ms": {
+          "name": "ts_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event": {
+          "name": "event",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "pan": {
+          "name": "pan",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "tilt": {
+          "name": "tilt",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "zoom": {
+          "name": "zoom",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "preset_id": {
+          "name": "preset_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "camera_pose_log_camera_ts": {
+          "name": "camera_pose_log_camera_ts",
+          "columns": ["camera_id", "ts_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "camera_pose_log_camera_id_cameras_id_fk": {
+          "name": "camera_pose_log_camera_id_cameras_id_fk",
+          "tableFrom": "camera_pose_log",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "camera_pose_log_preset_id_camera_presets_id_fk": {
+          "name": "camera_pose_log_preset_id_camera_presets_id_fk",
+          "tableFrom": "camera_pose_log",
+          "tableTo": "camera_presets",
+          "columnsFrom": ["preset_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "camera_pose_log_user_id_users_id_fk": {
+          "name": "camera_pose_log_user_id_users_id_fk",
+          "tableFrom": "camera_pose_log",
+          "tableTo": "users",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "camera_pose_log_event": {
+          "name": "camera_pose_log_event",
+          "value": "\"camera_pose_log\".\"event\" IN ('startup', 'move_start', 'move_end', 'goto_preset', 'external_move')"
+        },
+        "camera_pose_log_source": {
+          "name": "camera_pose_log_source",
+          "value": "\"camera_pose_log\".\"source\" IN ('user', 'system', 'detected')"
+        }
+      }
+    },
+    "camera_presets": {
+      "name": "camera_presets",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "onvif_token": {
+          "name": "onvif_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "pan": {
+          "name": "pan",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "tilt": {
+          "name": "tilt",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "zoom": {
+          "name": "zoom",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "deleted_ms": {
+          "name": "deleted_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "camera_presets_live_token": {
+          "name": "camera_presets_live_token",
+          "columns": ["camera_id", "onvif_token"],
+          "isUnique": true,
+          "where": "\"camera_presets\".\"deleted_ms\" IS NULL"
+        }
+      },
+      "foreignKeys": {
+        "camera_presets_camera_id_cameras_id_fk": {
+          "name": "camera_presets_camera_id_cameras_id_fk",
+          "tableFrom": "camera_presets",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "camera_streams": {
+      "name": "camera_streams",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "go2rtc_name": {
+          "name": "go2rtc_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "video_codec": {
+          "name": "video_codec",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "width": {
+          "name": "width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "height": {
+          "name": "height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "fps": {
+          "name": "fps",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "audio_codec": {
+          "name": "audio_codec",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "audio_rate": {
+          "name": "audio_rate",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "camera_streams_go2rtc_name_unique": {
+          "name": "camera_streams_go2rtc_name_unique",
+          "columns": ["go2rtc_name"],
+          "isUnique": true
+        },
+        "camera_streams_camera_kind": {
+          "name": "camera_streams_camera_kind",
+          "columns": ["camera_id", "kind"],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "camera_streams_camera_id_cameras_id_fk": {
+          "name": "camera_streams_camera_id_cameras_id_fk",
+          "tableFrom": "camera_streams",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "camera_streams_kind": {
+          "name": "camera_streams_kind",
+          "value": "\"camera_streams\".\"kind\" IN ('main', 'sub')"
+        }
+      }
+    },
+    "cameras": {
+      "name": "cameras",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
+        },
+        "sort_order": {
+          "name": "sort_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "archived_ms": {
+          "name": "archived_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "cameras_enabled_bool": {
+          "name": "cameras_enabled_bool",
+          "value": "\"cameras\".\"enabled\" IN (0, 1)"
+        }
+      }
+    },
+    "crop_labels": {
+      "name": "crop_labels",
+      "columns": {
+        "embedding_id": {
+          "name": "embedding_id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "identity": {
+          "name": "identity",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "dog_id": {
+          "name": "dog_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "posture": {
+          "name": "posture",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "crop_labels_dog": {
+          "name": "crop_labels_dog",
+          "columns": ["dog_id"],
+          "isUnique": false,
+          "where": "\"crop_labels\".\"dog_id\" IS NOT NULL"
+        }
+      },
+      "foreignKeys": {
+        "crop_labels_embedding_id_track_embeddings_id_fk": {
+          "name": "crop_labels_embedding_id_track_embeddings_id_fk",
+          "tableFrom": "crop_labels",
+          "tableTo": "track_embeddings",
+          "columnsFrom": ["embedding_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "crop_labels_dog_id_dogs_id_fk": {
+          "name": "crop_labels_dog_id_dogs_id_fk",
+          "tableFrom": "crop_labels",
+          "tableTo": "dogs",
+          "columnsFrom": ["dog_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "crop_labels_identity": {
+          "name": "crop_labels_identity",
+          "value": "\"crop_labels\".\"identity\" IS NULL OR \"crop_labels\".\"identity\" IN ('dog', 'not_ours', 'unsure', 'bad_crop')"
+        },
+        "crop_labels_posture": {
+          "name": "crop_labels_posture",
+          "value": "\"crop_labels\".\"posture\" IS NULL OR \"crop_labels\".\"posture\" IN ('lying', 'sitting', 'standing', 'other')"
+        },
+        "crop_labels_dog_iff_dog": {
+          "name": "crop_labels_dog_iff_dog",
+          "value": "(\"crop_labels\".\"identity\" IS 'dog') = (\"crop_labels\".\"dog_id\" IS NOT NULL)"
+        },
+        "crop_labels_not_empty": {
+          "name": "crop_labels_not_empty",
+          "value": "\"crop_labels\".\"identity\" IS NOT NULL OR \"crop_labels\".\"posture\" IS NOT NULL"
+        }
+      }
+    },
+    "detection_settings": {
+      "name": "detection_settings",
+      "columns": {
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
+        },
+        "overrides": {
+          "name": "overrides",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "detection_settings_camera_id_cameras_id_fk": {
+          "name": "detection_settings_camera_id_cameras_id_fk",
+          "tableFrom": "detection_settings",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "detection_settings_enabled_bool": {
+          "name": "detection_settings_enabled_bool",
+          "value": "\"detection_settings\".\"enabled\" IN (0, 1)"
+        },
+        "detection_settings_overrides_json": {
+          "name": "detection_settings_overrides_json",
+          "value": "\"detection_settings\".\"overrides\" IS NULL OR (json_valid(\"detection_settings\".\"overrides\") AND json_type(\"detection_settings\".\"overrides\") = 'object')"
+        }
+      }
+    },
+    "dogs": {
+      "name": "dogs",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text COLLATE NOCASE",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "color": {
+          "name": "color",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "sort_order": {
+          "name": "sort_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "archived_ms": {
+          "name": "archived_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "dogs_active_name": {
+          "name": "dogs_active_name",
+          "columns": ["name"],
+          "isUnique": true,
+          "where": "\"dogs\".\"archived_ms\" IS NULL"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "dogs_name": {
+          "name": "dogs_name",
+          "value": "length(\"dogs\".\"name\") BETWEEN 1 AND 40 AND trim(\"dogs\".\"name\") = \"dogs\".\"name\""
+        },
+        "dogs_color": {
+          "name": "dogs_color",
+          "value": "length(\"dogs\".\"color\") = 7 AND \"dogs\".\"color\" GLOB '#[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'"
+        },
+        "dogs_sort_order": {
+          "name": "dogs_sort_order",
+          "value": "\"dogs\".\"sort_order\" >= 0"
+        }
+      }
+    },
+    "events_in": {
+      "name": "events_in",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "boot_id": {
+          "name": "boot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "seq": {
+          "name": "seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "received_ms": {
+          "name": "received_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "events_in_received": {
+          "name": "events_in_received",
+          "columns": ["received_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "identity_spans": {
+      "name": "identity_spans",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "complete": {
+          "name": "complete",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "held_out": {
+          "name": "held_out",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "identity_spans_start": {
+          "name": "identity_spans_start",
+          "columns": ["start_ms"],
+          "isUnique": false
+        },
+        "identity_spans_camera_start": {
+          "name": "identity_spans_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "identity_spans_camera_id_cameras_id_fk": {
+          "name": "identity_spans_camera_id_cameras_id_fk",
+          "tableFrom": "identity_spans",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "identity_spans_times": {
+          "name": "identity_spans_times",
+          "value": "\"identity_spans\".\"end_ms\" > \"identity_spans\".\"start_ms\" AND \"identity_spans\".\"end_ms\" - \"identity_spans\".\"start_ms\" <= 691200000"
+        },
+        "identity_spans_complete_bool": {
+          "name": "identity_spans_complete_bool",
+          "value": "\"identity_spans\".\"complete\" IN (0, 1)"
+        },
+        "identity_spans_held_out_bool": {
+          "name": "identity_spans_held_out_bool",
+          "value": "\"identity_spans\".\"held_out\" IN (0, 1)"
+        },
+        "identity_spans_note": {
+          "name": "identity_spans_note",
+          "value": "\"identity_spans\".\"note\" IS NULL OR length(\"identity_spans\".\"note\") <= 500"
+        }
+      }
+    },
+    "interactions": {
+      "name": "interactions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "track_a_id": {
+          "name": "track_a_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "track_b_id": {
+          "name": "track_b_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "dog_a_id": {
+          "name": "dog_a_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "dog_b_id": {
+          "name": "dog_b_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "score": {
+          "name": "score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "interactions_pair_start": {
+          "name": "interactions_pair_start",
+          "columns": ["track_a_id", "track_b_id", "start_ms"],
+          "isUnique": true
+        },
+        "interactions_track_b": {
+          "name": "interactions_track_b",
+          "columns": ["track_b_id"],
+          "isUnique": false
+        },
+        "interactions_camera_start": {
+          "name": "interactions_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        },
+        "interactions_start": {
+          "name": "interactions_start",
+          "columns": ["start_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "interactions_camera_id_cameras_id_fk": {
+          "name": "interactions_camera_id_cameras_id_fk",
+          "tableFrom": "interactions",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "interactions_track_a_id_tracks_id_fk": {
+          "name": "interactions_track_a_id_tracks_id_fk",
+          "tableFrom": "interactions",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_a_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "interactions_track_b_id_tracks_id_fk": {
+          "name": "interactions_track_b_id_tracks_id_fk",
+          "tableFrom": "interactions",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_b_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "interactions_dog_a_id_dogs_id_fk": {
+          "name": "interactions_dog_a_id_dogs_id_fk",
+          "tableFrom": "interactions",
+          "tableTo": "dogs",
+          "columnsFrom": ["dog_a_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "interactions_dog_b_id_dogs_id_fk": {
+          "name": "interactions_dog_b_id_dogs_id_fk",
+          "tableFrom": "interactions",
+          "tableTo": "dogs",
+          "columnsFrom": ["dog_b_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "interactions_kind": {
+          "name": "interactions_kind",
+          "value": "\"interactions\".\"kind\" IN ('playing')"
+        },
+        "interactions_track_order": {
+          "name": "interactions_track_order",
+          "value": "\"interactions\".\"track_a_id\" < \"interactions\".\"track_b_id\""
+        },
+        "interactions_end_after_start": {
+          "name": "interactions_end_after_start",
+          "value": "\"interactions\".\"end_ms\" >= \"interactions\".\"start_ms\""
+        },
+        "interactions_score": {
+          "name": "interactions_score",
+          "value": "\"interactions\".\"score\" BETWEEN 0 AND 1"
+        }
+      }
+    },
+    "notifications": {
+      "name": "notifications",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ts_ms": {
+          "name": "ts_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "priority": {
+          "name": "priority",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 3
+        },
+        "dedupe_key": {
+          "name": "dedupe_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sent_ms": {
+          "name": "sent_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "notifications_dedupe_ts": {
+          "name": "notifications_dedupe_ts",
+          "columns": ["dedupe_key", "ts_ms"],
+          "isUnique": false
+        },
+        "notifications_unsent": {
+          "name": "notifications_unsent",
+          "columns": ["sent_ms"],
+          "isUnique": false,
+          "where": "\"notifications\".\"sent_ms\" IS NULL"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "recording_segments": {
+      "name": "recording_segments",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "stream_kind": {
+          "name": "stream_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "path": {
+          "name": "path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "duration_ms": {
+          "name": "duration_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "bytes": {
+          "name": "bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "video_codec": {
+          "name": "video_codec",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "audio_codec": {
+          "name": "audio_codec",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "width": {
+          "name": "width",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "height": {
+          "name": "height",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "fps": {
+          "name": "fps",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "has_gap": {
+          "name": "has_gap",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "gap_before_ms": {
+          "name": "gap_before_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "retain_until_ms": {
+          "name": "retain_until_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "recording_segments_path_unique": {
+          "name": "recording_segments_path_unique",
+          "columns": ["path"],
+          "isUnique": true
+        },
+        "recording_segments_camera_start": {
+          "name": "recording_segments_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        },
+        "recording_segments_end": {
+          "name": "recording_segments_end",
+          "columns": ["end_ms"],
+          "isUnique": false
+        },
+        "recording_segments_camera_end": {
+          "name": "recording_segments_camera_end",
+          "columns": ["camera_id", "end_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "recording_segments_camera_id_cameras_id_fk": {
+          "name": "recording_segments_camera_id_cameras_id_fk",
+          "tableFrom": "recording_segments",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "recording_segments_stream_kind": {
+          "name": "recording_segments_stream_kind",
+          "value": "\"recording_segments\".\"stream_kind\" IN ('main', 'sub')"
+        },
+        "recording_segments_has_gap_bool": {
+          "name": "recording_segments_has_gap_bool",
+          "value": "\"recording_segments\".\"has_gap\" IN (0, 1)"
+        },
+        "recording_segments_end_after_start": {
+          "name": "recording_segments_end_after_start",
+          "value": "\"recording_segments\".\"end_ms\" >= \"recording_segments\".\"start_ms\""
+        }
+      }
+    },
+    "sessions": {
+      "name": "sessions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_seen_ms": {
+          "name": "last_seen_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_ms": {
+          "name": "expires_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "idle_expires_ms": {
+          "name": "idle_expires_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_agent": {
+          "name": "user_agent",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "ip": {
+          "name": "ip",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "sessions_expires": {
+          "name": "sessions_expires",
+          "columns": ["expires_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "sessions_user_id_users_id_fk": {
+          "name": "sessions_user_id_users_id_fk",
+          "tableFrom": "sessions",
+          "tableTo": "users",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "settings": {
+      "name": "settings",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "stream_health": {
+      "name": "stream_health",
+      "columns": {
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "stream_kind": {
+          "name": "stream_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "minute_ms": {
+          "name": "minute_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kbps": {
+          "name": "kbps",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "fps": {
+          "name": "fps",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_segment_age_ms": {
+          "name": "last_segment_age_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "recorder_restarts": {
+          "name": "recorder_restarts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "stream_health_camera_id_cameras_id_fk": {
+          "name": "stream_health_camera_id_cameras_id_fk",
+          "tableFrom": "stream_health",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "stream_health_camera_id_stream_kind_minute_ms_pk": {
+          "columns": ["camera_id", "stream_kind", "minute_ms"],
+          "name": "stream_health_camera_id_stream_kind_minute_ms_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "stream_health_stream_kind": {
+          "name": "stream_health_stream_kind",
+          "value": "\"stream_health\".\"stream_kind\" IN ('main', 'sub')"
+        },
+        "stream_health_state": {
+          "name": "stream_health_state",
+          "value": "\"stream_health\".\"state\" IN ('online', 'offline', 'idle', 'degraded')"
+        }
+      }
+    },
+    "track_embeddings": {
+      "name": "track_embeddings",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "uuid": {
+          "name": "uuid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "track_id": {
+          "name": "track_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ts_ms": {
+          "name": "ts_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "x": {
+          "name": "x",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "y": {
+          "name": "y",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "w": {
+          "name": "w",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "h": {
+          "name": "h",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lighting": {
+          "name": "lighting",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "px_h": {
+          "name": "px_h",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "score": {
+          "name": "score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "stationary": {
+          "name": "stationary",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "dim": {
+          "name": "dim",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "vector": {
+          "name": "vector",
+          "type": "blob",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "posture": {
+          "name": "posture",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "crop_path": {
+          "name": "crop_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "track_embeddings_uuid_unique": {
+          "name": "track_embeddings_uuid_unique",
+          "columns": ["uuid"],
+          "isUnique": true
+        },
+        "track_embeddings_track_ts": {
+          "name": "track_embeddings_track_ts",
+          "columns": ["track_id", "ts_ms"],
+          "isUnique": false
+        },
+        "track_embeddings_camera_ts": {
+          "name": "track_embeddings_camera_ts",
+          "columns": ["camera_id", "ts_ms"],
+          "isUnique": false
+        },
+        "track_embeddings_ts": {
+          "name": "track_embeddings_ts",
+          "columns": ["ts_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "track_embeddings_track_id_tracks_id_fk": {
+          "name": "track_embeddings_track_id_tracks_id_fk",
+          "tableFrom": "track_embeddings",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "track_embeddings_camera_id_cameras_id_fk": {
+          "name": "track_embeddings_camera_id_cameras_id_fk",
+          "tableFrom": "track_embeddings",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "track_embeddings_box": {
+          "name": "track_embeddings_box",
+          "value": "\"track_embeddings\".\"x\" BETWEEN 0 AND 1 AND \"track_embeddings\".\"y\" BETWEEN 0 AND 1 AND \"track_embeddings\".\"w\" BETWEEN 0 AND 1 AND \"track_embeddings\".\"h\" BETWEEN 0 AND 1"
+        },
+        "track_embeddings_source": {
+          "name": "track_embeddings_source",
+          "value": "\"track_embeddings\".\"source\" IN ('sub', 'main')"
+        },
+        "track_embeddings_lighting": {
+          "name": "track_embeddings_lighting",
+          "value": "\"track_embeddings\".\"lighting\" IN ('day', 'ir')"
+        },
+        "track_embeddings_px_h": {
+          "name": "track_embeddings_px_h",
+          "value": "\"track_embeddings\".\"px_h\" >= 0"
+        },
+        "track_embeddings_score": {
+          "name": "track_embeddings_score",
+          "value": "\"track_embeddings\".\"score\" BETWEEN 0 AND 1"
+        },
+        "track_embeddings_stationary_bool": {
+          "name": "track_embeddings_stationary_bool",
+          "value": "\"track_embeddings\".\"stationary\" IN (0, 1)"
+        },
+        "track_embeddings_vector": {
+          "name": "track_embeddings_vector",
+          "value": "\"track_embeddings\".\"dim\" BETWEEN 1 AND 4096 AND length(\"track_embeddings\".\"vector\") = \"track_embeddings\".\"dim\" * 4"
+        },
+        "track_embeddings_posture_json": {
+          "name": "track_embeddings_posture_json",
+          "value": "\"track_embeddings\".\"posture\" IS NULL OR (json_valid(\"track_embeddings\".\"posture\") AND json_type(\"track_embeddings\".\"posture\") = 'object')"
+        }
+      }
+    },
+    "track_identities": {
+      "name": "track_identities",
+      "columns": {
+        "track_id": {
+          "name": "track_id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "auto_status": {
+          "name": "auto_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'pending'"
+        },
+        "auto_dog_id": {
+          "name": "auto_dog_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "auto_confidence": {
+          "name": "auto_confidence",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "auto_votes": {
+          "name": "auto_votes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "embeddings": {
+          "name": "embeddings",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "gallery_rev": {
+          "name": "gallery_rev",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "computed_ms": {
+          "name": "computed_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "correction": {
+          "name": "correction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "correction_dog_id": {
+          "name": "correction_dog_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "corrected_ms": {
+          "name": "corrected_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "effective_status": {
+          "name": "effective_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'pending'"
+        },
+        "effective_dog_id": {
+          "name": "effective_dog_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "track_identities_effective_dog": {
+          "name": "track_identities_effective_dog",
+          "columns": ["effective_dog_id"],
+          "isUnique": false
+        },
+        "track_identities_effective_status": {
+          "name": "track_identities_effective_status",
+          "columns": ["effective_status"],
+          "isUnique": false
+        },
+        "track_identities_corrected": {
+          "name": "track_identities_corrected",
+          "columns": ["track_id"],
+          "isUnique": false,
+          "where": "\"track_identities\".\"correction\" IS NOT NULL"
+        }
+      },
+      "foreignKeys": {
+        "track_identities_track_id_tracks_id_fk": {
+          "name": "track_identities_track_id_tracks_id_fk",
+          "tableFrom": "track_identities",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "track_identities_auto_dog_id_dogs_id_fk": {
+          "name": "track_identities_auto_dog_id_dogs_id_fk",
+          "tableFrom": "track_identities",
+          "tableTo": "dogs",
+          "columnsFrom": ["auto_dog_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "track_identities_correction_dog_id_dogs_id_fk": {
+          "name": "track_identities_correction_dog_id_dogs_id_fk",
+          "tableFrom": "track_identities",
+          "tableTo": "dogs",
+          "columnsFrom": ["correction_dog_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "track_identities_effective_dog_id_dogs_id_fk": {
+          "name": "track_identities_effective_dog_id_dogs_id_fk",
+          "tableFrom": "track_identities",
+          "tableTo": "dogs",
+          "columnsFrom": ["effective_dog_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "track_identities_auto_status": {
+          "name": "track_identities_auto_status",
+          "value": "\"track_identities\".\"auto_status\" IN ('pending', 'dog', 'not_ours', 'unknown')"
+        },
+        "track_identities_auto_dog": {
+          "name": "track_identities_auto_dog",
+          "value": "(\"track_identities\".\"auto_status\" IS 'dog') = (\"track_identities\".\"auto_dog_id\" IS NOT NULL)"
+        },
+        "track_identities_auto_confidence": {
+          "name": "track_identities_auto_confidence",
+          "value": "\"track_identities\".\"auto_confidence\" IS NULL OR \"track_identities\".\"auto_confidence\" BETWEEN 0 AND 1"
+        },
+        "track_identities_auto_votes_json": {
+          "name": "track_identities_auto_votes_json",
+          "value": "\"track_identities\".\"auto_votes\" IS NULL OR (json_valid(\"track_identities\".\"auto_votes\") AND json_type(\"track_identities\".\"auto_votes\") = 'object')"
+        },
+        "track_identities_embeddings": {
+          "name": "track_identities_embeddings",
+          "value": "\"track_identities\".\"embeddings\" >= 0"
+        },
+        "track_identities_correction": {
+          "name": "track_identities_correction",
+          "value": "\"track_identities\".\"correction\" IS NULL OR \"track_identities\".\"correction\" IN ('dog', 'not_ours', 'mixed', 'not_a_dog')"
+        },
+        "track_identities_correction_dog": {
+          "name": "track_identities_correction_dog",
+          "value": "(\"track_identities\".\"correction\" IS 'dog') = (\"track_identities\".\"correction_dog_id\" IS NOT NULL)"
+        },
+        "track_identities_corrected_iff": {
+          "name": "track_identities_corrected_iff",
+          "value": "(\"track_identities\".\"correction\" IS NULL) = (\"track_identities\".\"corrected_ms\" IS NULL)"
+        },
+        "track_identities_effective_status": {
+          "name": "track_identities_effective_status",
+          "value": "\"track_identities\".\"effective_status\" IN ('pending', 'dog', 'not_ours', 'unknown', 'mixed', 'not_a_dog')"
+        },
+        "track_identities_effective_dog": {
+          "name": "track_identities_effective_dog",
+          "value": "(\"track_identities\".\"effective_status\" IS 'dog') = (\"track_identities\".\"effective_dog_id\" IS NOT NULL)"
+        }
+      }
+    },
+    "track_samples": {
+      "name": "track_samples",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "track_id": {
+          "name": "track_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "ts_ms": {
+          "name": "ts_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "x": {
+          "name": "x",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "y": {
+          "name": "y",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "w": {
+          "name": "w",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "h": {
+          "name": "h",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "score": {
+          "name": "score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "stationary": {
+          "name": "stationary",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "speed": {
+          "name": "speed",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "track_samples_track_ts": {
+          "name": "track_samples_track_ts",
+          "columns": ["track_id", "ts_ms"],
+          "isUnique": false
+        },
+        "track_samples_ts": {
+          "name": "track_samples_ts",
+          "columns": ["ts_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "track_samples_track_id_tracks_id_fk": {
+          "name": "track_samples_track_id_tracks_id_fk",
+          "tableFrom": "track_samples",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "track_samples_box": {
+          "name": "track_samples_box",
+          "value": "\"track_samples\".\"x\" BETWEEN 0 AND 1 AND \"track_samples\".\"y\" BETWEEN 0 AND 1 AND \"track_samples\".\"w\" BETWEEN 0 AND 1 AND \"track_samples\".\"h\" BETWEEN 0 AND 1"
+        },
+        "track_samples_score": {
+          "name": "track_samples_score",
+          "value": "\"track_samples\".\"score\" BETWEEN 0 AND 1"
+        },
+        "track_samples_stationary_bool": {
+          "name": "track_samples_stationary_bool",
+          "value": "\"track_samples\".\"stationary\" IN (0, 1)"
+        }
+      }
+    },
+    "track_zones": {
+      "name": "track_zones",
+      "columns": {
+        "track_id": {
+          "name": "track_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "zone_id": {
+          "name": "zone_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "enter_ms": {
+          "name": "enter_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "exit_ms": {
+          "name": "exit_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "track_zones_zone_enter": {
+          "name": "track_zones_zone_enter",
+          "columns": ["zone_id", "enter_ms"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "track_zones_track_id_tracks_id_fk": {
+          "name": "track_zones_track_id_tracks_id_fk",
+          "tableFrom": "track_zones",
+          "tableTo": "tracks",
+          "columnsFrom": ["track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "track_zones_zone_id_zones_id_fk": {
+          "name": "track_zones_zone_id_zones_id_fk",
+          "tableFrom": "track_zones",
+          "tableTo": "zones",
+          "columnsFrom": ["zone_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "track_zones_track_id_zone_id_enter_ms_pk": {
+          "columns": ["track_id", "zone_id", "enter_ms"],
+          "name": "track_zones_track_id_zone_id_enter_ms_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "track_zones_exit_after_enter": {
+          "name": "track_zones_exit_after_enter",
+          "value": "\"track_zones\".\"exit_ms\" IS NULL OR \"track_zones\".\"exit_ms\" >= \"track_zones\".\"enter_ms\""
+        }
+      }
+    },
+    "tracks": {
+      "name": "tracks",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "uuid": {
+          "name": "uuid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "class": {
+          "name": "class",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "boot_id": {
+          "name": "boot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "preset_id": {
+          "name": "preset_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "pose_log_id": {
+          "name": "pose_log_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "start_ms": {
+          "name": "start_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_ms": {
+          "name": "end_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_seen_ms": {
+          "name": "last_seen_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "end_reason": {
+          "name": "end_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "max_score": {
+          "name": "max_score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "median_score": {
+          "name": "median_score",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sample_count": {
+          "name": "sample_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "stationary_ms": {
+          "name": "stationary_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "moving_ms": {
+          "name": "moving_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "best_ts_ms": {
+          "name": "best_ts_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "best_x": {
+          "name": "best_x",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "best_y": {
+          "name": "best_y",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "best_w": {
+          "name": "best_w",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "best_h": {
+          "name": "best_h",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "thumb_path": {
+          "name": "thumb_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "thumb_state": {
+          "name": "thumb_state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'pending'"
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "max_speed": {
+          "name": "max_speed",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "tracks_uuid_unique": {
+          "name": "tracks_uuid_unique",
+          "columns": ["uuid"],
+          "isUnique": true
+        },
+        "tracks_camera_start": {
+          "name": "tracks_camera_start",
+          "columns": ["camera_id", "start_ms"],
+          "isUnique": false
+        },
+        "tracks_camera_class_start": {
+          "name": "tracks_camera_class_start",
+          "columns": ["camera_id", "class", "start_ms"],
+          "isUnique": false
+        },
+        "tracks_start": {
+          "name": "tracks_start",
+          "columns": ["start_ms"],
+          "isUnique": false
+        },
+        "tracks_end": {
+          "name": "tracks_end",
+          "columns": ["end_ms"],
+          "isUnique": false
+        },
+        "tracks_open": {
+          "name": "tracks_open",
+          "columns": ["camera_id", "boot_id"],
+          "isUnique": false,
+          "where": "\"tracks\".\"end_ms\" IS NULL"
+        }
+      },
+      "foreignKeys": {
+        "tracks_camera_id_cameras_id_fk": {
+          "name": "tracks_camera_id_cameras_id_fk",
+          "tableFrom": "tracks",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "tracks_preset_id_camera_presets_id_fk": {
+          "name": "tracks_preset_id_camera_presets_id_fk",
+          "tableFrom": "tracks",
+          "tableTo": "camera_presets",
+          "columnsFrom": ["preset_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "tracks_pose_log_id_camera_pose_log_id_fk": {
+          "name": "tracks_pose_log_id_camera_pose_log_id_fk",
+          "tableFrom": "tracks",
+          "tableTo": "camera_pose_log",
+          "columnsFrom": ["pose_log_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "tracks_class": {
+          "name": "tracks_class",
+          "value": "\"tracks\".\"class\" IN ('dog', 'cat', 'person', 'bird')"
+        },
+        "tracks_end_reason": {
+          "name": "tracks_end_reason",
+          "value": "\"tracks\".\"end_reason\" IS NULL OR \"tracks\".\"end_reason\" IN ('lost', 'ptz_move', 'paused', 'stream_lost', 'max_duration', 'shutdown', 'disabled', 'daemon_restart')"
+        },
+        "tracks_end_reason_iff_closed": {
+          "name": "tracks_end_reason_iff_closed",
+          "value": "(\"tracks\".\"end_ms\" IS NULL) = (\"tracks\".\"end_reason\" IS NULL)"
+        },
+        "tracks_end_after_start": {
+          "name": "tracks_end_after_start",
+          "value": "\"tracks\".\"end_ms\" IS NULL OR \"tracks\".\"end_ms\" >= \"tracks\".\"start_ms\""
+        },
+        "tracks_last_seen_after_start": {
+          "name": "tracks_last_seen_after_start",
+          "value": "\"tracks\".\"last_seen_ms\" >= \"tracks\".\"start_ms\""
+        },
+        "tracks_thumb_state": {
+          "name": "tracks_thumb_state",
+          "value": "\"tracks\".\"thumb_state\" IN ('pending', 'done', 'failed', 'none')"
+        },
+        "tracks_max_score": {
+          "name": "tracks_max_score",
+          "value": "\"tracks\".\"max_score\" BETWEEN 0 AND 1"
+        },
+        "tracks_median_score": {
+          "name": "tracks_median_score",
+          "value": "\"tracks\".\"median_score\" IS NULL OR \"tracks\".\"median_score\" BETWEEN 0 AND 1"
+        },
+        "tracks_counts": {
+          "name": "tracks_counts",
+          "value": "\"tracks\".\"sample_count\" >= 0 AND \"tracks\".\"stationary_ms\" >= 0 AND \"tracks\".\"moving_ms\" >= 0"
+        },
+        "tracks_best_box": {
+          "name": "tracks_best_box",
+          "value": "\"tracks\".\"best_x\" BETWEEN 0 AND 1 AND \"tracks\".\"best_y\" BETWEEN 0 AND 1 AND \"tracks\".\"best_w\" BETWEEN 0 AND 1 AND \"tracks\".\"best_h\" BETWEEN 0 AND 1"
+        }
+      }
+    },
+    "users": {
+      "name": "users",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "username": {
+          "name": "username",
+          "type": "text COLLATE NOCASE",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "password_hash": {
+          "name": "password_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "password_changed_ms": {
+          "name": "password_changed_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "users_username_unique": {
+          "name": "users_username_unique",
+          "columns": ["username"],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "zone_visits": {
+      "name": "zone_visits",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "zone_id": {
+          "name": "zone_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "dog_id": {
+          "name": "dog_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "first_track_id": {
+          "name": "first_track_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "enter_ms": {
+          "name": "enter_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "exit_ms": {
+          "name": "exit_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "dwell_ms": {
+          "name": "dwell_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "from_zone_id": {
+          "name": "from_zone_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "tracks": {
+          "name": "tracks",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        }
+      },
+      "indexes": {
+        "zone_visits_dog_enter": {
+          "name": "zone_visits_dog_enter",
+          "columns": ["dog_id", "enter_ms"],
+          "isUnique": false
+        },
+        "zone_visits_zone_enter": {
+          "name": "zone_visits_zone_enter",
+          "columns": ["zone_id", "enter_ms"],
+          "isUnique": false
+        },
+        "zone_visits_first_track": {
+          "name": "zone_visits_first_track",
+          "columns": ["first_track_id"],
+          "isUnique": false,
+          "where": "\"zone_visits\".\"first_track_id\" IS NOT NULL"
+        }
+      },
+      "foreignKeys": {
+        "zone_visits_zone_id_zones_id_fk": {
+          "name": "zone_visits_zone_id_zones_id_fk",
+          "tableFrom": "zone_visits",
+          "tableTo": "zones",
+          "columnsFrom": ["zone_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "zone_visits_camera_id_cameras_id_fk": {
+          "name": "zone_visits_camera_id_cameras_id_fk",
+          "tableFrom": "zone_visits",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "zone_visits_dog_id_dogs_id_fk": {
+          "name": "zone_visits_dog_id_dogs_id_fk",
+          "tableFrom": "zone_visits",
+          "tableTo": "dogs",
+          "columnsFrom": ["dog_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "zone_visits_first_track_id_tracks_id_fk": {
+          "name": "zone_visits_first_track_id_tracks_id_fk",
+          "tableFrom": "zone_visits",
+          "tableTo": "tracks",
+          "columnsFrom": ["first_track_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "zone_visits_from_zone_id_zones_id_fk": {
+          "name": "zone_visits_from_zone_id_zones_id_fk",
+          "tableFrom": "zone_visits",
+          "tableTo": "zones",
+          "columnsFrom": ["from_zone_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "zone_visits_exit_after_enter": {
+          "name": "zone_visits_exit_after_enter",
+          "value": "\"zone_visits\".\"exit_ms\" IS NULL OR \"zone_visits\".\"exit_ms\" >= \"zone_visits\".\"enter_ms\""
+        },
+        "zone_visits_counts": {
+          "name": "zone_visits_counts",
+          "value": "\"zone_visits\".\"dwell_ms\" >= 0 AND \"zone_visits\".\"tracks\" >= 0"
+        }
+      }
+    },
+    "zones": {
+      "name": "zones",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "camera_id": {
+          "name": "camera_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "preset_id": {
+          "name": "preset_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "polygon": {
+          "name": "polygon",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "inertia": {
+          "name": "inertia",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 3
+        },
+        "classes": {
+          "name": "classes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
+        },
+        "created_ms": {
+          "name": "created_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_ms": {
+          "name": "updated_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "deleted_ms": {
+          "name": "deleted_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "zones_camera_preset": {
+          "name": "zones_camera_preset",
+          "columns": ["camera_id", "preset_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "zones_camera_id_cameras_id_fk": {
+          "name": "zones_camera_id_cameras_id_fk",
+          "tableFrom": "zones",
+          "tableTo": "cameras",
+          "columnsFrom": ["camera_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "zones_preset_id_camera_presets_id_fk": {
+          "name": "zones_preset_id_camera_presets_id_fk",
+          "tableFrom": "zones",
+          "tableTo": "camera_presets",
+          "columnsFrom": ["preset_id"],
+          "columnsTo": ["id"],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "zones_kind": {
+          "name": "zones_kind",
+          "value": "\"zones\".\"kind\" IN ('include', 'exclude')"
+        },
+        "zones_polygon_json": {
+          "name": "zones_polygon_json",
+          "value": "json_valid(\"zones\".\"polygon\") AND json_type(\"zones\".\"polygon\") = 'array' AND json_array_length(\"zones\".\"polygon\") BETWEEN 3 AND 32"
+        },
+        "zones_classes_json": {
+          "name": "zones_classes_json",
+          "value": "\"zones\".\"classes\" IS NULL OR (json_valid(\"zones\".\"classes\") AND json_type(\"zones\".\"classes\") = 'array')"
+        },
+        "zones_inertia": {
+          "name": "zones_inertia",
+          "value": "\"zones\".\"inertia\" >= 1"
+        },
+        "zones_enabled_bool": {
+          "name": "zones_enabled_bool",
+          "value": "\"zones\".\"enabled\" IN (0, 1)"
+        }
+      }
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

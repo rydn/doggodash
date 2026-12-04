@@ -4,9 +4,10 @@
 #   1. shellcheck on every script
 #   2. install.sh --render-only: plists pass plutil -lint, values are XML-escaped, no
 #      placeholder is left, newsyslog lines have the expected fields, token file handling
-#   3. dd-daemon and model install (the lib/common.sh helpers install.sh uses): the RF-DETR and
-#      YAMNet hashes agree everywhere they are written down, the YAMNet model is optional unless
-#      --audio-model names it, a model with another sha256 is refused and leaves
+#   3. dd-daemon and model install (the lib/common.sh helpers install.sh uses): the RF-DETR,
+#      YAMNet and DINOv2-S hashes agree everywhere they are written down, the YAMNet and DINOv2-S
+#      models are optional unless --audio-model / --embed-model names them, a model with another
+#      sha256 is refused and leaves
 #      nothing behind, installs rename into place and are idempotent, and the linkage check
 #      refuses non-system libraries (and passes target/release/dd-daemon when it is built)
 #   4. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
@@ -166,6 +167,50 @@ done
   fail "an installed audio model with the right sha256 was selected again"
 [ "$(ls -A "$ymodels")" = yamnet.onnx ] || fail "audio model install left a staged file behind"
 ok "audio model: missing is a warning (an error with --audio-model), another sha256 refused, installed once"
+
+# The DINOv2-S model (dog identity): the same hash checks; optional unless --embed-model.
+esha="$(dinov2_s_sha256 "$repo")" || fail "DINOV2_S_SHA256 not found in packages/shared"
+edoc_sha="$(sed -n '/^### DINOv2-S$/,/^- \*\*sha256:\*\*/s/^- \*\*sha256:\*\* .\([0-9a-f]\{64\}\).$/\1/p' \
+  "$repo/models/MODELS.md")"
+[ "$edoc_sha" = "$esha" ] || fail "DINOV2_S_SHA256 differs from the DINOv2-S sha256 in models/MODELS.md"
+eexample_sha="$(sed -n 's/^  embed_model_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")"
+[ "$eexample_sha" = "$esha" ] ||
+  fail "DINOV2_S_SHA256 differs from embed_model_sha256 in config/server.example.yaml"
+ok "DINOv2-S sha256 agrees in packages/shared, models/MODELS.md and the example config"
+
+emodels="$tmp/dinov2 models"
+mkdir -p "$emodels"
+edest="$emodels/dinov2-s.onnx"
+out="$( (optional_model_source "$tmp/src/absent.onnx" "$edest" "$esha" 0 "dog identity stays off") 2>&1 >/dev/null)" ||
+  fail "a missing optional embedding model failed the install"
+case "$out" in *"warning: no model"*"dog identity stays off"*) ;; *) fail "no warning for a missing embedding model" ;; esac
+if (optional_model_source "$tmp/src/absent.onnx" "$edest" "$esha" 1 x) 2>/dev/null; then
+  fail "a missing --embed-model was accepted"
+fi
+for required in 0 1; do
+  if (optional_model_source "$tmp/src/model.onnx" "$edest" "$esha" "$required" x) 2>/dev/null; then
+    fail "an embedding model with another sha256 was accepted (required=$required)"
+  fi
+done
+if (install_file "$tmp/src/model.onnx" "$edest" 644 "$esha") 2>/dev/null; then
+  fail "install_file accepted an embedding model with another sha256"
+fi
+[ -z "$(ls -A "$emodels")" ] || fail "a refused embedding model left files behind"
+[ "$( (optional_model_source "$tmp/src/model.onnx" "$edest" "$good" 0 x) 2>/dev/null)" = "$tmp/src/model.onnx" ] ||
+  fail "a matching embedding model was not selected"
+(install_file "$tmp/src/model.onnx" "$edest" 644 "$good") 2>/dev/null || fail "install_file (embedding model)"
+[ -z "$( (optional_model_source "$tmp/src/absent.onnx" "$edest" "$good" 1 x) 2>/dev/null)" ] ||
+  fail "an installed embedding model with the right sha256 was selected again"
+[ "$(ls -A "$emodels")" = dinov2-s.onnx ] || fail "embedding model install left a staged file behind"
+# install.sh wires it: the option, the destination the server expects and the sha check.
+grep -q -- '--embed-model) need_arg' "$DEPLOY_DIR/install.sh" || fail "install.sh has no --embed-model"
+# shellcheck disable=SC2016 # literal text of install.sh, not expansions
+grep -q 'embed_model_dest="$data_dir/models/dinov2-s.onnx"' "$DEPLOY_DIR/install.sh" ||
+  fail "install.sh does not install to <data dir>/models/dinov2-s.onnx"
+# shellcheck disable=SC2016
+grep -q 'install_file "$embed_model" "$embed_model_dest" 644 "$embed_model_sha"' "$DEPLOY_DIR/install.sh" ||
+  fail "install.sh does not check the embedding model's sha256"
+ok "embedding model: missing is a warning (an error with --embed-model), another sha256 refused, installed once"
 
 printf '#!/bin/sh\necho 1\n' >"$tmp/src/dd-daemon"
 (install_file "$tmp/src/dd-daemon" "$tmp/daemon-bin/dd-daemon" 755) 2>/dev/null || fail "install_file (binary)"

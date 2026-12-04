@@ -9,6 +9,7 @@ import { ptzStateQuery } from "../../api/queries.js";
 import { formatDuration } from "../storage/format.js";
 import { formatClock } from "../timeline/timeline-math.js";
 import styles from "./Events.module.css";
+import { IdentityBlock } from "./IdentityBlock.js";
 import {
   CLASS_COLORS,
   CLASS_LABELS,
@@ -21,10 +22,12 @@ import { trackQuery } from "./queries.js";
 export interface EventDrawerProps {
   trackId: number;
   cameraName(cameraId: string): string;
+  /** Opened from the blind identity review: the model's identity guesses stay hidden. */
+  blind?: boolean;
   onClose(): void;
 }
 
-export function EventDrawer({ trackId, cameraName, onClose }: EventDrawerProps) {
+export function EventDrawer({ trackId, cameraName, blind = false, onClose }: EventDrawerProps) {
   const track = useQuery(trackQuery(trackId));
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -56,7 +59,7 @@ export function EventDrawer({ trackId, cameraName, onClose }: EventDrawerProps) 
           Could not load the event: {errorMessage(track.error)}
         </p>
       )}
-      {t && <EventDetail track={t} cameraName={cameraName(t.cameraId)} />}
+      {t && <EventDetail track={t} cameraName={cameraName(t.cameraId)} blind={blind} />}
     </aside>
   );
 }
@@ -65,7 +68,15 @@ function percent(score: number): string {
   return `${Math.round(score * 100)} %`;
 }
 
-function EventDetail({ track, cameraName }: { track: TrackDetail; cameraName: string }) {
+function EventDetail({
+  track,
+  cameraName,
+  blind,
+}: {
+  track: TrackDetail;
+  cameraName: string;
+  blind: boolean;
+}) {
   const ptz = useQuery({ ...ptzStateQuery(track.cameraId), enabled: track.presetId !== null });
   const preset = ptz.data?.presets.find((p) => p.id === track.presetId);
   const label = `${CLASS_LABELS[track.class]} at ${formatEventTime(track.startMs)}`;
@@ -95,6 +106,7 @@ function EventDetail({ track, cameraName }: { track: TrackDetail; cameraName: st
           No recording covers this event any more (retention may have deleted it).
         </p>
       )}
+      <IdentityBlock track={track} blind={blind} />
       <dl className={styles["facts"]}>
         <dt>Class</dt>
         <dd>

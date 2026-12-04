@@ -20,6 +20,7 @@ import { buildHttpServer } from "../../src/http/server.js";
 import type { PtzService } from "../../src/ptz/index.js";
 import type { Core, Services } from "../../src/services.js";
 import { tempDir, testServices } from "../helpers.js";
+import { correctTrack, insertDog } from "../identity/routes-fixture.js";
 import { insertSegment, recorderPath } from "../playback/helpers.js";
 import {
   insertPreset,
@@ -160,6 +161,34 @@ describe("analytics routes", () => {
     expect((await get("/api/analytics/tracks?cursor=12-0")).statusCode).toBe(400);
     expect((await get("/api/analytics/tracks?cursor=nope")).statusCode).toBe(400);
     expect((await get("/api/analytics/tracks?limit=101")).statusCode).toBe(400);
+  });
+
+  it("carries the effective identity of dog-group tracks and filters by dog and status", async () => {
+    const db = services.db.db;
+    const dog = insertDog(db, "Alpha");
+    const a = insertTrack(db, { startMs: T0 });
+    const b = insertTrack(db, { startMs: T0 + 1000, class: "cat" });
+    const c = insertTrack(db, { startMs: T0 + 2000 });
+    const p = insertTrack(db, { startMs: T0 + 3000, class: "person" });
+    correctTrack(db, a.id, "dog", dog);
+    correctTrack(db, b.id, "not_ours");
+    // A person row (never written by ingest) still shows no identity.
+    correctTrack(db, p.id, "not_a_dog");
+    const list = trackListSchema.parse((await get("/api/analytics/tracks")).json());
+    expect(list.tracks.map((t) => [t.id, t.identity])).toEqual([
+      [p.id, null],
+      [c.id, null],
+      [b.id, { status: "not_ours", dogId: null, corrected: true }],
+      [a.id, { status: "dog", dogId: dog, corrected: true }],
+    ]);
+    const ids = async (query: string) =>
+      trackListSchema
+        .parse((await get(`/api/analytics/tracks?${query}`)).json())
+        .tracks.map((t) => t.id);
+    expect(await ids(`dogId=${dog}`)).toEqual([a.id]);
+    expect(await ids("identity=not_ours")).toEqual([b.id]);
+    const detail = trackDetailSchema.parse((await get(`/api/analytics/tracks/${a.id}`)).json());
+    expect(detail.identity).toEqual({ status: "dog", dogId: dog, corrected: true });
   });
 
   it("returns a track with samples, zone visits and the padded recording segments", async () => {

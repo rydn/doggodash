@@ -13,7 +13,8 @@
       "!.eminiar",
       "!.claude",
       "!apps/web/src/vendor",
-      "!packages/shared/src/daemon/generated"
+      "!packages/shared/src/daemon/generated",
+      "!crates/dd-vision/tests/fixtures/posture_head_synthetic.json"
     ]
   },
   "formatter": {

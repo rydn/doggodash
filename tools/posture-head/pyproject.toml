@@ -1,0 +1,16 @@
+[project]
+name = "posture-head"
+version = "0.0.0"
+description = "Offline tool: trains the softmax posture head over DINOv2-S crop embeddings for crates/dd-vision"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy==2.5.5",
+]
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.2",
+]
+
+[tool.uv]
+package = false

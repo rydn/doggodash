@@ -25,8 +25,8 @@ and writes the results outside the repo.
 | `newsyslog.d/doggodash.conf.template` | rotation of the log files, 10 MB x 5 |
 
 Defaults: data dir `~/Library/Application Support/DoggoDash` (database, backups, `run/`,
-exports, `bin/go2rtc`, `bin/dd-daemon`, `models/rfdetr-n.onnx`, `models/yamnet.onnx`, `analytics/` with the daemon's
-spool and CoreML cache, `thumbnails/`), log dir `~/Library/Logs/DoggoDash`. The log dir is
+exports, `bin/go2rtc`, `bin/dd-daemon`, `models/rfdetr-n.onnx`, `models/yamnet.onnx`, `models/dinov2-s.onnx`, `analytics/` with the daemon's
+spool, CoreML cache and dog crops (`analytics/crops/`), `thumbnails/`), log dir `~/Library/Logs/DoggoDash`. The log dir is
 separate because newsyslog cannot handle file names with spaces. Pass `--data-dir` /
 `--log-dir` to change them; the data dir must match `data_dir` in the server config.
 
@@ -48,6 +48,10 @@ separate because newsyslog cannot handle file names with spaces. Pass `--data-di
    (`uv run --project tools/export-yamnet python tools/export-yamnet/export.py`, see
    `models/MODELS.md`), or copy it in and pass `--audio-model FILE`. It is optional: without
    it everything else installs and runs, and bark detection stays off (audio `no_model`).
+   For dog identity export the DINOv2-S model `models/dinov2-s.onnx`
+   (`uv run --project tools/export-dinov2 python tools/export-dinov2/export.py`, see
+   `models/MODELS.md`), or copy it in and pass `--embed-model FILE`. It is optional too:
+   without it dog identity stays off (embeddings `no_model`).
 5. **Config**: copy `config/server.example.yaml` to `config/server.local.yaml` and
    `config/cameras.example.yaml` to `config/cameras.local.yaml`, fill them in, then
    `chmod 600 config/*.local.yaml`. Both are gitignored; the server refuses a cameras file
@@ -56,8 +60,8 @@ separate because newsyslog cannot handle file names with spaces. Pass `--data-di
    checks Node 26, the config file modes and the model's sha256 (before building anything),
    runs `pnpm install --frozen-lockfile`, the web and server builds and
    `cargo build --release --locked -p dd-daemon`, then installs `<data dir>/bin/dd-daemon` and
-   `<data dir>/models/rfdetr-n.onnx`, plus `<data dir>/models/yamnet.onnx` when there is one
-   (see [Vision daemon](#vision-daemon-dd-daemon)). It
+   `<data dir>/models/rfdetr-n.onnx`, plus `<data dir>/models/yamnet.onnx` and
+   `<data dir>/models/dinov2-s.onnx` when there are ones (see [Vision daemon](#vision-daemon-dd-daemon)). It
    renders everything into `<data dir>/deploy/`, copies the plists to `~/Library/LaunchAgents/`
    and loads them with `launchctl bootstrap gui/<uid>`. With `--newsyslog` it installs the
    rotation file into `/etc/newsyslog.d/` with sudo; without it it prints the command.
@@ -126,6 +130,18 @@ dies, the daemon notices within a second and exits.
   an error. For two cameras the audio path costs about 2–3 % of one core, mostly the two ffmpeg
   audio readers; YAMNet runs only on windows that pass the energy/flux gate (Phase 3 status in
   `docs/implementation_plan.md`).
+- **Dog identity (phase 4)**: the daemon embeds crops of dog tracks with DINOv2-S on the CPU
+  (`analytics.embedder: dinov2`, the default), from the frames it already decodes: no extra
+  camera session or go2rtc consumer. `install.sh` installs `models/dinov2-s.onnx` (or
+  `--embed-model FILE`) as `<data dir>/models/dinov2-s.onnx` (0644), the default
+  `analytics.embed_model`, exactly like the YAMNet model: the sha256 must be `DINOV2_S_SHA256`
+  (`models/MODELS.md`, and `embed_model_sha256` in the example config), a mismatch is refused
+  before the build, a missing file is a warning (an error with `--embed-model`) and the health
+  page shows the embedder as `no_model` until it is installed. The crop JPEGs (about 10 KB
+  each) go to `<data dir>/analytics/crops/<camera>/<day>/` (directories 0700, files 0600);
+  unlabelled ones are pruned with the track samples, labelled ones are kept. Labelling and
+  evaluation are described in `docs/identity.md`; the measured cost is in
+  `apps/server/test/real/results-phase4.md`.
 - **Linkage**: only the binary is installed, so `install.sh` refuses a build that loads a
   library macOS does not ship (`otool -L`). The release build links ONNX Runtime statically
   (ort's `download-binaries` feature): `otool -L` lists only `/usr/lib` libraries and the
@@ -149,7 +165,8 @@ dies, the daemon notices within a second and exits.
 - **Health page, Analytics card**: `degraded` means the binary or the model is missing (run
   `install.sh`); `error` with `model hash mismatch` means another model file is in place
   (reinstall it). A camera's audio `no_model` means the YAMNet file is missing or has another
-  sha256 (the reason says which); vision keeps running. A daemon from another commit than the server may speak another protocol
+  sha256 (the reason says which); vision keeps running. The same holds for the embedder
+  (`no_model`: no `dinov2-s.onnx`; `error`: another sha256): tracks then stay unidentified. A daemon from another commit than the server may speak another protocol
   version and is refused; `install.sh` always installs both from the same checkout.
 
 ## Upgrade
@@ -175,7 +192,9 @@ again (about 30 s on the CPU meanwhile) and deletes the old cache.
    `-wal`/`-shm` files), then run `deploy/install.sh --skip-build` to load it again.
 3. Rolling back to before phase 2: the analytics migration only added tables, so step 2 is
    optional. `bin/dd-daemon`, `models/`, `analytics/` and `thumbnails/` in the data dir are
-   then unused; delete them by hand if wanted.
+   then unused; delete them by hand if wanted. Rolling back to before phase 4 is the same: the
+   identity migration only added tables and two nullable columns; `analytics/crops/` and
+   `models/dinov2-s.onnx` are then unused.
 
 ## Logs and rotation
 
@@ -195,8 +214,9 @@ are.
 
 `deploy/test.sh` (needs `brew install shellcheck`) runs shellcheck, renders every template into
 a temp dir with awkward paths and checks the output with `plutil -lint`. It checks that the
-RF-DETR and YAMNet model hashes are the same in `packages/shared`, `models/MODELS.md` and the
-example config, that the YAMNet model is optional (a warning) unless `--audio-model` names it, that a
+RF-DETR, YAMNet and DINOv2-S model hashes are the same in `packages/shared`, `models/MODELS.md`
+and the example config, that the YAMNet and DINOv2-S models are optional (a warning) unless
+`--audio-model` / `--embed-model` names them, that a
 model with another sha256 is refused and leaves nothing behind, that installs rename a new file
 into place and are idempotent, and that the linkage check refuses non-system libraries (and
 passes `target/release/dd-daemon` when it is built). Then it checks that a tampered go2rtc

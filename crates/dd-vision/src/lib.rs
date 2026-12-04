@@ -1,8 +1,10 @@
 //! Vision analytics: RF-DETR detection through ort, per-class filters, `ByteTrack` tracking,
-//! zones and PTZ gating. Pure and I/O free apart from the ort session.
+//! zones and PTZ gating, and `DINOv2` crop embeddings for dog identity. Pure and I/O free apart
+//! from the ort sessions and the model files they load.
 
 pub mod classes;
 pub mod detector;
+pub mod embed;
 pub mod fake;
 pub mod postprocess;
 pub mod preprocess;

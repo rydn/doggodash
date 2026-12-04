@@ -21,6 +21,16 @@ import {
   queryMsSchema,
   timeRangeQuerySchema,
 } from "./common.js";
+import {
+  defaultIdentitySettings,
+  effectiveIdentityStatusSchema,
+  embedSettingsPatchSchema,
+  embedStatusSchema,
+  identitySettingsPatchSchema,
+  identitySettingsSchema,
+  mergeIdentitySettings,
+  trackIdentitySummarySchema,
+} from "./identity.js";
 import { TIMELINE_MAX_SPAN_MS, timelineSegmentSchema } from "./recordings.js";
 
 /** Classes the detector reports (COCO person, bird, cat, dog). */
@@ -90,6 +100,8 @@ export const analyticsSettingsSchema = z
     spoolMaxMb: z.number().int().min(16).max(4096),
     /** Bark detection (phase 3); stored settings without it get defaultAudioSettings(). */
     audio: audioSettingsSchema.default(defaultAudioSettings),
+    /** Dog identity and activity (phase 4); stored settings without it get the defaults. */
+    identity: identitySettingsSchema.default(defaultIdentitySettings),
   })
   .refine((s) => s.trackRetentionDays >= s.eventRetentionDays, {
     path: ["trackRetentionDays"],
@@ -110,6 +122,8 @@ export const analyticsSettingsPatchSchema = z
     spoolMaxMb: analyticsSettingsSchema.shape.spoolMaxMb.optional(),
     /** Partial: merged into the current audio settings (see mergeAnalyticsSettings). */
     audio: audioSettingsPatchSchema.optional(),
+    /** Partial: merged into the current identity settings (see mergeAnalyticsSettings). */
+    identity: identitySettingsPatchSchema.optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "must change at least one setting");
 
@@ -130,23 +144,26 @@ export function defaultAnalyticsSettings(eventRetentionDays = 90): AnalyticsSett
     sampleRetentionDays: 30,
     spoolMaxMb: 256,
     audio: defaultAudioSettings(),
+    identity: defaultIdentitySettings(),
   };
 }
 
 /**
- * `current` with `patch` applied: top-level keys replace, `audio` (and its thresholds) merge key
- * by key. Validate the result with analyticsSettingsSchema (cross-field rules).
+ * `current` with `patch` applied: top-level keys replace, `audio` (and its thresholds) and
+ * `identity` (and its embed settings) merge key by key. Validate the result with
+ * analyticsSettingsSchema (cross-field rules).
  */
 export function mergeAnalyticsSettings(
   current: AnalyticsSettings,
   patch: AnalyticsSettingsPatch,
 ): AnalyticsSettings {
-  const { audio, ...rest } = patch;
+  const { audio, identity, ...rest } = patch;
   const next: AnalyticsSettings = { ...current };
   for (const [key, value] of Object.entries(rest)) {
     if (value !== undefined) (next as Record<string, unknown>)[key] = value;
   }
   next.audio = audio ? mergeAudioSettings(current.audio, audio) : current.audio;
+  next.identity = identity ? mergeIdentitySettings(current.identity, identity) : current.identity;
   return next;
 }
 
@@ -187,6 +204,8 @@ export const trackSummarySchema = z.object({
   thumbState: thumbStateSchema,
   /** Set when thumbState is "done" (the thumbnail route of this track). */
   thumbnailUrl: z.string().startsWith("/api/").nullable(),
+  /** Effective identity (phase 4); null for tracks outside the dog group or older servers. */
+  identity: trackIdentitySummarySchema.nullable().default(null),
 });
 
 export const trackSampleSchema = z.object({
@@ -194,6 +213,8 @@ export const trackSampleSchema = z.object({
   box: boxSchema,
   score: unit,
   stationary: z.boolean(),
+  /** Body lengths per second (phase 4); null for samples from older daemons. */
+  speed: z.number().min(0).nullable().default(null),
 });
 
 export const trackZoneVisitSchema = z.object({
@@ -209,6 +230,8 @@ export const trackDetailSchema = trackSummarySchema.extend({
   uuid: z.uuid(),
   poseLogId: dbIdSchema.nullable(),
   sampleCount: countSchema,
+  /** Body lengths per second (phase 4); null for tracks from older daemons or still open. */
+  maxSpeed: z.number().min(0).nullable().default(null),
   /** The frame the thumbnail is cut from. */
   best: z.object({ tsMs: msSchema, box: boxSchema }),
   /** Oldest first; empty once older than sampleRetentionDays. */
@@ -249,6 +272,10 @@ export const tracksQuerySchema = z
     zoneId: fromText(dbIdSchema).optional(),
     /** (endMs ?? lastSeenMs) - startMs at least this. */
     minDurationMs: fromText(countSchema).optional(),
+    /** Tracks whose effective identity is this dog. */
+    dogId: fromText(dbIdSchema).optional(),
+    /** Tracks with this effective identity status. */
+    identity: effectiveIdentityStatusSchema.optional(),
     cursor: trackCursorSchema.optional(),
     limit: fromText(z.number().int().min(1).max(TRACKS_MAX_LIMIT)).default(TRACKS_DEFAULT_LIMIT),
   })
@@ -392,6 +419,8 @@ export const detectionOverridesSchema = z.strictObject({
   maxArea: unit.optional(),
   tileFps: tileFps.optional(),
   cropFps: cropFps.optional(),
+  /** Replace some of the global embed settings for the camera (identity.embed). */
+  embed: embedSettingsPatchSchema.optional(),
   /** The camera's bark detection switch (with the global analytics.audio.enabled). */
   audioEnabled: z.boolean().optional(),
   /** Replace some kinds' global audio thresholds. */
@@ -529,6 +558,8 @@ export const analyticsStatusSchema = z.object({
   cameras: z.array(analyticsCameraStatusSchema),
   /** The audio tagger the daemon loaded; null when audio is off or failed to load. */
   audioModel: audioModelStatusSchema.nullable().default(null),
+  /** The daemon's embedder (phase 4); null without an embedder block (or older servers). */
+  embed: embedStatusSchema.nullable().default(null),
 });
 
 export type DetectionClass = z.infer<typeof detectionClassSchema>;

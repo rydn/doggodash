@@ -55,6 +55,7 @@ fn settings() -> DetectionSettings {
         tile_fps: 1.0,
         crop_fps: 5.0,
         audio: dd_daemon::protocol::AudioSettings::default(),
+        embed: dd_daemon::protocol::EmbedSettings::default(),
         spool_max_mb: 256,
         spool_max_age_days: 7,
     }
@@ -117,6 +118,7 @@ async fn start(spool: &Path, detector: DetectorSlot, cameras: Vec<CameraConfig>)
         runtime: runtime(cameras),
         pipeline: PipelineOptions::new(lavfi()),
         audio: None,
+        embed: None,
     })
     .await
     .expect("daemon starts")
@@ -202,6 +204,7 @@ fn kind(m: &DaemonMessage) -> String {
         DaemonMessage::AudioState(s) => format!("audio.state:{:?}", s.state),
         DaemonMessage::BarkStart(_) => "bark.start".into(),
         DaemonMessage::BarkEnd(e) => format!("bark.end:{:?}", e.end_reason),
+        DaemonMessage::TrackEmbedding(_) => "track.embedding".into(),
     }
 }
 

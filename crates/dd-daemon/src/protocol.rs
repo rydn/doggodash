@@ -28,7 +28,9 @@ use uuid::Uuid;
 /// `TrackStats.hits`).
 /// 3: audio (`audioInputUrl`, `DetectionSettings.audio`, `CameraHealth.audio`, `Hello.audioModel`,
 /// `audio.state`, `bark.start`, `bark.end`).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// 4: identity (`Sample.speed`, `TrackStats.maxSpeed`, `track.embedding`, `DetectionSettings.embed`,
+/// `Hello.embedModel`, `Health.embed`).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A normalised `[x, y, w, h]` box (top-left corner, width, height) of the source frame.
 pub type BBox = [f32; 4];
@@ -122,6 +124,8 @@ pub struct Sample {
     pub bbox: BBox,
     pub score: f32,
     pub stationary: bool,
+    /// Body lengths per second (`0..=50`).
+    pub speed: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -186,6 +190,9 @@ pub struct Hello {
     /// The audio tagger (and optional head) in use, `null` when audio is not configured or its
     /// model failed to load.
     pub audio_model: Option<AudioModelInfo>,
+    /// The embedder (and optional posture head) in use, `null` when none is configured or it
+    /// failed to load.
+    pub embed_model: Option<EmbedModelInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -237,6 +244,8 @@ pub struct TrackStats {
     pub stationary_ms: u64,
     pub moving_ms: u64,
     pub hits: TrackHits,
+    /// Highest speed of the track, in body lengths per second.
+    pub max_speed: f32,
 }
 
 /// The highest-score observation of a track (Node cuts the thumbnail there).
@@ -330,6 +339,113 @@ pub struct CameraHealth {
     pub main: Option<MainHealth>,
     /// The audio pipeline, `null` when the daemon has no audio configuration.
     pub audio: Option<AudioHealth>,
+}
+
+/// Where a crop embedded for identity came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum EmbedSource {
+    Sub,
+    Main,
+}
+
+/// The light a crop was taken in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Lighting {
+    Day,
+    Ir,
+}
+
+/// What the embedder is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EmbedState {
+    /// Disabled in the settings.
+    Off,
+    Ready,
+    /// The model failed to load.
+    NoModel,
+    Error,
+}
+
+/// Posture scores of a crop (`0..=1`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Posture {
+    pub lying: f32,
+    pub sitting: f32,
+    pub standing: f32,
+    pub other: f32,
+}
+
+/// The posture head in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HeadInfo {
+    pub version: u32,
+    /// Lowercase hex sha256 of the head file.
+    pub sha256: String,
+}
+
+/// The embedder (and optional posture head) the daemon runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EmbedModelInfo {
+    /// For example "dinov2-s" or "fake".
+    pub name: String,
+    /// Lowercase hex sha256 of the model file (all zeros for the fake embedder).
+    pub sha256: String,
+    pub dim: u32,
+    pub posture_head: Option<HeadInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EmbedHealth {
+    pub state: EmbedState,
+    /// Why (for example the load error).
+    pub reason: Option<String>,
+    /// Jobs waiting for the embed thread.
+    pub queued: u32,
+    pub embedded: u64,
+    /// Jobs dropped because the queue was full.
+    pub dropped: u64,
+    pub crop_write_errors: u64,
+    /// The last inference times in milliseconds (a ring, oldest first).
+    pub infer_ms: Vec<f64>,
+}
+
+/// One crop embedded for identity. Spooled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TrackEmbedding {
+    pub track_id: Uuid,
+    pub embedding_id: Uuid,
+    pub ts_ms: u64,
+    #[serde(rename = "box")]
+    pub bbox: BBox,
+    pub source: EmbedSource,
+    pub lighting: Lighting,
+    /// Height of the box in source pixels.
+    pub px_h: u32,
+    pub score: f32,
+    pub stationary: bool,
+    /// For example "dinov2-s" or "fake".
+    pub model: String,
+    /// Base64 (standard, padded) of `dim` f32 little-endian values, L2-normalised.
+    pub vector: String,
+    pub posture: Option<Posture>,
+    /// Relative to the daemon's crop directory: `<camera>/<date>/<uuid>.jpg`.
+    pub crop_path: Option<String>,
 }
 
 /// What the daemon is doing with one camera's audio.
@@ -499,6 +615,8 @@ pub struct Health {
     pub ep: EpStatus,
     pub rss_bytes: u64,
     pub spool: SpoolHealth,
+    /// The embedder, `null` when the daemon has no embedder configuration.
+    pub embed: Option<EmbedHealth>,
 }
 
 /// Reply to [`Pause`] once the camera's tracks have ended and its ffmpeg has exited. Never
@@ -535,6 +653,8 @@ pub enum DaemonMessage {
     BarkStart(BarkStart),
     #[serde(rename = "bark.end")]
     BarkEnd(BarkEnd),
+    #[serde(rename = "track.embedding")]
+    TrackEmbedding(TrackEmbedding),
 }
 
 impl DaemonMessage {
@@ -549,6 +669,7 @@ impl DaemonMessage {
                 | Self::AudioState(_)
                 | Self::BarkStart(_)
                 | Self::BarkEnd(_)
+                | Self::TrackEmbedding(_)
         )
     }
 }
@@ -640,6 +761,40 @@ impl Default for AudioSettings {
     }
 }
 
+/// Identity embedding settings (global, or one camera's effective override).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EmbedSettings {
+    pub enabled: bool,
+    /// Gap between embeddings of one track for its first `burst`.
+    pub interval_ms: u32,
+    /// Gap after the burst, and while the track is stationary.
+    pub steady_interval_ms: u32,
+    pub stationary_interval_ms: u32,
+    pub burst: u32,
+    pub max_per_track: u32,
+    /// Crops shorter than this (source pixels) are skipped.
+    pub min_crop_px: u32,
+    /// Daemon-wide cap on embeddings per second.
+    pub max_per_second: f32,
+}
+
+impl Default for EmbedSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_ms: 2000,
+            steady_interval_ms: 10_000,
+            stationary_interval_ms: 30_000,
+            burst: 5,
+            max_per_track: 24,
+            min_crop_px: 64,
+            max_per_second: 2.0,
+        }
+    }
+}
+
 /// Detection and spool settings (global, or one camera's effective override).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -663,6 +818,8 @@ pub struct DetectionSettings {
     pub crop_fps: f32,
     /// Audio (bark) detection settings.
     pub audio: AudioSettings,
+    /// Identity embedding settings.
+    pub embed: EmbedSettings,
     pub spool_max_mb: u32,
     pub spool_max_age_days: u32,
 }
@@ -802,6 +959,7 @@ mod tests {
             bbox: [0.25, 0.5, 0.125, 0.25],
             score: 0.875,
             stationary: false,
+            speed: 0.5,
         }
     }
 
@@ -822,6 +980,7 @@ mod tests {
             tile_fps: 1.0,
             crop_fps: 5.0,
             audio: AudioSettings::default(),
+            embed: EmbedSettings::default(),
             spool_max_mb: 256,
             spool_max_age_days: 7,
         }
@@ -855,9 +1014,98 @@ mod tests {
                 head_version: Some(2),
                 head_sha256: Some("2".repeat(64)),
             }),
+            embed_model: Some(EmbedModelInfo {
+                name: "dinov2-s".into(),
+                sha256: "3".repeat(64),
+                dim: EMBED_DIM,
+                posture_head: Some(HeadInfo {
+                    version: 1,
+                    sha256: "4".repeat(64),
+                }),
+            }),
         }
     }
 
+    const EMBED_DIM: u32 = 384;
+
+    /// A deterministic unit-length vector of `EMBED_DIM` values.
+    fn vector() -> Vec<f32> {
+        let raw: Vec<f32> = (0..EMBED_DIM).map(|i| (i % 7) as f32 - 3.0).collect();
+        let norm = raw.iter().map(|v| v * v).sum::<f32>().sqrt();
+        raw.into_iter().map(|v| v / norm).collect()
+    }
+
+    fn encode_vector(v: &[f32]) -> String {
+        let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        base64_encode(&bytes)
+    }
+
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    /// Standard padded base64 (kept local so the protocol tests need no extra dependency).
+    fn base64_encode(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn base64_decode(text: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for chunk in text.as_bytes().chunks(4) {
+            let mut n = 0u32;
+            let mut pad = 0;
+            for &c in chunk {
+                n <<= 6;
+                if c == b'=' {
+                    pad += 1;
+                } else {
+                    n |= B64.iter().position(|&b| b == c).unwrap() as u32;
+                }
+            }
+            for i in 0..3 - pad {
+                out.push((n >> (16 - 8 * i)) as u8);
+            }
+        }
+        out
+    }
+
+    fn embedding(vector: String) -> TrackEmbedding {
+        TrackEmbedding {
+            track_id: uuid(1),
+            embedding_id: uuid(20),
+            ts_ms: T0 + 2000,
+            bbox: [0.25, 0.5, 0.125, 0.25],
+            source: EmbedSource::Main,
+            lighting: Lighting::Day,
+            px_h: 270,
+            score: 0.875,
+            stationary: false,
+            model: "dinov2-s".into(),
+            vector,
+            posture: Some(Posture {
+                lying: 0.0625,
+                sitting: 0.125,
+                standing: 0.75,
+                other: 0.0625,
+            }),
+            crop_path: Some(format!("garden/2025-11-24/{}.jpg", uuid(20))),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn health() -> Health {
         Health {
             cameras: vec![
@@ -958,6 +1206,15 @@ mod tests {
                 oldest_ms: Some(T0),
                 dropped_updates: 0,
             },
+            embed: Some(EmbedHealth {
+                state: EmbedState::Ready,
+                reason: None,
+                queued: 1,
+                embedded: 120,
+                dropped: 2,
+                crop_write_errors: 0,
+                infer_ms: vec![41.5, 39.25, 44.0],
+            }),
         }
     }
 
@@ -1015,6 +1272,7 @@ mod tests {
                         tile: 4,
                         crop: 8,
                     },
+                    max_speed: 2.5,
                 },
                 best: BestSample {
                     ts_ms: T0 + 5000,
@@ -1081,6 +1339,37 @@ mod tests {
                 },
                 tagger: "yamnet".into(),
                 head_version: Some(2),
+            }),
+            DaemonMessage::TrackEmbedding(embedding(encode_vector(&vector()))),
+            // A hello without an embedder, a health without an embed block.
+            DaemonMessage::Hello(Hello {
+                embed_model: None,
+                ..hello()
+            }),
+            DaemonMessage::Hello(Hello {
+                embed_model: Some(EmbedModelInfo {
+                    name: "fake".into(),
+                    sha256: "0".repeat(64),
+                    dim: EMBED_DIM,
+                    posture_head: None,
+                }),
+                ..hello()
+            }),
+            DaemonMessage::Health(Health {
+                embed: None,
+                ..health()
+            }),
+            DaemonMessage::Health(Health {
+                embed: Some(EmbedHealth {
+                    state: EmbedState::NoModel,
+                    reason: Some("model hash mismatch".into()),
+                    queued: 0,
+                    embedded: 0,
+                    dropped: 0,
+                    crop_write_errors: 3,
+                    infer_ms: vec![],
+                }),
+                ..health()
             }),
         ];
         let mut seq = 0;
@@ -1253,6 +1542,36 @@ mod tests {
         assert_eq!(bark_end["body"]["endReason"], "max_duration");
         assert_eq!(bark_end["body"]["peaks"]["dog"], 0.9375);
         assert_eq!(bark_end["body"]["scores"]["bark"][2], 255);
+        assert_eq!(start["body"]["first"]["speed"], 0.5);
+        assert_eq!(end["body"]["stats"]["maxSpeed"], 2.5);
+        assert_eq!(hello["body"]["embedModel"]["name"], "dinov2-s");
+        assert_eq!(hello["body"]["embedModel"]["dim"], 384);
+        assert_eq!(hello["body"]["embedModel"]["postureHead"]["version"], 1);
+        assert!(round_trip(&fixtures[11])["body"]["embedModel"].is_null());
+        assert!(round_trip(&fixtures[12])["body"]["embedModel"]["postureHead"].is_null());
+        assert_eq!(health["body"]["embed"]["state"], "ready");
+        assert_eq!(health["body"]["embed"]["cropWriteErrors"], 0);
+        assert!(round_trip(&fixtures[13])["body"]["embed"].is_null());
+        assert_eq!(
+            round_trip(&fixtures[14])["body"]["embed"]["state"],
+            "no_model"
+        );
+        let embedding = round_trip(&fixtures[10]);
+        assert!(embedding["seq"].is_u64());
+        assert_eq!(embedding["body"]["type"], "track.embedding");
+        assert_eq!(embedding["body"]["source"], "main");
+        assert_eq!(embedding["body"]["lighting"], "day");
+        assert_eq!(embedding["body"]["pxH"], 270);
+        assert_eq!(embedding["body"]["posture"]["standing"], 0.75);
+        assert_eq!(embedding["body"]["box"][1], 0.5);
+        let settings = round_trip(&node_fixtures()[1]);
+        assert_eq!(settings["settings"]["embed"]["intervalMs"], 2000);
+        assert_eq!(settings["settings"]["embed"]["maxPerSecond"], 2.0);
+        assert_eq!(
+            serde_json::to_value(EmbedState::NoModel).unwrap(),
+            "no_model"
+        );
+        assert_eq!(serde_json::to_value(Lighting::Ir).unwrap(), "ir");
         let frame = round_trip(&DaemonFrame(fixtures));
         assert!(frame.is_array());
 
@@ -1294,9 +1613,45 @@ mod tests {
         assert_eq!(
             spooled,
             [
-                false, true, true, true, true, false, false, true, true, true
+                false, true, true, true, true, false, false, true, true, true, true, false, false,
+                false, false
             ]
         );
+    }
+
+    #[test]
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    fn vector_round_trips_through_base64() {
+        let original = vector();
+        let encoded = encode_vector(&original);
+        // ceil(dim * 4 / 3) rounded up to a multiple of 4, padded.
+        let bytes = original.len() * 4;
+        assert_eq!(encoded.len(), bytes.div_ceil(3) * 4);
+        let raw = base64_decode(&encoded);
+        assert_eq!(raw.len(), bytes);
+        let back: Vec<f32> = raw
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(back, original);
+        let norm = back.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn embed_settings_defaults_match_the_design() {
+        let d = EmbedSettings::default();
+        assert!(d.enabled);
+        assert_eq!(
+            (
+                d.interval_ms,
+                d.steady_interval_ms,
+                d.stationary_interval_ms
+            ),
+            (2000, 10_000, 30_000)
+        );
+        assert_eq!((d.burst, d.max_per_track, d.min_crop_px), (5, 24, 64));
+        assert!((d.max_per_second - 2.0).abs() < f32::EPSILON);
     }
 
     #[test]

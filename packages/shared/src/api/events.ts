@@ -2,7 +2,8 @@ import { z } from "zod";
 import { analyticsStateSchema, detectionClassSchema } from "./analytics.js";
 import { barkKindSchema } from "./audio.js";
 import { cameraStateSchema, recorderStateSchema } from "./cameras.js";
-import { cameraIdSchema, dbIdSchema, defineRoutes, msSchema } from "./common.js";
+import { cameraIdSchema, countSchema, dbIdSchema, defineRoutes, msSchema } from "./common.js";
+import { effectiveIdentityStatusSchema } from "./identity.js";
 import { ptzPositionSchema } from "./ptz.js";
 import { timelineSegmentSchema } from "./recordings.js";
 import { notificationSchema } from "./system.js";
@@ -71,6 +72,18 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("bark.ended"), cameraId: cameraIdSchema, episodeId: dbIdSchema }),
   /** Attribution, duplicate or review of an episode changed. */
   z.object({ type: z.literal("bark.updated"), episodeId: dbIdSchema }),
+  /** A track's effective identity changed (auto recompute or correction). */
+  z.object({
+    type: z.literal("track.identity"),
+    trackId: dbIdSchema,
+    cameraId: cameraIdSchema,
+    status: effectiveIdentityStatusSchema,
+    dogId: dbIdSchema.nullable(),
+  }),
+  /** The identity gallery was rebuilt. */
+  z.object({ type: z.literal("identity.gallery"), rev: countSchema }),
+  /** A track's activity segments, interactions or zone visits were (re)derived. */
+  z.object({ type: z.literal("activity.updated"), trackId: dbIdSchema }),
 ]);
 
 export type ServerEvent = z.infer<typeof serverEventSchema>;

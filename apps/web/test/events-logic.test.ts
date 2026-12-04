@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { applyServerEvent } from "../src/api/events.js";
 import { queryKeys } from "../src/api/keys.js";
 import {
+  isFiltered,
   minDurationLabel,
   parseEventsSearch,
   patchEventsSearch,
@@ -218,5 +219,37 @@ describe("applyServerEvent (analytics)", () => {
     applyServerEvent(client, { type: "analytics.status", state: "running", detail: null });
     expect(invalidated(client, status)).toBe(true);
     expect(invalidated(client, list)).toBe(false);
+  });
+});
+
+describe("identity filter and blind drawer", () => {
+  it("parses the dog filter and keeps blind only with a track", () => {
+    expect(parseEventsSearch({ dog: 3 })).toEqual({ dog: 3 });
+    expect(parseEventsSearch({ dog: "3" })).toEqual({ dog: 3 });
+    expect(parseEventsSearch({ dog: "not_ours" })).toEqual({ dog: "not_ours" });
+    expect(parseEventsSearch({ dog: "unknown" })).toEqual({ dog: "unknown" });
+    expect(parseEventsSearch({ dog: "rex" })).toEqual({});
+    expect(parseEventsSearch({ dog: 0 })).toEqual({});
+    expect(parseEventsSearch({ track: 4, blind: true })).toEqual({ track: 4, blind: true });
+    expect(parseEventsSearch({ blind: true })).toEqual({});
+  });
+
+  it("maps the dog filter to dogId or the effective identity", () => {
+    expect(trackFilterQuery({ dog: 3 })).toEqual({ ok: true, query: { dogId: 3 } });
+    expect(trackFilterQuery({ dog: "not_ours" })).toEqual({
+      ok: true,
+      query: { identity: "not_ours" },
+    });
+    expect(trackFilterQuery({ dog: "unknown" })).toEqual({
+      ok: true,
+      query: { identity: "unknown" },
+    });
+  });
+
+  it("counts the dog filter as a filter and closes blind with the drawer", () => {
+    expect(isFiltered({ dog: 2 }, "tracks")).toBe(true);
+    expect(patchEventsSearch({ track: 4, blind: true }, { track: undefined })).toEqual({});
+    expect(patchEventsSearch({ track: 4, blind: true }, { track: 5 })).toEqual({ track: 5 });
+    expect(patchEventsSearch({ dog: 2 }, { class: "dog" })).toEqual({ dog: 2, class: "dog" });
   });
 });

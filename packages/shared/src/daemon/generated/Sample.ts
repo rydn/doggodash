@@ -3,4 +3,8 @@
 /**
  * One tracked observation.
  */
-export type Sample = { tsMs: number, box: [number, number, number, number], score: number, stationary: boolean, };
+export type Sample = { tsMs: number, box: [number, number, number, number], score: number, stationary: boolean, 
+/**
+ * Body lengths per second (`0..=50`).
+ */
+speed: number, };

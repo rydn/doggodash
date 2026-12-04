@@ -5,7 +5,7 @@
 // analysis ran (coverage.ts). A missing binary or model leaves the area degraded (checked again
 // on every tick); start() never throws for runtime trouble (go2rtc pattern).
 import { randomBytes, randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, mkdirSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, mkdirSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { barkEpisodes, cameraPoseLog, detectionSettings, zones as zonesTable } from "@doggodash/db";
 import {
@@ -14,6 +14,7 @@ import {
   type AudioCameraHealth,
   type DetectionOverrides,
   detectionOverridesSchema,
+  type EmbedStatus,
   type ProcessStatus,
 } from "@doggodash/shared";
 import {
@@ -24,6 +25,8 @@ import {
   type CameraState,
   type ConfigUpdate,
   type DaemonEnvelope,
+  type EmbedHealth,
+  type EmbedModelInfo,
   type EpStatus,
   type Health,
   type Hello,
@@ -34,6 +37,8 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { AudioCoverageTracker, audioCoverageStateOf } from "../audio/coverage.js";
 import { closeStaleEpisodes, UNKNOWN_TAGGER } from "../audio/ingest.js";
 import { enabledCameras, type Go2rtcService } from "../go2rtc/index.js";
+import { createIdentity, type IdentityOptions, type IdentityService } from "../identity/index.js";
+import { modelKey } from "../identity/settings.js";
 import type { PtzService } from "../ptz/index.js";
 import type { RecorderService } from "../recorder/index.js";
 import type { ScheduledTask } from "../scheduler.js";
@@ -118,6 +123,8 @@ export interface AnalyticsOptions {
     DaemonClientOptions,
     "backoff" | "pingIntervalMs" | "pongTimeoutMs" | "ackIntervalMs"
   >;
+  /** Identity service seams (gallery debounce, background chunking). */
+  identity?: IdentityOptions;
 }
 
 /**
@@ -149,6 +156,12 @@ export interface AnalyticsService extends Component {
   reloadConfig(): void;
   /** Supervisor status of the dd-daemon child; null until it was launched. */
   processStatus(): ProcessStatus | null;
+  /**
+   * Dog identity (phase 4): fed by the ingest (embeddings, ended tracks) and the hello's
+   * embedder; started and stopped with the area (also while the daemon is disabled, so labels
+   * and corrections keep working).
+   */
+  readonly identity: IdentityService;
 }
 
 interface CameraDaemonState {
@@ -176,6 +189,37 @@ function audioStatusOf(health: AudioHealth, openEpisodeId: number | null): Audio
     chunksDropped: health.chunksDropped,
     restarts: health.restarts,
     openEpisodeId,
+  };
+}
+
+/** Nearest-rank percentile of `values` (null when empty). */
+function percentile(values: readonly number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.min(sorted.length, Math.max(1, Math.ceil((p / 100) * sorted.length)));
+  return sorted[rank - 1] ?? null;
+}
+
+/**
+ * The status API's view of the embedder: the hello's model and the latest health. Null when
+ * neither says anything (no embedder block, or a daemon from before phase 4).
+ */
+export function embedStatusOf(
+  info: EmbedModelInfo | null,
+  health: EmbedHealth | null,
+): EmbedStatus | null {
+  if (info === null && health === null) return null;
+  return {
+    state: health?.state ?? "ready",
+    reason: health?.reason ?? null,
+    model: info ? modelKey(info) : null,
+    postureHead: info?.postureHead != null,
+    inferP50Ms: percentile(health?.inferMs ?? [], 50),
+    inferP95Ms: percentile(health?.inferMs ?? [], 95),
+    queued: health?.queued ?? 0,
+    embedded: health?.embedded ?? 0,
+    dropped: health?.dropped ?? 0,
+    cropWriteErrors: health?.cropWriteErrors ?? 0,
   };
 }
 
@@ -229,10 +273,22 @@ export function createAnalytics(
   const coverage = new CoverageTracker(deps.db, log);
   const audioCoverage = new AudioCoverageTracker(deps.db, log);
   const attributionWindowMs = () => deps.settings.get().analytics.audio.attributionWindowS * 1000;
+  const identity = createIdentity(
+    {
+      db: deps.db,
+      log,
+      clock: deps.clock,
+      events: deps.events,
+      settings: deps.settings,
+      paths: deps.paths,
+    },
+    options.identity,
+  );
   const ingest = createIngest({
     db: deps.db,
     log,
     clock: deps.clock,
+    identity,
     audio: () => ({
       attributionWindowMs: attributionWindowMs(),
       tagger: hello?.audioModel?.name ?? UNKNOWN_TAGGER,
@@ -574,6 +630,10 @@ export function createAnalytics(
     hello = daemonHello;
     model = daemonHello.model;
     audioModel = daemonHello.audioModel;
+    // The gallery is keyed by the embedder's model: a new model file starts a new gallery.
+    safely("could not set the identity model", () =>
+      identity.setModel(daemonHello.embedModel ?? null),
+    );
     connectedSinceMs = now;
     disconnectedSinceMs = null;
     lastHealth = null;
@@ -625,6 +685,8 @@ export function createAnalytics(
       applyAudioState(change.cameraId, change.state, change.reason, change.atMs, now);
     }
     for (const event of outcome.events) deps.events.emit(event);
+    // Post-commit identity work (tracks whose in-frame recompute must be retried).
+    safely("identity work after the frame failed", () => identity.afterCommit(outcome));
     for (const { body } of envelopes) {
       if (body.type === "health") {
         onHealth(body, now);
@@ -735,6 +797,12 @@ export function createAnalytics(
         deps.paths.coremlCacheDir,
       ]) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+      if (cfg.embedder !== "off") {
+        // Crops are pictures of the garden: private to the server user, also when the dir
+        // already existed (the daemon creates the per-camera and per-day dirs 0700 itself).
+        mkdirSync(deps.paths.cropsDir, { recursive: true, mode: 0o700 });
+        chmodSync(deps.paths.cropsDir, 0o700);
       }
     } catch (err) {
       log.error({ err }, "could not create the analytics data directories");
@@ -882,6 +950,7 @@ export function createAnalytics(
                 : null,
           }
         : null,
+      embed: ready ? embedStatusOf(hello?.embedModel ?? null, lastHealth?.embed ?? null) : null,
     };
   }
 
@@ -922,6 +991,7 @@ export function createAnalytics(
     async start() {
       if (started) return;
       started = true;
+      safely("could not start identity", () => identity.start());
       if (!cfg.enabled) {
         setState("disabled", null);
         return;
@@ -955,6 +1025,7 @@ export function createAnalytics(
       tickTask?.cancel();
       tickTask = null;
       for (const off of unsubscribe.splice(0)) off();
+      safely("could not stop identity", () => identity.stop());
       resolveWaiters();
       if (launched) {
         // The daemon ends its tracks ("shutdown") and flushes its spool on SIGTERM; what reaches
@@ -1012,6 +1083,7 @@ export function createAnalytics(
       safely("could not reload the dd-daemon config", () => applyConfig());
     },
     processStatus: () => (launched ? supervisor.status() : null),
+    identity,
   };
 }
 

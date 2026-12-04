@@ -1,4 +1,4 @@
-// Data model (phase 1 NVR + phase 2 analytics + phase 3 audio). Conventions (docs: packages/db/README.md):
+// Data model (phase 1 NVR + phase 2 analytics + phase 3 audio + phase 4 identity). Conventions (docs: packages/db/README.md):
 // - every table is STRICT (added to the generated SQL by scripts/strictify.mjs);
 // - column types are only INTEGER / REAL / TEXT / BLOB;
 // - times are INTEGER UTC milliseconds with an `_ms` suffix;
@@ -8,6 +8,7 @@
 import { type SQLWrapper, sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
+  blob,
   check,
   customType,
   index,
@@ -371,6 +372,11 @@ export const tracks = sqliteTable(
     thumbPath: text("thumb_path"),
     thumbState: text("thumb_state", { enum: THUMB_STATES }).notNull().default("pending"),
     createdMs: integer("created_ms").notNull(),
+    /**
+     * Phase 4: top speed in body lengths per second (track.end); NULL while open or from older
+     * daemons. No CHECK: adding one would make drizzle rebuild the table (Node validates >= 0).
+     */
+    maxSpeed: real("max_speed"),
   },
   (t) => [
     index("tracks_camera_start").on(t.cameraId, t.startMs),
@@ -414,6 +420,8 @@ export const trackSamples = sqliteTable(
     h: real("h").notNull(),
     score: real("score").notNull(),
     stationary: bool("stationary").notNull(),
+    /** Phase 4: body lengths per second, NULL from older daemons (no CHECK, like max_speed). */
+    speed: real("speed"),
   },
   (t) => [
     index("track_samples_track_ts").on(t.trackId, t.tsMs),
@@ -728,5 +736,342 @@ export const audioCoverage = sqliteTable(
     index("audio_coverage_end").on(t.endMs),
     check("audio_coverage_state", oneOf(t.state, AUDIO_COVERAGE_STATES)),
     check("audio_coverage_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Phase 4: dog identity and activity (design-4, design-5). dd-daemon sends track.embedding
+// (DINOv2-S vectors of dog crops); the user's crop labels build a per-lighting gallery; Node
+// matches each track against it (track_identities, auto_* never touched by a correction).
+// crop_labels and identity_spans are ground truth: never pruned automatically, and a labelled
+// embedding cannot be deleted (RESTRICT). Activity rows are derived from ended tracks.
+
+export const IDENTITY_LABELS = ["dog", "not_ours", "unsure", "bad_crop"] as const;
+export const POSTURES = ["lying", "sitting", "standing", "other"] as const;
+export const LIGHTINGS = ["day", "ir"] as const;
+export const EMBED_SOURCES = ["sub", "main"] as const;
+export const AUTO_IDENTITY_STATUSES = ["pending", "dog", "not_ours", "unknown"] as const;
+export const IDENTITY_CORRECTIONS = ["dog", "not_ours", "mixed", "not_a_dog"] as const;
+export const EFFECTIVE_IDENTITY_STATUSES = [
+  "pending",
+  "dog",
+  "not_ours",
+  "unknown",
+  "mixed",
+  "not_a_dog",
+] as const;
+export const ACTIVITY_STATES = ["stationary", "walking", "running"] as const;
+export const INTERACTION_KINDS = ["playing"] as const;
+
+const DOG_NAME_MAX = 40;
+/** A span covers at most 8 days (a held-out week plus slack). */
+const IDENTITY_SPAN_MAX_MS = 8 * 86_400_000;
+const IDENTITY_NOTE_MAX = 500;
+/** Embedding dimension bounds (DINOv2-S: 384). */
+const EMBED_DIM_MAX = 4096;
+
+/**
+ * `<status> IS 'dog'` exactly when `<dogId>` is set. IS (not =) so a NULL status cannot slip a
+ * dog id past the CHECK.
+ */
+const dogIff = (status: SQLWrapper, dogId: SQLWrapper) =>
+  sql`(${status} IS 'dog') = (${dogId} IS NOT NULL)`;
+
+/** NULL or one of `values`. */
+const oneOfOrNull = (column: SQLWrapper, values: readonly string[]) =>
+  sql`${column} IS NULL OR ${oneOf(column, values)}`;
+
+export const dogs = sqliteTable(
+  "dogs",
+  {
+    id: integer("id").primaryKey(),
+    /** User data: never logged (audit details carry the id only). Case-insensitive. */
+    name: textNoCase("name").notNull(),
+    /** "#rrggbb", lowercase. */
+    color: text("color").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+    /** Dogs are never deleted once referenced: archived ones leave the gallery and the UI keys. */
+    archivedMs: integer("archived_ms"),
+  },
+  (t) => [
+    uniqueIndex("dogs_active_name").on(t.name).where(sql`${t.archivedMs} IS NULL`),
+    check(
+      "dogs_name",
+      sql`length(${t.name}) BETWEEN 1 AND ${sql.raw(String(DOG_NAME_MAX))} AND trim(${t.name}) = ${t.name}`,
+    ),
+    check(
+      "dogs_color",
+      sql`length(${t.color}) = 7 AND ${t.color} GLOB '#[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'`,
+    ),
+    check("dogs_sort_order", sql`${t.sortOrder} >= 0`),
+  ],
+);
+
+export const trackEmbeddings = sqliteTable(
+  "track_embeddings",
+  {
+    id: integer("id").primaryKey(),
+    /** The daemon's embeddingId (duplicates from a replay are ignored). */
+    uuid: text("uuid").notNull().unique(),
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    tsMs: integer("ts_ms").notNull(),
+    /** The crop's box, normalised to the frame. */
+    x: real("x").notNull(),
+    y: real("y").notNull(),
+    w: real("w").notNull(),
+    h: real("h").notNull(),
+    source: text("source", { enum: EMBED_SOURCES }).notNull(),
+    lighting: text("lighting", { enum: LIGHTINGS }).notNull(),
+    /** Box height in pixels of the frame the crop was cut from. */
+    pxH: integer("px_h").notNull(),
+    score: real("score").notNull(),
+    stationary: bool("stationary").notNull(),
+    /** "dinov2-s:<sha12>" or "fake": the gallery only uses embeddings of the current model. */
+    model: text("model").notNull(),
+    dim: integer("dim").notNull(),
+    /** dim x f32 little-endian, L2-normalised. */
+    vector: blob("vector", { mode: "buffer" }).notNull(),
+    /** JSON Posture {lying, sitting, standing, other} from the posture head, or NULL. */
+    posture: text("posture"),
+    /** Relative to the crops dir: <camera>/<YYYY-MM-DD>/<uuid>.jpg; NULL once pruned or unwritten. */
+    cropPath: text("crop_path"),
+    createdMs: integer("created_ms").notNull(),
+  },
+  (t) => [
+    index("track_embeddings_track_ts").on(t.trackId, t.tsMs),
+    index("track_embeddings_camera_ts").on(t.cameraId, t.tsMs),
+    index("track_embeddings_ts").on(t.tsMs),
+    check(
+      "track_embeddings_box",
+      sql`${unit(t.x)} AND ${unit(t.y)} AND ${unit(t.w)} AND ${unit(t.h)}`,
+    ),
+    check("track_embeddings_source", oneOf(t.source, EMBED_SOURCES)),
+    check("track_embeddings_lighting", oneOf(t.lighting, LIGHTINGS)),
+    check("track_embeddings_px_h", sql`${t.pxH} >= 0`),
+    check("track_embeddings_score", unit(t.score)),
+    check("track_embeddings_stationary_bool", sql`${t.stationary} IN (0, 1)`),
+    check(
+      "track_embeddings_vector",
+      sql`${t.dim} BETWEEN 1 AND ${sql.raw(String(EMBED_DIM_MAX))} AND length(${t.vector}) = ${t.dim} * 4`,
+    ),
+    check("track_embeddings_posture_json", jsonObjectOrNull(t.posture)),
+  ],
+);
+
+/** The user's label of one crop: identity and posture are independent, not both NULL. */
+export const cropLabels = sqliteTable(
+  "crop_labels",
+  {
+    /** RESTRICT: pruning never deletes a labelled embedding. */
+    embeddingId: integer("embedding_id")
+      .primaryKey()
+      .references(() => trackEmbeddings.id, { onDelete: "restrict" }),
+    identity: text("identity", { enum: IDENTITY_LABELS }),
+    dogId: integer("dog_id").references(() => dogs.id, { onDelete: "restrict" }),
+    posture: text("posture", { enum: POSTURES }),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+  },
+  (t) => [
+    index("crop_labels_dog").on(t.dogId).where(sql`${t.dogId} IS NOT NULL`),
+    check("crop_labels_identity", oneOfOrNull(t.identity, IDENTITY_LABELS)),
+    check("crop_labels_posture", oneOfOrNull(t.posture, POSTURES)),
+    check("crop_labels_dog_iff_dog", dogIff(t.identity, t.dogId)),
+    check("crop_labels_not_empty", sql`${t.identity} IS NOT NULL OR ${t.posture} IS NOT NULL`),
+  ],
+);
+
+/** One row per track: the matcher's result (auto_*), the user's correction, and the effective one. */
+export const trackIdentities = sqliteTable(
+  "track_identities",
+  {
+    trackId: integer("track_id")
+      .primaryKey()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    autoStatus: text("auto_status", { enum: AUTO_IDENTITY_STATUSES }).notNull().default("pending"),
+    autoDogId: integer("auto_dog_id").references(() => dogs.id, { onDelete: "restrict" }),
+    autoConfidence: real("auto_confidence"),
+    /** JSON {dogs: {"<id>": n}, notOurs, unknown, total, reason?}. */
+    autoVotes: text("auto_votes"),
+    /** Embeddings the auto identity was computed from. */
+    embeddings: integer("embeddings").notNull().default(0),
+    /** The gallery revision of the computation (the re-identify job skips current rows). */
+    galleryRev: integer("gallery_rev"),
+    computedMs: integer("computed_ms"),
+    correction: text("correction", { enum: IDENTITY_CORRECTIONS }),
+    correctionDogId: integer("correction_dog_id").references(() => dogs.id, {
+      onDelete: "restrict",
+    }),
+    correctedMs: integer("corrected_ms"),
+    /** correction ?? auto, denormalised for the track list filters. */
+    effectiveStatus: text("effective_status", { enum: EFFECTIVE_IDENTITY_STATUSES })
+      .notNull()
+      .default("pending"),
+    effectiveDogId: integer("effective_dog_id").references(() => dogs.id, {
+      onDelete: "restrict",
+    }),
+  },
+  (t) => [
+    index("track_identities_effective_dog").on(t.effectiveDogId),
+    index("track_identities_effective_status").on(t.effectiveStatus),
+    index("track_identities_corrected").on(t.trackId).where(sql`${t.correction} IS NOT NULL`),
+    check("track_identities_auto_status", oneOf(t.autoStatus, AUTO_IDENTITY_STATUSES)),
+    check("track_identities_auto_dog", dogIff(t.autoStatus, t.autoDogId)),
+    check(
+      "track_identities_auto_confidence",
+      sql`${t.autoConfidence} IS NULL OR ${unit(t.autoConfidence)}`,
+    ),
+    check("track_identities_auto_votes_json", jsonObjectOrNull(t.autoVotes)),
+    check("track_identities_embeddings", sql`${t.embeddings} >= 0`),
+    check("track_identities_correction", oneOfOrNull(t.correction, IDENTITY_CORRECTIONS)),
+    check("track_identities_correction_dog", dogIff(t.correction, t.correctionDogId)),
+    check(
+      "track_identities_corrected_iff",
+      sql`(${t.correction} IS NULL) = (${t.correctedMs} IS NULL)`,
+    ),
+    check(
+      "track_identities_effective_status",
+      oneOf(t.effectiveStatus, EFFECTIVE_IDENTITY_STATUSES),
+    ),
+    check("track_identities_effective_dog", dogIff(t.effectiveStatus, t.effectiveDogId)),
+  ],
+);
+
+/** Time whose dog tracks the user labelled (truth); held-out spans are never tuned on. */
+export const identitySpans = sqliteTable(
+  "identity_spans",
+  {
+    id: integer("id").primaryKey(),
+    /** NULL: every camera. */
+    cameraId: text("camera_id").references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    complete: bool("complete").notNull().default(false),
+    heldOut: bool("held_out").notNull().default(false),
+    note: text("note"),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+  },
+  (t) => [
+    index("identity_spans_start").on(t.startMs),
+    index("identity_spans_camera_start").on(t.cameraId, t.startMs),
+    check(
+      "identity_spans_times",
+      sql`${t.endMs} > ${t.startMs} AND ${t.endMs} - ${t.startMs} <= ${sql.raw(String(IDENTITY_SPAN_MAX_MS))}`,
+    ),
+    check("identity_spans_complete_bool", sql`${t.complete} IN (0, 1)`),
+    check("identity_spans_held_out_bool", sql`${t.heldOut} IN (0, 1)`),
+    check(
+      "identity_spans_note",
+      sql`${t.note} IS NULL OR length(${t.note}) <= ${sql.raw(String(IDENTITY_NOTE_MAX))}`,
+    ),
+  ],
+);
+
+/** What a dog-group track did, in segments (replaced whenever the track is re-derived). */
+export const activitySegments = sqliteTable(
+  "activity_segments",
+  {
+    id: integer("id").primaryKey(),
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    presetId: integer("preset_id").references(() => cameraPresets.id, { onDelete: "set null" }),
+    /** The track's effective dog (denormalised; NULL unless one of the user's dogs). */
+    dogId: integer("dog_id").references(() => dogs.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    state: text("state", { enum: ACTIVITY_STATES }).notNull(),
+    /** Stationary segments only (posture head); NULL otherwise. */
+    posture: text("posture", { enum: POSTURES }),
+    /** Body lengths per second. */
+    meanSpeed: real("mean_speed").notNull(),
+    samples: integer("samples").notNull(),
+  },
+  (t) => [
+    uniqueIndex("activity_segments_track_start").on(t.trackId, t.startMs),
+    index("activity_segments_dog_start").on(t.dogId, t.startMs),
+    index("activity_segments_camera_start").on(t.cameraId, t.startMs),
+    check("activity_segments_state", oneOf(t.state, ACTIVITY_STATES)),
+    check("activity_segments_posture", oneOfOrNull(t.posture, POSTURES)),
+    check("activity_segments_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+    check("activity_segments_counts", sql`${t.meanSpeed} >= 0 AND ${t.samples} >= 0`),
+  ],
+);
+
+/** Visits of a zone: one known dog's tracks merge across short gaps; others one per track. */
+export const zoneVisits = sqliteTable(
+  "zone_visits",
+  {
+    id: integer("id").primaryKey(),
+    zoneId: integer("zone_id")
+      .notNull()
+      .references(() => zones.id, { onDelete: "restrict" }),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    dogId: integer("dog_id").references(() => dogs.id, { onDelete: "restrict" }),
+    firstTrackId: integer("first_track_id").references(() => tracks.id, { onDelete: "set null" }),
+    enterMs: integer("enter_ms").notNull(),
+    /** NULL while the visit is open. */
+    exitMs: integer("exit_ms"),
+    /** Time actually inside (gaps between merged tracks excluded). */
+    dwellMs: integer("dwell_ms").notNull(),
+    /** The zone of the same dog's previous visit (a transition). */
+    fromZoneId: integer("from_zone_id").references(() => zones.id, {
+      onDelete: "restrict",
+    }),
+    tracks: integer("tracks").notNull().default(1),
+  },
+  (t) => [
+    index("zone_visits_dog_enter").on(t.dogId, t.enterMs),
+    index("zone_visits_zone_enter").on(t.zoneId, t.enterMs),
+    index("zone_visits_first_track").on(t.firstTrackId).where(sql`${t.firstTrackId} IS NOT NULL`),
+    check("zone_visits_exit_after_enter", sql`${t.exitMs} IS NULL OR ${t.exitMs} >= ${t.enterMs}`),
+    check("zone_visits_counts", sql`${t.dwellMs} >= 0 AND ${t.tracks} >= 0`),
+  ],
+);
+
+/** Two dog-group tracks of one camera playing (track_a_id < track_b_id). */
+export const interactions = sqliteTable(
+  "interactions",
+  {
+    id: integer("id").primaryKey(),
+    kind: text("kind", { enum: INTERACTION_KINDS }).notNull(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    trackAId: integer("track_a_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    trackBId: integer("track_b_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    /** Effective identities (NULL unless one of the user's dogs). */
+    dogAId: integer("dog_a_id").references(() => dogs.id, { onDelete: "restrict" }),
+    dogBId: integer("dog_b_id").references(() => dogs.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    score: real("score").notNull(),
+  },
+  (t) => [
+    uniqueIndex("interactions_pair_start").on(t.trackAId, t.trackBId, t.startMs),
+    index("interactions_track_b").on(t.trackBId),
+    index("interactions_camera_start").on(t.cameraId, t.startMs),
+    index("interactions_start").on(t.startMs),
+    check("interactions_kind", oneOf(t.kind, INTERACTION_KINDS)),
+    check("interactions_track_order", sql`${t.trackAId} < ${t.trackBId}`),
+    check("interactions_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+    check("interactions_score", unit(t.score)),
   ],
 );

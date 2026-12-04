@@ -48,6 +48,12 @@ export const RFDETR_N_SHA256 = "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633
 /** sha256 of models/yamnet.onnx (models/MODELS.md); the default analytics.audio_model_sha256. */
 export const YAMNET_SHA256 = "22e2ca3fc62e6de923f748e2a5828e3d5bd0efc9082a191d77d04d14ffa0cfd0";
 
+/**
+ * sha256 of models/dinov2-s.onnx, DINOv2-S exported by tools/export-dinov2 (models/MODELS.md);
+ * the default analytics.embed_model_sha256.
+ */
+export const DINOV2_S_SHA256 = "94cdb0269ffe47a00758ce59b8f1b2bf59116f0aa64fedbbac1ded6e497b48b8";
+
 const AUDIO_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000];
 /** ffmpeg decodes at 10 fps; the daemon analyses every frame, or every 2nd, 4th or 5th. */
 const ANALYTICS_FPS = [2, 2.5, 5, 10];
@@ -234,6 +240,19 @@ export const serverConfigSchema = z
         audio_head_sha256: sha256.nullable().default(null),
         /** The tone tagger's marker frequency. */
         audio_marker_hz: z.number().min(100).max(7000).default(1000),
+        /**
+         * Dog identity embeddings: dinov2 embeds crops with the model file below (a missing file:
+         * embed state no_model); fake derives colour features (tests); off: no embeddings.
+         */
+        embedder: z.enum(["dinov2", "fake", "off"]).default("dinov2"),
+        /** Defaults to <data_dir>/models/dinov2-s.onnx. */
+        embed_model: pathValue.optional(),
+        embed_model_sha256: sha256.default(DINOV2_S_SHA256),
+        /** The embedder's execution provider: cpu, or auto (CoreML where available). */
+        embed_ep: z.enum(["cpu", "auto"]).default("cpu"),
+        /** Optional posture head trained with tools/posture-head (JSON); set with its sha256. */
+        posture_head: pathValue.nullable().default(null),
+        posture_head_sha256: sha256.nullable().default(null),
       })
       .prefault({}),
     health: z
@@ -296,6 +315,16 @@ export const serverConfigSchema = z
         message: "audio_head and audio_head_sha256 must be set together",
       });
     }
+    if (
+      (config.analytics.posture_head === null) !==
+      (config.analytics.posture_head_sha256 === null)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["analytics", "posture_head"],
+        message: "posture_head and posture_head_sha256 must be set together",
+      });
+    }
     if (config.analytics.active_fps < config.analytics.idle_fps) {
       ctx.addIssue({
         code: "custom",
@@ -309,11 +338,16 @@ type RawServerConfig = z.output<typeof serverConfigSchema>;
 
 /**
  * Validated server config with every path absolute (~ expanded) and go2rtc.binary,
- * analytics.binary, analytics.model and analytics.audio_model filled in.
+ * analytics.binary, analytics.model, analytics.audio_model and analytics.embed_model filled in.
  */
 export type ServerConfig = RawServerConfig & {
   go2rtc: RawServerConfig["go2rtc"] & { binary: string };
-  analytics: RawServerConfig["analytics"] & { binary: string; model: string; audio_model: string };
+  analytics: RawServerConfig["analytics"] & {
+    binary: string;
+    model: string;
+    audio_model: string;
+    embed_model: string;
+  };
 };
 
 export class ServerConfigError extends Error {
@@ -411,6 +445,12 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
           ? join(dataDir, "models", "yamnet.onnx")
           : path(config.analytics.audio_model),
       audio_head: config.analytics.audio_head === null ? null : path(config.analytics.audio_head),
+      embed_model:
+        config.analytics.embed_model === undefined
+          ? join(dataDir, "models", "dinov2-s.onnx")
+          : path(config.analytics.embed_model),
+      posture_head:
+        config.analytics.posture_head === null ? null : path(config.analytics.posture_head),
     },
   };
 }
@@ -451,6 +491,8 @@ export interface ServerDataPaths {
   coremlCacheDir: string;
   /** Track thumbnails, <camera>/<YYYY-MM-DD>/<uuid>.jpg. */
   thumbnailsDir: string;
+  /** Identity crops written by the daemon, <camera>/<YYYY-MM-DD>/<embedding uuid>.jpg. */
+  cropsDir: string;
 }
 
 /**
@@ -471,6 +513,7 @@ export function serverDataPaths(config: ServerConfig): ServerDataPaths {
     analyticsSpoolDir: join(dataDir, "analytics", "spool"),
     coremlCacheDir: join(dataDir, "analytics", "coreml-cache"),
     thumbnailsDir: join(dataDir, "thumbnails"),
+    cropsDir: join(dataDir, "analytics", "crops"),
   };
 }
 

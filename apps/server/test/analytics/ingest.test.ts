@@ -303,3 +303,38 @@ describe("ingest", () => {
     ).toThrow(IngestError);
   });
 });
+
+describe("ingest identity hook", () => {
+  let db: DbHandle;
+  beforeEach(() => {
+    db = memoryDb();
+    reconcileCameras(db.db, testConfigs("/tmp/unused").cameras, T0);
+  });
+  afterEach(() => db.sqlite.close());
+
+  it("reports touched tracks and stores the frame even when the identity work throws", () => {
+    const calls: unknown[] = [];
+    const ingest = createIngest({
+      db,
+      log: silentLogger(),
+      clock: { now: () => T0 },
+      identity: {
+        modelKey: (name) => name,
+        inFrame: (_conn, frame) => {
+          calls.push(frame);
+          throw new Error("boom");
+        },
+      },
+    });
+    const id = randomUUID();
+    const first = ingest.ingest(envelopes(trackStart(id, "fake-1", T0)), BOOT_A);
+    const stored = trackRow(db, id);
+    expect(first.startedTracks).toEqual([stored?.id]);
+    expect(calls).toEqual([]); // nothing embedded or ended: no identity work
+    const out = ingest.ingest(envelopes(trackEnd(id, T0 + 10_000)), BOOT_A);
+    expect(out.failed).toBe(0);
+    expect(out.endedTracks).toEqual([stored?.id]);
+    expect(calls).toHaveLength(1);
+    expect(trackRow(db, id)?.endMs).toBe(T0 + 10_000);
+  });
+});

@@ -1,7 +1,7 @@
 //! Start-up and shutdown of the whole daemon.
 //!
 //! [`Daemon::start`] opens the spool, starts the pipeline thread, the audio thread (when the
-//! daemon has an audio config), the hub task and the loopback listener. [`Daemon::shutdown`] (on
+//! daemon has an audio config), the `dd-embed` thread (when it has a loadable embedder), the hub task and the loopback listener. [`Daemon::shutdown`] (on
 //! SIGTERM, SIGINT or when Node dies) ends every track and bark episode with reason `shutdown`,
 //! stops every ffmpeg, spools and `fsync`s what is left and stops the server, well inside Node's
 //! 8 s stop timeout.
@@ -11,6 +11,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -20,9 +21,10 @@ use uuid::Uuid;
 
 use crate::audio::{AudioOptions, AudioPipeline, TaggerSlot, audio_model_info};
 use crate::auth::Auth;
+use crate::embed::{EmbedMonitor, EmbedPipeline, EmbedSlot};
 use crate::health::{CameraSnapshot, HealthState, ep_status};
 use crate::pipeline::{DetectorSlot, Outbox, Pipeline, PipelineOptions};
-use crate::protocol::{CameraState, ConfigUpdate, EpStatus, ModelInfo};
+use crate::protocol::{CameraState, ConfigUpdate, EmbedModelInfo, EmbedState, EpStatus, ModelInfo};
 use crate::server::{AppState, HUB_CHANNEL, Hub, HubIn, router};
 use crate::spool::{Spool, SpoolLimits};
 
@@ -42,6 +44,16 @@ pub struct DaemonParts {
     pub pipeline: PipelineOptions,
     /// Bark detection; `None` when the config has no audio block (no audio at all).
     pub audio: Option<AudioParts>,
+    /// Identity embeddings; `None` when the config has no embedder block.
+    pub embed: Option<EmbedParts>,
+}
+
+/// The embedder's parts.
+pub struct EmbedParts {
+    /// The embedder, or the health state and reason why there is none.
+    pub slot: EmbedSlot,
+    /// Where crop JPEGs are written.
+    pub crop_dir: PathBuf,
 }
 
 /// The audio pipeline's parts.
@@ -56,6 +68,7 @@ pub struct Daemon {
     pub boot_id: Uuid,
     pipeline: Option<Pipeline>,
     audio: Option<AudioPipeline>,
+    embed: Option<EmbedPipeline>,
     hub_tx: mpsc::Sender<HubIn>,
     hub: JoinHandle<()>,
     server: JoinHandle<()>,
@@ -90,10 +103,21 @@ impl Daemon {
         let outbox = Outbox::new(hub_tx.clone());
         let dropped = outbox.dropped_updates();
         let audio_runtime = parts.audio.as_ref().map(|_| parts.runtime.clone());
+        let mut pipeline_options = parts.pipeline;
+        let (embed, embed_model) = match parts.embed {
+            None => (None, None),
+            Some(e) => start_embed(
+                e,
+                parts.runtime.settings.embed.enabled,
+                &health,
+                &outbox,
+                &mut pipeline_options,
+            )?,
+        };
         let pipeline = Pipeline::start(
             parts.detector,
             parts.runtime,
-            parts.pipeline,
+            pipeline_options,
             outbox.clone(),
             health.clone(),
         )?;
@@ -103,7 +127,8 @@ impl Daemon {
             health.clone(),
             parts.model,
             dropped,
-        );
+        )
+        .with_embed(embed_model);
         let audio = match (parts.audio, audio_runtime) {
             (Some(audio), Some(runtime)) => {
                 let model = audio
@@ -142,6 +167,7 @@ impl Daemon {
             boot_id,
             pipeline: Some(pipeline),
             audio,
+            embed,
             hub_tx,
             hub,
             server,
@@ -169,6 +195,13 @@ impl Daemon {
         {
             tracing::error!("audio pipeline did not stop in time");
         }
+        // The pipeline dropped its link: the embed thread drains its queue and exits.
+        if let Some(embed) = self.embed.take() {
+            let join = tokio::task::spawn_blocking(move || embed.join());
+            if tokio::time::timeout_at(budget, join).await.is_err() {
+                tracing::error!("embed thread did not stop in time");
+            }
+        }
         let (done_tx, done_rx) = oneshot::channel();
         if self.hub_tx.send(HubIn::Shutdown(done_tx)).await.is_ok()
             && tokio::time::timeout_at(budget, done_rx).await.is_err()
@@ -183,6 +216,35 @@ impl Daemon {
         self.server.abort();
         self.hub.abort();
         tracing::info!("dd-daemon stopped");
+    }
+}
+
+/// Starts the `dd-embed` thread when the embedder loaded and links it to the pipeline; reports
+/// the embedder's state in health either way. Returns the thread and `hello.embedModel`.
+fn start_embed(
+    parts: EmbedParts,
+    enabled: bool,
+    health: &HealthState,
+    outbox: &Outbox,
+    pipeline: &mut PipelineOptions,
+) -> std::io::Result<(Option<EmbedPipeline>, Option<EmbedModelInfo>)> {
+    match parts.slot {
+        Ok(loaded) => {
+            let model = loaded.model_info();
+            let monitor = EmbedMonitor::new(EmbedState::Ready, loaded.head_error.clone());
+            monitor.set_enabled(enabled);
+            health.set_embed(Arc::clone(&monitor));
+            let (embed, link) =
+                EmbedPipeline::start(loaded, parts.crop_dir, outbox.clone(), monitor)?;
+            pipeline.embed = Some(link);
+            Ok((Some(embed), Some(model)))
+        }
+        Err((state, reason)) => {
+            let monitor = EmbedMonitor::new(state, Some(reason));
+            monitor.set_enabled(enabled);
+            health.set_embed(monitor);
+            Ok((None, None))
+        }
     }
 }
 

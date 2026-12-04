@@ -4,6 +4,7 @@
 import {
   type CameraSummary,
   DETECTION_CLASSES,
+  type Dog,
   TRACK_PLAY_PREROLL_MS,
   type TrackSummary,
 } from "@doggodash/shared/api";
@@ -12,6 +13,7 @@ import { Link } from "@tanstack/react-router";
 import { useCallback, useId, useMemo } from "react";
 import { errorMessage } from "../../api/client.js";
 import { camerasQuery } from "../../api/queries.js";
+import { dogsQuery } from "../identity-review/queries.js";
 import { formatDuration } from "../storage/format.js";
 import { BarkList } from "./barks/BarkList.js";
 import { EventDrawer } from "./EventDrawer.js";
@@ -30,6 +32,7 @@ import {
   trackFilterQuery,
   zoneOptions,
 } from "./filters.js";
+import { IdentityChip } from "./IdentityBlock.js";
 import { CLASS_COLORS, CLASS_LABELS, formatEventTime, trackDurationMs } from "./labels.js";
 import { CameraDayFilters, LoadMore } from "./list-parts.js";
 import { tracksQuery, zonesQuery } from "./queries.js";
@@ -128,6 +131,8 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
     ...tracksQuery(filter.ok ? filter.query : {}),
     enabled: filter.ok,
   });
+  const dogsResult = useQuery(dogsQuery());
+  const dogs = useMemo(() => dogsResult.data?.dogs ?? [], [dogsResult.data]);
   const zones = useQuery({
     ...zonesQuery(search.camera ?? ""),
     enabled: search.camera !== undefined,
@@ -167,6 +172,27 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
                 {CLASS_LABELS[c]}
               </option>
             ))}
+          </select>
+        </label>
+        <label>
+          Dog
+          <select
+            value={search.dog === undefined ? "" : String(search.dog)}
+            onChange={(e) => set({ dog: parseDogFilter(e.target.value) })}
+          >
+            <option value="">Any dog</option>
+            {dogs
+              .filter((d) => !d.archived)
+              .map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            <option value="not_ours">Not ours</option>
+            <option value="unknown">Unknown</option>
+            {typeof search.dog === "number" && !dogs.some((d) => d.id === search.dog) && (
+              <option value={search.dog}>Dog #{search.dog}</option>
+            )}
           </select>
         </label>
         <label>
@@ -239,6 +265,7 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
               key={t.id}
               track={t}
               cameraName={cameraName(t.cameraId)}
+              dogs={dogs}
               selected={search.track === t.id}
               onOpen={() => set({ track: t.id })}
             />
@@ -253,6 +280,7 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
           key={search.track}
           trackId={search.track}
           cameraName={cameraName}
+          blind={search.blind === true}
           onClose={closeDrawer}
         />
       )}
@@ -260,14 +288,23 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
   );
 }
 
+/** The dog select's value as the filter: a dog id, "not_ours", "unknown" or none. */
+export function parseDogFilter(value: string): EventsSearch["dog"] {
+  if (value === "not_ours" || value === "unknown") return value;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
 function EventCard({
   track,
   cameraName,
+  dogs,
   selected,
   onOpen,
 }: {
   track: TrackSummary;
   cameraName: string;
+  dogs: readonly Dog[];
   selected: boolean;
   onOpen(): void;
 }) {
@@ -294,6 +331,14 @@ function EventCard({
           {CLASS_LABELS[track.class]}
         </span>
         <span>{cameraName}</span>
+        {track.class === "dog" && track.identity && (
+          <IdentityChip
+            status={track.identity.status}
+            dogId={track.identity.dogId}
+            corrected={track.identity.corrected}
+            dogs={dogs}
+          />
+        )}
       </div>
       <div className={styles["meta"]}>
         <time dateTime={new Date(track.startMs).toISOString()}>

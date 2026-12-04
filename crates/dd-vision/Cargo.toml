@@ -1,6 +1,6 @@
 [package]
 name = "dd-vision"
-description = "Vision analytics: RF-DETR detection through ort, filters, ByteTrack tracking and zones"
+description = "Vision analytics: RF-DETR detection through ort, filters, ByteTrack tracking, zones and DINOv2 embeddings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
+image.workspace = true
 ndarray.workspace = true
 ort.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -21,8 +24,6 @@ uuid.workspace = true
 ort = { workspace = true, features = ["coreml"] }
 
 [dev-dependencies]
-image.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

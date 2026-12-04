@@ -36,12 +36,19 @@ import type { DaemonEnvelope } from "./generated/DaemonEnvelope.js";
 import type { DaemonFrame } from "./generated/DaemonFrame.js";
 import type { DaemonMessage } from "./generated/DaemonMessage.js";
 import type { DetectionSettings } from "./generated/DetectionSettings.js";
+import type { EmbedHealth } from "./generated/EmbedHealth.js";
+import type { EmbedModelInfo } from "./generated/EmbedModelInfo.js";
+import type { EmbedSettings } from "./generated/EmbedSettings.js";
+import type { EmbedSource } from "./generated/EmbedSource.js";
+import type { EmbedState } from "./generated/EmbedState.js";
 import type { EndReason } from "./generated/EndReason.js";
 import type { EpStatus } from "./generated/EpStatus.js";
+import type { HeadInfo } from "./generated/HeadInfo.js";
 import type { Health } from "./generated/Health.js";
 import type { Hello } from "./generated/Hello.js";
 import type { KindPeaks } from "./generated/KindPeaks.js";
 import type { KindThresholds } from "./generated/KindThresholds.js";
+import type { Lighting } from "./generated/Lighting.js";
 import type { MainHealth } from "./generated/MainHealth.js";
 import type { MainState } from "./generated/MainState.js";
 import type { ModelInfo } from "./generated/ModelInfo.js";
@@ -49,10 +56,12 @@ import type { NodeMessage } from "./generated/NodeMessage.js";
 import type { Pause } from "./generated/Pause.js";
 import type { Paused } from "./generated/Paused.js";
 import type { Pose } from "./generated/Pose.js";
+import type { Posture } from "./generated/Posture.js";
 import type { Resume } from "./generated/Resume.js";
 import type { Sample } from "./generated/Sample.js";
 import type { SpoolHealth } from "./generated/SpoolHealth.js";
 import type { TrackClass } from "./generated/TrackClass.js";
+import type { TrackEmbedding } from "./generated/TrackEmbedding.js";
 import type { TrackEnd } from "./generated/TrackEnd.js";
 import type { TrackHits } from "./generated/TrackHits.js";
 import type { TrackStart } from "./generated/TrackStart.js";
@@ -87,12 +96,19 @@ export type {
   DaemonFrame,
   DaemonMessage,
   DetectionSettings,
+  EmbedHealth,
+  EmbedModelInfo,
+  EmbedSettings,
+  EmbedSource,
+  EmbedState,
   EndReason,
   EpStatus,
+  HeadInfo,
   Health,
   Hello,
   KindPeaks,
   KindThresholds,
+  Lighting,
   MainHealth,
   MainState,
   ModelInfo,
@@ -100,10 +116,12 @@ export type {
   Pause,
   Paused,
   Pose,
+  Posture,
   Resume,
   Sample,
   SpoolHealth,
   TrackClass,
+  TrackEmbedding,
   TrackEnd,
   TrackHits,
   TrackStart,
@@ -115,7 +133,7 @@ export type {
 };
 
 /** Must equal `PROTOCOL_VERSION` in crates/dd-daemon/src/protocol.rs (a test checks it). */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 // Compile-time check that a schema's output and the generated type are mutually assignable.
 type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -125,6 +143,8 @@ function same<_T extends true>(): void {}
 // Shared values
 
 const uuidSchema = z.uuid();
+/** Highest speed (body lengths per second) the daemon reports. */
+const MAX_SPEED = 50;
 /** Normalised to the source frame. */
 const unitSchema = z.number().min(0).max(1);
 const scoreSchema = unitSchema;
@@ -189,6 +209,8 @@ export const sampleSchema = z.object({
   box: boxSchema,
   score: scoreSchema,
   stationary: z.boolean(),
+  /** Body lengths per second. */
+  speed: z.number().min(0).max(MAX_SPEED),
 }) satisfies z.ZodType<Sample>;
 same<Mutual<z.infer<typeof sampleSchema>, Sample>>();
 
@@ -226,6 +248,25 @@ export const audioModelInfoSchema = z.object({
 }) satisfies z.ZodType<AudioModelInfo>;
 same<Mutual<z.infer<typeof audioModelInfoSchema>, AudioModelInfo>>();
 
+const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, "must be a lowercase sha256");
+
+export const headInfoSchema = z.object({
+  version: u32Schema,
+  sha256: sha256Schema,
+}) satisfies z.ZodType<HeadInfo>;
+same<Mutual<z.infer<typeof headInfoSchema>, HeadInfo>>();
+
+/** Embedding dimension of the DINOv2-S embedder (and of the fake one). */
+export const EMBED_DIM = 384;
+
+export const embedModelInfoSchema = z.object({
+  name: z.string().min(1),
+  sha256: sha256Schema,
+  dim: u32Schema.min(1),
+  postureHead: headInfoSchema.nullable(),
+}) satisfies z.ZodType<EmbedModelInfo>;
+same<Mutual<z.infer<typeof embedModelInfoSchema>, EmbedModelInfo>>();
+
 export const helloSchema = z.object({
   protocolVersion: u32Schema,
   daemonVersion: z.string().min(1),
@@ -234,6 +275,7 @@ export const helloSchema = z.object({
   ep: epStatusSchema,
   cameras: z.array(cameraStatusSchema),
   audioModel: audioModelInfoSchema.nullable(),
+  embedModel: embedModelInfoSchema.nullable(),
 }) satisfies z.ZodType<Hello>;
 same<Mutual<z.infer<typeof helloSchema>, Hello>>();
 
@@ -271,6 +313,7 @@ export const trackStatsSchema = z.object({
   stationaryMs: msSchema,
   movingMs: msSchema,
   hits: trackHitsSchema,
+  maxSpeed: z.number().min(0).max(MAX_SPEED),
 }) satisfies z.ZodType<TrackStats>;
 same<Mutual<z.infer<typeof trackStatsSchema>, TrackStats>>();
 
@@ -395,11 +438,119 @@ export const spoolHealthSchema = z.object({
 }) satisfies z.ZodType<SpoolHealth>;
 same<Mutual<z.infer<typeof spoolHealthSchema>, SpoolHealth>>();
 
+export const embedStateSchema = z.enum([
+  "off",
+  "ready",
+  "no_model",
+  "error",
+]) satisfies z.ZodType<EmbedState>;
+same<Mutual<z.infer<typeof embedStateSchema>, EmbedState>>();
+
+export const embedSourceSchema = z.enum(["sub", "main"]) satisfies z.ZodType<EmbedSource>;
+same<Mutual<z.infer<typeof embedSourceSchema>, EmbedSource>>();
+
+export const lightingSchema = z.enum(["day", "ir"]) satisfies z.ZodType<Lighting>;
+same<Mutual<z.infer<typeof lightingSchema>, Lighting>>();
+
+export const embedHealthSchema = z.object({
+  state: embedStateSchema,
+  reason: z.string().nullable(),
+  queued: u32Schema,
+  embedded: countSchema,
+  dropped: countSchema,
+  cropWriteErrors: countSchema,
+  inferMs: z.array(nonNegativeSchema).max(1024),
+}) satisfies z.ZodType<EmbedHealth>;
+same<Mutual<z.infer<typeof embedHealthSchema>, EmbedHealth>>();
+
+export const postureSchema = z.object({
+  lying: scoreSchema,
+  sitting: scoreSchema,
+  standing: scoreSchema,
+  other: scoreSchema,
+}) satisfies z.ZodType<Posture>;
+same<Mutual<z.infer<typeof postureSchema>, Posture>>();
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** Bytes of a standard padded base64 string, or `null` when it is not valid base64. */
+function base64Bytes(text: string): Uint8Array | null {
+  if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null;
+  try {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/** Decodes a `track.embedding` vector (base64 of little-endian f32 values). Buffer-free. */
+export function decodeVector(b64: string): Float32Array {
+  const bytes = base64Bytes(b64);
+  if (!bytes || bytes.length % 4 !== 0) throw new Error("not a base64 f32 vector");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = new Float32Array(bytes.length / 4);
+  for (let i = 0; i < out.length; i += 1) out[i] = view.getFloat32(i * 4, true);
+  return out;
+}
+
+/** Encodes values as base64 of little-endian f32 (the daemon's `vector` format), for tests. */
+export function encodeVector(values: ArrayLike<number>): string {
+  const view = new DataView(new ArrayBuffer(values.length * 4));
+  for (let i = 0; i < values.length; i += 1) view.setFloat32(i * 4, values[i] ?? 0, true);
+  let binary = "";
+  const bytes = new Uint8Array(view.buffer);
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    const left = bytes.length - i;
+    binary += BASE64_ALPHABET[(n >> 18) & 63];
+    binary += BASE64_ALPHABET[(n >> 12) & 63];
+    binary += left > 1 ? BASE64_ALPHABET[(n >> 6) & 63] : "=";
+    binary += left > 2 ? BASE64_ALPHABET[n & 63] : "=";
+  }
+  return binary;
+}
+
+export const trackEmbeddingSchema = z
+  .object({
+    trackId: uuidSchema,
+    embeddingId: uuidSchema,
+    tsMs: msSchema,
+    box: boxSchema,
+    source: embedSourceSchema,
+    lighting: lightingSchema,
+    pxH: u32Schema,
+    score: scoreSchema,
+    stationary: z.boolean(),
+    model: z.string().min(1).max(64),
+    vector: z.string().min(1).max(16_384),
+    posture: postureSchema.nullable(),
+    /** Relative to the daemon's crop directory: `<camera>/<date>/<uuid>.jpg`. */
+    cropPath: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]+\/\d{4}-\d{2}-\d{2}\/[0-9a-f-]{36}\.jpg$/, "must be a crop path")
+      .nullable(),
+  })
+  .superRefine((e, ctx) => {
+    const bytes = base64Bytes(e.vector);
+    if (!bytes || bytes.length !== EMBED_DIM * 4) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["vector"],
+        message: `must be base64 of ${EMBED_DIM} little-endian f32 values`,
+      });
+    }
+  }) satisfies z.ZodType<TrackEmbedding>;
+same<Mutual<z.infer<typeof trackEmbeddingSchema>, TrackEmbedding>>();
+
 export const healthSchema = z.object({
   cameras: z.array(cameraHealthSchema),
   ep: epStatusSchema,
   rssBytes: countSchema,
   spool: spoolHealthSchema,
+  embed: embedHealthSchema.nullable(),
 }) satisfies z.ZodType<Health>;
 same<Mutual<z.infer<typeof healthSchema>, Health>>();
 
@@ -498,6 +649,7 @@ export const daemonMessageSchema = z.discriminatedUnion("type", [
   audioStateChangeSchema.extend({ type: z.literal("audio.state") }),
   barkStartSchema.extend({ type: z.literal("bark.start") }),
   barkEndSchema.extend({ type: z.literal("bark.end") }),
+  trackEmbeddingSchema.extend({ type: z.literal("track.embedding") }),
 ]) satisfies z.ZodType<DaemonMessage>;
 same<Mutual<z.infer<typeof daemonMessageSchema>, DaemonMessage>>();
 
@@ -512,6 +664,7 @@ export const SPOOLED_TYPES: ReadonlySet<DaemonMessageType> = new Set([
   "audio.state",
   "bark.start",
   "bark.end",
+  "track.embedding",
 ]);
 
 /** Same rule as `DaemonMessage::is_spooled` in protocol.rs. */
@@ -576,6 +729,35 @@ export const audioSettingsSchema = z.object({
 }) satisfies z.ZodType<AudioSettings>;
 same<Mutual<z.infer<typeof audioSettingsSchema>, AudioSettings>>();
 
+export const embedSettingsSchema = z
+  .object({
+    enabled: z.boolean(),
+    intervalMs: u32Schema.min(100),
+    steadyIntervalMs: u32Schema.min(100),
+    stationaryIntervalMs: u32Schema.min(100),
+    burst: u32Schema,
+    maxPerTrack: u32Schema.min(1),
+    minCropPx: u32Schema.min(1),
+    maxPerSecond: z.number().positive().max(20),
+  })
+  .refine((e) => e.steadyIntervalMs >= e.intervalMs, {
+    path: ["steadyIntervalMs"],
+    message: "must not be below intervalMs",
+  }) satisfies z.ZodType<EmbedSettings>;
+same<Mutual<z.infer<typeof embedSettingsSchema>, EmbedSettings>>();
+
+/** The daemon's defaults (EmbedSettings::default in protocol.rs). */
+export const DEFAULT_EMBED_SETTINGS: EmbedSettings = {
+  enabled: true,
+  intervalMs: 2000,
+  steadyIntervalMs: 10_000,
+  stationaryIntervalMs: 30_000,
+  burst: 5,
+  maxPerTrack: 24,
+  minCropPx: 64,
+  maxPerSecond: 2,
+};
+
 export const detectionSettingsSchema = z
   .object({
     classes: z.array(trackClassSchema),
@@ -588,6 +770,7 @@ export const detectionSettingsSchema = z
     tileFps: z.number().refine((fps) => TILE_FPS.includes(fps), "must be 0, 0.5, 1 or 2"),
     cropFps: z.number().refine((fps) => CROP_FPS.includes(fps), "must be 2, 2.5 or 5"),
     audio: audioSettingsSchema,
+    embed: embedSettingsSchema,
     spoolMaxMb: u32Schema.min(1),
     spoolMaxAgeDays: u32Schema.min(1),
   })

@@ -263,6 +263,7 @@ export function createRetention(
       const result = await pruneAnalytics({
         db: deps.db,
         thumbnailsDir: deps.paths.thumbnailsDir,
+        cropsDir: deps.paths.cropsDir,
         nowMs,
         settings,
         log,

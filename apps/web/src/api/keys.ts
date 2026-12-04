@@ -7,6 +7,9 @@ export type TrackListKeyQuery = Readonly<Record<string, string | number | undefi
 /** The query of one bark episode list (filters only, like TrackListKeyQuery). */
 export type EpisodeListKeyQuery = Readonly<Record<string, string | number | undefined>>;
 
+/** The query of one identity/activity list (filters only, like TrackListKeyQuery). */
+export type IdentityKeyQuery = Readonly<Record<string, string | number | boolean | undefined>>;
+
 export const queryKeys = {
   analytics: {
     all: () => ["analytics"] as const,
@@ -37,6 +40,46 @@ export const queryKeys = {
   },
   auth: {
     state: () => ["auth", "state"] as const,
+  },
+  /** Alias of identity.dogs() (the dogs list lives under the identity prefix). */
+  dogs: {
+    list: () => ["identity", "dogs"] as const,
+  },
+  /**
+   * Dog identity (phase 4). track.identity invalidates tracks()/track(id), crops() and review();
+   * identity.gallery invalidates gallery(), crops(), evaluation() and tuning(). Crop images are
+   * plain <img> URLs, never queries.
+   */
+  identity: {
+    all: () => ["identity"] as const,
+    /** The user's dogs (GET /api/dogs): names and colours come only from here. */
+    dogs: () => ["identity", "dogs"] as const,
+    /** Every crop page of the labelling page (and the drawer's crop strip). */
+    crops: () => ["identity", "crops"] as const,
+    cropList: (query: IdentityKeyQuery) => ["identity", "crops", "list", query] as const,
+    gallery: () => ["identity", "gallery"] as const,
+    /** Every track identity detail (GET /api/identity/tracks/:trackId). */
+    tracks: () => ["identity", "track"] as const,
+    track: (trackId: number) => ["identity", "track", trackId] as const,
+    spans: () => ["identity", "spans"] as const,
+    /** Every review list; reviewList is one span's (filters only, the cursor is the page param). */
+    review: () => ["identity", "review"] as const,
+    reviewList: (spanId: number, query: IdentityKeyQuery = {}) =>
+      ["identity", "review", spanId, query] as const,
+    evaluation: () => ["identity", "evaluation"] as const,
+    evaluationOf: (query: IdentityKeyQuery) => ["identity", "evaluation", query] as const,
+    tuning: () => ["identity", "tuning"] as const,
+    tuningOf: (query: IdentityKeyQuery) => ["identity", "tuning", query] as const,
+  },
+  /** Activity (phase 4). activity.updated invalidates all(); track.identity lanes(cameraId). */
+  activity: {
+    all: () => ["activity"] as const,
+    /** One camera's timeline activity lanes (any span); extend with [from, to]. */
+    lanesAll: () => ["activity", "lanes"] as const,
+    lanes: (cameraId: string) => ["activity", "lanes", cameraId] as const,
+    segments: (query: IdentityKeyQuery) => ["activity", "segments", query] as const,
+    zoneVisits: (query: IdentityKeyQuery) => ["activity", "zone-visits", query] as const,
+    interactions: (query: IdentityKeyQuery) => ["activity", "interactions", query] as const,
   },
   cameras: {
     all: () => ["cameras"] as const,

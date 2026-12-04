@@ -555,6 +555,102 @@ describe("HealthPage analytics card", () => {
   });
 });
 
+describe("HealthPage identity embedder", () => {
+  it("shows the embedder state, model and counters", async () => {
+    stub({
+      "GET /api/system/status": { body: systemStatusFixture() },
+      "GET /api/cameras": { body: [camera] },
+      "GET /api/health/streams": { body: [] },
+      "GET /api/notifications": { body: [] },
+      "GET /api/analytics/status": {
+        body: analyticsStatusFixture({
+          embed: {
+            state: "ready",
+            reason: null,
+            model: "dinov2-s:0123456789ab",
+            postureHead: true,
+            inferP50Ms: 21.4,
+            inferP95Ms: 38.9,
+            queued: 2,
+            embedded: 120,
+            dropped: 1,
+            cropWriteErrors: 0,
+          },
+        }),
+      },
+    });
+    renderPage(HealthPage);
+    const card = await screen.findByRole("region", { name: "Analytics" });
+    expect(await within(card).findByText("dinov2-s:0123456789ab, posture head")).toBeTruthy();
+    expect(
+      within(card).getByText(
+        "p50 21 ms / p95 39 ms, 2 queued, 120 embedded, 1 job dropped, 0 crop write errors",
+      ),
+    ).toBeTruthy();
+    expect(within(card).getByText("ready")).toBeTruthy();
+  });
+
+  it("explains a missing model", async () => {
+    stub({
+      "GET /api/system/status": { body: systemStatusFixture() },
+      "GET /api/cameras": { body: [camera] },
+      "GET /api/health/streams": { body: [] },
+      "GET /api/notifications": { body: [] },
+      "GET /api/analytics/status": {
+        body: analyticsStatusFixture({
+          embed: {
+            state: "no_model",
+            reason: "model file missing",
+            model: null,
+            postureHead: false,
+            inferP50Ms: null,
+            inferP95Ms: null,
+            queued: 0,
+            embedded: 0,
+            dropped: 0,
+            cropWriteErrors: 0,
+          },
+        }),
+      },
+    });
+    renderPage(HealthPage);
+    const card = await screen.findByRole("region", { name: "Analytics" });
+    expect(await within(card).findByText("no identity model (model file missing)")).toBeTruthy();
+  });
+});
+
+describe("SettingsPage identity section", () => {
+  it("saves only the changed identity settings", async () => {
+    const s = stub({
+      "GET /api/settings": { body: settingsFixture() },
+      "PATCH /api/settings": { body: settingsFixture() },
+    });
+    renderPage(SettingsPage);
+    const minScore = await screen.findByLabelText("Minimum similarity for a vote (0-1)");
+    expect((screen.getByLabelText("Shortest play (s)") as HTMLInputElement).value).toBe("4");
+    fireEvent.change(minScore, { target: { value: "0.6" } });
+    fireEvent.change(screen.getByLabelText("Shortest play (s)"), { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText("Most embeddings per track"), {
+      target: { value: "12" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(bodyOf(s, "PATCH", "/api/settings")).toBeDefined());
+    expect(bodyOf(s, "PATCH", "/api/settings")).toEqual({
+      analytics: { identity: { minScore: 0.6, minPlayMs: 6000, embed: { maxPerTrack: 12 } } },
+    });
+  });
+
+  it("blocks saving when running does not start above walking", async () => {
+    stub({ "GET /api/settings": { body: settingsFixture() } });
+    renderPage(SettingsPage);
+    fireEvent.change(await screen.findByLabelText("Running from (body lengths/s)"), {
+      target: { value: "0.2" },
+    });
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toMatch(/above the walking/);
+  });
+});
+
 describe("SettingsPage analytics section", () => {
   it("saves only the changed analytics settings", async () => {
     const s = stub({

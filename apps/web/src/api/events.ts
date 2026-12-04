@@ -81,6 +81,28 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
         predicate: (query) => !AUDIO_KEYS_KEPT.has(String(query.queryKey[1])),
       });
       return;
+    case "track.identity":
+      // The effective identity of one track changed (auto recompute or correction): event
+      // lists and details (identity chips), the track's identity detail, crop pages (their
+      // label/guess), review lists and the camera's activity lanes (a lane per dog).
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.tracks() });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.track(event.trackId) });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.crops() });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.review() });
+      void client.invalidateQueries({ queryKey: queryKeys.activity.lanes(event.cameraId) });
+      return;
+    case "identity.gallery":
+      // A rebuilt gallery changes every crop's guess, the dogs page counts, the evaluation and
+      // the tuning sweep.
+      void client.invalidateQueries({ queryKey: queryKeys.identity.gallery() });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.crops() });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.evaluation() });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.tuning() });
+      return;
+    case "activity.updated":
+      // The event carries no camera: every activity query (lanes, segments, visits, play).
+      void client.invalidateQueries({ queryKey: queryKeys.activity.all() });
+      return;
   }
 }
 
@@ -99,6 +121,8 @@ export function useServerEvents(enabled: boolean): void {
       void client.invalidateQueries({ queryKey: queryKeys.cameras.all() });
       void client.invalidateQueries({ queryKey: queryKeys.analytics.all() });
       void client.invalidateQueries({ queryKey: queryKeys.audio.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.identity.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.activity.all() });
     };
     return () => source.close();
   }, [client, enabled]);

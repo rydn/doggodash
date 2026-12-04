@@ -3,8 +3,17 @@
 // a minute (shift: 10 minutes). With markers, a lane under the bar shows analytics tracks in
 // class colours and hatches the time that was not analysed; clicking a track calls onMarker.
 // With barks, a second lane shows bark episodes in kind colours and hatches the time that was not
-// listened to; clicking an episode calls onBark.
-import type { AudioMarkers, Gap, Markers, TimelineSegment } from "@doggodash/shared/api";
+// listened to; clicking an episode calls onBark. With activity, one thin lane per dog (and an
+// Unknown lane) shows what the dog did, shaded by state, with a bridge between two dogs' lanes
+// while they played; clicking a block calls onActivity.
+import type {
+  ActivityLanes,
+  AudioMarkers,
+  Dog,
+  Gap,
+  Markers,
+  TimelineSegment,
+} from "@doggodash/shared/api";
 import { type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   AUDIO_OFF_STATE_LABELS,
@@ -13,6 +22,18 @@ import {
 } from "../audio-label/labels.js";
 import { CLASS_COLORS, CLASS_LABELS, OFF_STATE_LABELS } from "../events/labels.js";
 import styles from "./Timeline.module.css";
+import {
+  type ActivityBlock,
+  activityBlockAt,
+  activityBlockLabel,
+  activityBlocks,
+  activityBridges,
+  activityLanes,
+  GLYPH_MIN_PX,
+  laneAtY,
+  POSTURE_GLYPHS,
+  stateColor,
+} from "./timeline-activity-math.js";
 import {
   audioOffSpans,
   audioOffStateAt,
@@ -42,6 +63,8 @@ const BAR_HEIGHT = 30;
 const LANE_TOP = 60;
 const LANE_HEIGHT = 12;
 const HEIGHT_WITH_LANE = LANE_TOP + LANE_HEIGHT + 4;
+const ACT_LANE_HEIGHT = 11;
+const ACT_LANE_GAP = 2;
 /** Rejected ("not a dog") episodes are drawn this faint. */
 const REJECTED_ALPHA = 0.35;
 
@@ -60,6 +83,10 @@ export interface ScrubberProps {
   /** Bark markers: undefined hides the bark lane, null shows it empty (loading or failed). */
   barks?: AudioMarkers | null | undefined;
   onBark?: ((block: BarkBlock) => void) | undefined;
+  /** Activity lanes: undefined or null hides them (nothing to show). */
+  activity?: ActivityLanes | null | undefined;
+  dogs?: readonly Dog[] | undefined;
+  onActivity?: ((block: ActivityBlock) => void) | undefined;
 }
 
 function cssVar(el: Element, name: string, fallback: string): string {
@@ -104,18 +131,28 @@ export function Scrubber({
   onMarker,
   barks,
   onBark,
+  activity,
+  dogs,
+  onActivity,
 }: ScrubberProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
   const [hoverLabel, setHoverLabel] = useState<string | null>(null);
   const dragging = useRef(false);
-  const downLane = useRef<"marker" | "bark" | null>(null);
+  const downLane = useRef<"marker" | "bark" | "activity" | null>(null);
 
   const lane = markers !== undefined;
   const barkLane = barks !== undefined;
   const barkTop = lane ? HEIGHT_WITH_LANE : LANE_TOP;
-  const height = barkLane ? barkTop + LANE_HEIGHT + 4 : lane ? HEIGHT_WITH_LANE : HEIGHT;
+  const markerBottom = barkLane ? barkTop + LANE_HEIGHT + 4 : lane ? HEIGHT_WITH_LANE : HEIGHT;
+  const lanes = useMemo(
+    () => (activity ? activityLanes(activity, dogs ?? []) : []),
+    [activity, dogs],
+  );
+  const actTop = markerBottom;
+  const height =
+    lanes.length > 0 ? actTop + lanes.length * (ACT_LANE_HEIGHT + ACT_LANE_GAP) + 2 : markerBottom;
   const now = nowMs ?? Date.now();
   const blocks = useMemo(
     () => (markers ? markerBlocks(markers.tracks, view, width, now) : []),
@@ -132,6 +169,15 @@ export function Scrubber({
   const audioOff = useMemo(
     () => (barks ? audioOffSpans(barks.coverage, view, now) : []),
     [barks, view, now],
+  );
+
+  const laneBlocks = useMemo(
+    () => lanes.map((l) => activityBlocks(activity?.segments ?? [], l.dogId, view, width)),
+    [lanes, activity, view, width],
+  );
+  const bridges = useMemo(
+    () => (activity ? activityBridges(activity.interactions, lanes, view, width) : []),
+    [activity, lanes, view, width],
   );
 
   useEffect(() => {
@@ -205,6 +251,46 @@ export function Scrubber({
       ctx.globalAlpha = 1;
     }
 
+    if (lanes.length > 0) {
+      const laneY = (i: number) => actTop + i * (ACT_LANE_HEIGHT + ACT_LANE_GAP);
+      lanes.forEach((l, i) => {
+        ctx.fillStyle = colors.track;
+        ctx.fillRect(0, laneY(i), width, ACT_LANE_HEIGHT);
+        for (const block of laneBlocks[i] ?? []) {
+          ctx.fillStyle = stateColor(l.color, block.state);
+          ctx.fillRect(block.x, laneY(i) + 1, block.width, ACT_LANE_HEIGHT - 2);
+        }
+      });
+      // Playing: a bridge from the upper dog's lane to the lower one's, over the lanes between.
+      ctx.fillStyle = colors.accent;
+      ctx.globalAlpha = 0.7;
+      for (const bridge of bridges) {
+        const y0 = laneY(bridge.laneA) + ACT_LANE_HEIGHT / 2;
+        const y1 = laneY(bridge.laneB) + ACT_LANE_HEIGHT / 2;
+        const w = Math.max(2, Math.min(bridge.width, 3));
+        ctx.fillRect(bridge.x, y0, w, y1 - y0);
+        ctx.fillRect(bridge.x + bridge.width - w, y0, w, y1 - y0);
+        ctx.fillRect(bridge.x, y0 - 1, bridge.width, 2);
+        ctx.fillRect(bridge.x, y1 - 1, bridge.width, 2);
+      }
+      ctx.globalAlpha = 1;
+      ctx.font = "9px system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = colors.playhead;
+      lanes.forEach((_, i) => {
+        for (const block of laneBlocks[i] ?? []) {
+          if (block.posture && block.width >= GLYPH_MIN_PX) {
+            ctx.fillText(
+              POSTURE_GLYPHS[block.posture],
+              block.x + 2,
+              laneY(i) + ACT_LANE_HEIGHT / 2 + 0.5,
+            );
+          }
+        }
+      });
+      ctx.textBaseline = "top";
+    }
+
     if (selection) {
       const x0 = timeToX(selection.startMs, view, width);
       const x1 = timeToX(selection.endMs, view, width);
@@ -228,11 +314,14 @@ export function Scrubber({
     ] as const) {
       if (t === null || t < view.startMs || t > view.endMs) continue;
       ctx.fillStyle = color;
-      const bottom = barkLane
-        ? barkTop + LANE_HEIGHT
-        : lane
-          ? LANE_TOP + LANE_HEIGHT
-          : BAR_TOP + BAR_HEIGHT + 6;
+      const bottom =
+        lanes.length > 0
+          ? height - 2
+          : barkLane
+            ? barkTop + LANE_HEIGHT
+            : lane
+              ? LANE_TOP + LANE_HEIGHT
+              : BAR_TOP + BAR_HEIGHT + 6;
       ctx.fillRect(Math.round(timeToX(t, view, width)) - 1, BAR_TOP - 6, 2, bottom - BAR_TOP + 6);
     }
   }, [
@@ -251,6 +340,10 @@ export function Scrubber({
     barkTop,
     barkBlockList,
     audioOff,
+    lanes,
+    laneBlocks,
+    bridges,
+    actTop,
   ]);
 
   const pointAt = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -259,13 +352,24 @@ export function Scrubber({
   };
   const timeAt = (e: PointerEvent<HTMLCanvasElement>) => xToTime(pointAt(e).x, view, width);
   const inBarkLane = (e: PointerEvent<HTMLCanvasElement>) =>
-    barkLane && pointAt(e).y >= barkTop - 2;
+    barkLane && pointAt(e).y >= barkTop - 2 && pointAt(e).y < markerBottom;
   const inLane = (e: PointerEvent<HTMLCanvasElement>) =>
-    lane && pointAt(e).y >= LANE_TOP - 2 && !inBarkLane(e);
+    lane && pointAt(e).y >= LANE_TOP - 2 && pointAt(e).y < markerBottom && !inBarkLane(e);
+  const activityLaneAt = (e: PointerEvent<HTMLCanvasElement>) =>
+    lanes.length > 0
+      ? laneAtY(pointAt(e).y, actTop - 1, ACT_LANE_HEIGHT, ACT_LANE_GAP, lanes.length)
+      : -1;
   const laneOf = (e: PointerEvent<HTMLCanvasElement>) =>
-    inBarkLane(e) ? "bark" : inLane(e) ? "marker" : null;
+    activityLaneAt(e) >= 0 ? "activity" : inBarkLane(e) ? "bark" : inLane(e) ? "marker" : null;
 
   const laneLabel = (e: PointerEvent<HTMLCanvasElement>): string | null => {
+    const actIndex = activityLaneAt(e);
+    if (actIndex >= 0) {
+      const l = lanes[actIndex];
+      const block = activityBlockAt(laneBlocks[actIndex] ?? [], pointAt(e).x);
+      if (!l) return null;
+      return block ? activityBlockLabel(block, l.label, formatClock(block.startMs)) : l.label;
+    }
     if (inBarkLane(e)) {
       const { x } = pointAt(e);
       const bark = barkBlockAt(barkBlockList, x);
@@ -329,7 +433,10 @@ export function Scrubber({
             downLane.current === "marker" && upLane === "marker" ? markerAt(blocks, x) : null;
           const bark =
             downLane.current === "bark" && upLane === "bark" ? barkBlockAt(barkBlockList, x) : null;
-          if (block && onMarker) onMarker(block);
+          const actIndex = downLane.current === "activity" ? activityLaneAt(e) : -1;
+          const actBlock = actIndex >= 0 ? activityBlockAt(laneBlocks[actIndex] ?? [], x) : null;
+          if (actBlock && onActivity) onActivity(actBlock);
+          else if (block && onMarker) onMarker(block);
           else if (bark && onBark) onBark(bark);
           else onSeek(timeAt(e));
         }}

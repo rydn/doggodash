@@ -1,12 +1,12 @@
-// `pnpm fake-camera [--light] [--scene dog-walk|dog-walk-small] [--dog-height F]
-//   [--audio tone|barks] [--max-sessions N]
+// `pnpm fake-camera [--light] [--scene dog-walk|dog-walk-small|two-dogs] [--dog-height F]
+//   [--ir-after S] [--audio tone|barks] [--max-sessions N]
 //   [--go2rtc PATH] [--ffmpeg PATH] [--verbose]`
 
 import { parseArgs } from "node:util";
 import { AUDIO_SCENES, isAudioScene } from "./audio-scenes.js";
 import { type FakeCameraOptions, startFakeCamera } from "./fake-camera.js";
 import { ensureDogPhoto } from "./fixtures.js";
-import { DOG_WALK_SCENES, dogWalkLayout, isDogWalkScene } from "./scenes.js";
+import { dogWalkLayout, isDogWalkScene, isTwoDogsScene, SCENE_NAMES } from "./scenes.js";
 
 const USAGE = `Usage: pnpm fake-camera [options]
 
@@ -19,8 +19,12 @@ Options:
                       .dev-data/fixtures/dog.jpg, sha256-pinned); default: test picture only.
                       dog-walk: about a third of the frame high, rests near the bottom;
                       dog-walk-small: 12% of the frame high (too small for the sub stream),
-                      rests at the frame centre on the 2x2 main-stream tile seams
+                      rests at the frame centre on the 2x2 main-stream tile seams;
+                      two-dogs: two dogs (the photo, and a mirrored recoloured copy) walk in,
+                      play, rest, run and leave on a 60 s wall-clock cycle (src/two-dogs.ts)
   --dog-height F      with --scene: the dog's height as a fraction of the frame height (0 < F <= 1)
+  --ir-after S        with --scene two-dogs: the picture turns greyscale (IR mode) S seconds
+                      after start
   --audio NAME        audio of both cameras: tone (default, a sine per camera) or barks (marker
                       bursts, 1 kHz + 2 kHz, on a 44 s wall-clock cycle shared with the dog-walk
                       scene: 6 bursts 10 s in, 3 bursts 36 s in, -60 dBFS noise between)
@@ -40,6 +44,7 @@ export async function main(argv: string[]): Promise<number> {
         light: { type: "boolean", default: false },
         scene: { type: "string" },
         "dog-height": { type: "string" },
+        "ir-after": { type: "string" },
         audio: { type: "string" },
         "max-sessions": { type: "string" },
         go2rtc: { type: "string" },
@@ -71,14 +76,31 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
   const scene = values.scene;
-  if (scene !== undefined && !isDogWalkScene(scene)) {
-    console.error(`unknown --scene ${scene} (known: ${Object.keys(DOG_WALK_SCENES).join(", ")})`);
+  if (scene !== undefined && !isDogWalkScene(scene) && !isTwoDogsScene(scene)) {
+    console.error(`unknown --scene ${scene} (known: ${SCENE_NAMES.join(", ")})`);
     return 2;
+  }
+  let irAfterS: number | undefined;
+  if (values["ir-after"] !== undefined) {
+    const text = values["ir-after"];
+    if (scene === undefined || !isTwoDogsScene(scene)) {
+      console.error("--ir-after needs --scene two-dogs");
+      return 2;
+    }
+    irAfterS = /^\d*\.?\d+$/.test(text) ? Number(text) : Number.NaN;
+    if (!Number.isFinite(irAfterS)) {
+      console.error(`--ir-after must be a number of seconds >= 0, got ${text}`);
+      return 2;
+    }
   }
   let heightFraction: number | undefined;
   if (values["dog-height"] !== undefined) {
     if (scene === undefined) {
       console.error("--dog-height needs --scene");
+      return 2;
+    }
+    if (isTwoDogsScene(scene)) {
+      console.error("--dog-height does not apply to --scene two-dogs");
       return 2;
     }
     // Number("") is 0 and Number(" 0.1") is 0.1: only plain decimals are accepted.
@@ -105,11 +127,15 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`fake-camera: no dog photo for --scene ${scene}: ${photo.skip}`);
       return 1;
     }
-    options.dogWalk = {
-      image: photo.path,
-      scene,
-      ...(heightFraction === undefined ? {} : { heightFraction }),
-    };
+    if (isTwoDogsScene(scene)) {
+      options.twoDogs = { image: photo.path, ...(irAfterS === undefined ? {} : { irAfterS }) };
+    } else {
+      options.dogWalk = {
+        image: photo.path,
+        scene,
+        ...(heightFraction === undefined ? {} : { heightFraction }),
+      };
+    }
   }
 
   let fake: Awaited<ReturnType<typeof startFakeCamera>>;
@@ -122,9 +148,11 @@ export async function main(argv: string[]): Promise<number> {
   const { ports } = fake;
   console.log("fake-camera: ready (synthetic cameras only, loopback only)");
   for (const c of fake.cameras) {
-    const dog = c.dogLayout
-      ? `, ${scene ?? "dog-walk"} (dog ${Math.round(c.dogLayout.heightFraction * 100)}% high)`
-      : "";
+    const dog = c.twoDogs
+      ? `, two-dogs${irAfterS === undefined ? "" : ` (greyscale after ${irAfterS} s)`}`
+      : c.dogLayout
+        ? `, ${scene ?? "dog-walk"} (dog ${Math.round(c.dogLayout.heightFraction * 100)}% high)`
+        : "";
     console.log(
       `  ${c.id}: ${fake.rtspUrl(c.main.name)} (${c.main.width}x${c.main.height}), ` +
         `${fake.rtspUrl(c.sub.name)}, ONVIF 127.0.0.1:${c.onvifPort}${dog}`,

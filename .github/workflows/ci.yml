@@ -103,6 +103,20 @@ jobs:
           cache-dependency-glob: tools/audio-reference/uv.lock
       - run: uv run --project tools/audio-reference --frozen python tools/audio-reference/make_fixtures.py --check
 
+  # The posture-head trainer (phase 4) on synthetic class clusters: numpy and pytest only, no
+  # model, no crops, no user data.
+  posture-head:
+    name: Posture head trainer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.1"
+          enable-cache: true
+          cache-dependency-glob: tools/posture-head/uv.lock
+      - run: uv run --project tools/posture-head --frozen pytest -q tools/posture-head
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

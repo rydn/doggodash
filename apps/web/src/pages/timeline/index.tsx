@@ -12,14 +12,17 @@ import { CLASS_COLORS, CLASS_LABELS } from "../events/labels.js";
 import { PlaybackPlayer, type SeekRequest } from "./PlaybackPlayer.js";
 import type { PlaybackStatus } from "./playback-source.js";
 import {
+  activityLanesQuery,
   barkMarkersQuery,
   clipStatusQuery,
   markersQuery,
   recordingDaysQuery,
+  timelineDogsQuery,
   timelineQuery,
 } from "./queries.js";
 import { Scrubber } from "./Scrubber.js";
 import styles from "./Timeline.module.css";
+import { type ActivityLane, activityLanes } from "./timeline-activity-math.js";
 import { barkKindsPresent, barkSeekMs } from "./timeline-bark-math.js";
 import {
   adjacentMarker,
@@ -44,6 +47,8 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const days = useQuery(recordingDaysQuery(cameraId));
   const markers = useQuery(markersQuery(cameraId, bounds));
   const barks = useQuery(barkMarkersQuery(cameraId, bounds));
+  const activity = useQuery(activityLanesQuery(cameraId, bounds));
+  const dogs = useQuery(timelineDogsQuery());
 
   const [zoomed, setZoomed] = useState(false);
   const [playheadMs, setPlayheadMs] = useState<number | null>(t ?? null);
@@ -65,6 +70,10 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
     .reverse()
     .filter((c) => trackMarkers.some((m) => m.class === c));
   const barkKinds = barkKindsPresent(barks.data?.episodes ?? []);
+  const dogLanes = useMemo(
+    () => (activity.data ? activityLanes(activity.data, dogs.data?.dogs ?? []) : []),
+    [activity.data, dogs.data],
+  );
   const prevEvent = adjacentMarker(trackMarkers, playheadMs, -1, bounds, nowMs);
   const nextEvent = adjacentMarker(trackMarkers, playheadMs, 1, bounds, nowMs);
 
@@ -148,8 +157,11 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         onMarker={(block) => goTo(markerSeekMs(block.startMs, bounds))}
         barks={barks.data ?? null}
         onBark={(block) => goTo(barkSeekMs(block.startMs, bounds))}
+        activity={activity.data ?? null}
+        dogs={dogs.data?.dogs}
+        onActivity={(block) => goTo(markerSeekMs(block.startMs, bounds))}
       />
-      <Legend classes={markerClasses} barkKinds={barkKinds} />
+      <Legend classes={markerClasses} barkKinds={barkKinds} dogLanes={dogLanes} />
       {markers.isError && (
         <p className={styles["muted"]}>Events could not be loaded: {errorMessage(markers.error)}</p>
       )}
@@ -298,9 +310,11 @@ const NOT_ANALYSED_SWATCH = {
 function Legend({
   classes,
   barkKinds,
+  dogLanes,
 }: {
   classes: readonly DetectionClass[];
   barkKinds: readonly BarkKind[];
+  dogLanes: readonly ActivityLane[];
 }) {
   return (
     <ul className={styles["legend"]} aria-label="Legend">
@@ -329,6 +343,12 @@ function Legend({
       <li>
         <i style={NOT_ANALYSED_SWATCH} /> Not listened to (bark lane)
       </li>
+      {dogLanes.map((l) => (
+        <li key={l.key}>
+          <i style={{ background: l.color }} /> {l.label} activity (light: resting, mid: walking,
+          dark: running)
+        </li>
+      ))}
     </ul>
   );
 }

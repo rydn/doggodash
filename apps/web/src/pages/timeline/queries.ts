@@ -1,6 +1,7 @@
 // Recording queries. Keys live under ["recordings", cameraId] so the SSE segment.indexed event
 // (src/api/events.ts) refreshes them; analytics markers under ["analytics", "markers", cameraId],
-// bark markers under ["audio", "markers", cameraId].
+// bark markers under ["audio", "markers", cameraId], activity lanes under
+// ["activity", "lanes", cameraId].
 import { apiRoutes, type ClipStatus } from "@doggodash/shared/api";
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client.js";
@@ -73,6 +74,30 @@ export const barkMarkersQuery = (cameraId: string, span: Span) =>
         signal,
       }),
     refetchInterval: () => (span.endMs > Date.now() ? MARKERS_LIVE_REFRESH_MS : false),
+  });
+
+/** Every activity-lane query of one camera (the SSE activity.updated event invalidates ["activity"]). */
+export const activityLanesKey = (cameraId: string) => ["activity", "lanes", cameraId] as const;
+
+/** Per-dog activity segments and playing intervals of the span (the timeline's activity lanes). */
+export const activityLanesQuery = (cameraId: string, span: Span) =>
+  queryOptions({
+    queryKey: [...activityLanesKey(cameraId), span.startMs, span.endMs] as const,
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.activity.lanes, {
+        params: { cameraId },
+        query: { from: span.startMs, to: span.endMs },
+        signal,
+      }),
+    refetchInterval: () => (span.endMs > Date.now() ? MARKERS_LIVE_REFRESH_MS : false),
+  });
+
+/** The dogs (names and colours of the lanes). */
+export const timelineDogsQuery = () =>
+  queryOptions({
+    queryKey: ["identity", "dogs"] as const,
+    queryFn: ({ signal }) => apiRequest(apiRoutes.identity.dogs, { signal }),
+    staleTime: 60_000,
   });
 
 function clipDone(status: ClipStatus | undefined): boolean {

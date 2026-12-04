@@ -26,6 +26,8 @@ import {
   type DaemonEnvelope,
   type DaemonMessage,
   daemonFrameSchema,
+  type EmbedHealth,
+  type EmbedModelInfo,
   type EpStatus,
   type Hello,
   isSpooled,
@@ -52,6 +54,8 @@ export interface FakeDaemonOptions {
   autoPong?: boolean;
   /** The hello's audio tagger (default null). */
   audioModel?: AudioModelInfo | null;
+  /** The hello's embedder (default null: no embedder block). */
+  embedModel?: EmbedModelInfo | null;
 }
 
 type NodeMessageOf<T extends NodeMessage["type"]> = Extract<NodeMessage, { type: T }>;
@@ -84,6 +88,8 @@ export class FakeDaemon {
   pauseReplyMs: number | null;
   /** The hello's audio tagger (null: audio off or not loaded). */
   audioModel: AudioModelInfo | null;
+  /** The hello's embedder (null: no embedder block or it failed to load). */
+  embedModel: EmbedModelInfo | null;
   bootId: string = randomUUID();
   /** false: like a dead process, every connection is reset. */
   running = true;
@@ -110,6 +116,7 @@ export class FakeDaemon {
     this.ep = options.ep ?? { active: "cpu", coreml: "off", error: null };
     this.pauseReplyMs = options.pauseReplyMs === undefined ? 0 : options.pauseReplyMs;
     this.audioModel = options.audioModel ?? null;
+    this.embedModel = options.embedModel ?? null;
     this.wss = new WebSocketServer({ noServer: true, autoPong: options.autoPong ?? true });
     this.server = createServer((req, res) => {
       if (!this.running) {
@@ -196,6 +203,12 @@ export class FakeDaemon {
       ep: { ...this.ep },
       cameras: this.cameras.map((c) => ({ ...c })),
       audioModel: this.audioModel ? { ...this.audioModel } : null,
+      embedModel: this.embedModel
+        ? {
+            ...this.embedModel,
+            postureHead: this.embedModel.postureHead ? { ...this.embedModel.postureHead } : null,
+          }
+        : null,
     };
   }
 
@@ -302,7 +315,14 @@ export class FakeDaemon {
 // ---- message bodies -----------------------------------------------------------------------------
 
 export function sample(tsMs: number, overrides: Partial<Sample> = {}): Sample {
-  return { tsMs, box: [0.25, 0.5, 0.125, 0.25], score: 0.875, stationary: false, ...overrides };
+  return {
+    tsMs,
+    box: [0.25, 0.5, 0.125, 0.25],
+    score: 0.875,
+    stationary: false,
+    speed: 0.5,
+    ...overrides,
+  };
 }
 
 export function trackStart(
@@ -355,6 +375,7 @@ export function trackEnd(
       samples: 12,
       stationaryMs: 2000,
       movingMs: 8000,
+      maxSpeed: 1.25,
       hits: overrides.hits ?? { sub: 12, tile: 0, crop: 0 },
     },
     best: { tsMs: best.tsMs, box: best.box, score: best.score },
@@ -483,7 +504,26 @@ export function audioHealth(overrides: Partial<AudioHealth> = {}): AudioHealth {
   };
 }
 
-/** `main` and `audio` per camera default to null (nothing to report). */
+/** An embedder as the hello reports it (the fake embedder by default). */
+export function embedModelInfo(overrides: Partial<EmbedModelInfo> = {}): EmbedModelInfo {
+  return { name: "fake", sha256: "e".repeat(64), dim: 384, postureHead: null, ...overrides };
+}
+
+/** The daemon's embed health (ready by default). */
+export function embedHealth(overrides: Partial<EmbedHealth> = {}): EmbedHealth {
+  return {
+    state: "ready",
+    reason: null,
+    queued: 0,
+    embedded: 10,
+    dropped: 1,
+    cropWriteErrors: 0,
+    inferMs: [10, 20, 30, 40],
+    ...overrides,
+  };
+}
+
+/** `main` and `audio` per camera default to null (nothing to report); `embed` too. */
 export function health(
   cameras: readonly {
     cameraId: string;
@@ -492,6 +532,7 @@ export function health(
     audio?: AudioHealth | null;
   }[],
   ep: EpStatus = { active: "cpu", coreml: "off", error: null },
+  embed: EmbedHealth | null = null,
 ): DaemonMessage {
   return {
     type: "health",
@@ -511,6 +552,7 @@ export function health(
     ep,
     rssBytes: 250_000_000,
     spool: { bytes: 0, oldestMs: null, droppedUpdates: 0 },
+    embed,
   };
 }
 

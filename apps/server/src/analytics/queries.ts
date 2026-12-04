@@ -5,6 +5,7 @@ import {
   type Db,
   detectionSettings,
   recordingSegments,
+  trackIdentities,
   trackSamples,
   tracks,
   trackZones,
@@ -61,15 +62,37 @@ const summaryColumns = {
   movingMs: tracks.movingMs,
   thumbState: tracks.thumbState,
   thumbPath: tracks.thumbPath,
+  identityStatus: trackIdentities.effectiveStatus,
+  identityDogId: trackIdentities.effectiveDogId,
+  correction: trackIdentities.correction,
 };
 
-type SummaryRow = Omit<TrackSummary, "thumbnailUrl"> & { thumbPath: string | null };
+/** Track classes that carry an identity (the dog group, design-5). */
+const IDENTITY_CLASSES: ReadonlySet<string> = new Set(["dog", "cat"]);
 
-function toSummary({ thumbPath, ...row }: SummaryRow): TrackSummary {
+type SummaryRow = Omit<TrackSummary, "thumbnailUrl" | "identity"> & {
+  thumbPath: string | null;
+  identityStatus: NonNullable<TrackSummary["identity"]>["status"] | null;
+  identityDogId: number | null;
+  correction: string | null;
+};
+
+function toSummary({
+  thumbPath,
+  identityStatus,
+  identityDogId,
+  correction,
+  ...row
+}: SummaryRow): TrackSummary {
   const done = row.thumbState === "done" && thumbPath !== null;
   return {
     ...row,
     thumbnailUrl: done ? apiPath(analyticsRoutes.thumbnail.path, { trackId: row.id }) : null,
+    // The effective identity (correction ?? auto); null outside the dog group or without a row.
+    identity:
+      IDENTITY_CLASSES.has(row.class) && identityStatus !== null
+        ? { status: identityStatus, dogId: identityDogId, corrected: correction !== null }
+        : null,
   };
 }
 
@@ -89,6 +112,8 @@ export function listTracks(db: Db, q: TrackListQuery): TrackList {
     q.minDurationMs === undefined
       ? undefined
       : sql`coalesce(${t.endMs}, ${t.lastSeenMs}) - ${t.startMs} >= ${q.minDurationMs}`,
+    q.dogId === undefined ? undefined : eq(trackIdentities.effectiveDogId, q.dogId),
+    q.identity === undefined ? undefined : eq(trackIdentities.effectiveStatus, q.identity),
     q.zoneId === undefined
       ? undefined
       : exists(
@@ -107,6 +132,7 @@ export function listTracks(db: Db, q: TrackListQuery): TrackList {
   const rows = db
     .select(summaryColumns)
     .from(t)
+    .leftJoin(trackIdentities, eq(trackIdentities.trackId, t.id))
     .where(and(...where))
     .orderBy(desc(t.startMs), desc(t.id))
     .limit(q.limit + 1)
@@ -127,6 +153,7 @@ export function trackDetail(db: Db, trackId: number): TrackDetail | null {
       uuid: tracks.uuid,
       poseLogId: tracks.poseLogId,
       sampleCount: tracks.sampleCount,
+      maxSpeed: tracks.maxSpeed,
       bestTsMs: tracks.bestTsMs,
       bestX: tracks.bestX,
       bestY: tracks.bestY,
@@ -134,10 +161,22 @@ export function trackDetail(db: Db, trackId: number): TrackDetail | null {
       bestH: tracks.bestH,
     })
     .from(tracks)
+    .leftJoin(trackIdentities, eq(trackIdentities.trackId, tracks.id))
     .where(eq(tracks.id, trackId))
     .get();
   if (!row) return null;
-  const { uuid, poseLogId, sampleCount, bestTsMs, bestX, bestY, bestW, bestH, ...summary } = row;
+  const {
+    uuid,
+    poseLogId,
+    sampleCount,
+    maxSpeed,
+    bestTsMs,
+    bestX,
+    bestY,
+    bestW,
+    bestH,
+    ...summary
+  } = row;
   const samples = db
     .select()
     .from(trackSamples)
@@ -149,6 +188,7 @@ export function trackDetail(db: Db, trackId: number): TrackDetail | null {
       box: { x: s.x, y: s.y, w: s.w, h: s.h },
       score: s.score,
       stationary: s.stationary,
+      speed: s.speed,
     }));
   const visits = db
     .select({
@@ -179,6 +219,7 @@ export function trackDetail(db: Db, trackId: number): TrackDetail | null {
     uuid,
     poseLogId,
     sampleCount,
+    maxSpeed,
     best: { tsMs: bestTsMs, box: { x: bestX, y: bestY, w: bestW, h: bestH } },
     samples,
     zones: visits,

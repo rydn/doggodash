@@ -1,7 +1,11 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { defaultAnalyticsSettings, serverDataPaths } from "@doggodash/shared";
-import { configUpdateSchema, PROTOCOL_VERSION } from "@doggodash/shared/daemon";
+import {
+  configUpdateSchema,
+  DEFAULT_EMBED_SETTINGS,
+  PROTOCOL_VERSION,
+} from "@doggodash/shared/daemon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AUDIO_EPISODE_DEFAULTS,
@@ -103,6 +107,7 @@ describe("buildRuntimeConfig", () => {
         gateDbfs: -50,
         ...AUDIO_EPISODE_DEFAULTS,
       },
+      embed: DEFAULT_EMBED_SETTINGS,
       spoolMaxMb: 256,
       spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
     });
@@ -168,6 +173,34 @@ describe("buildRuntimeConfig", () => {
     });
     expect(config.cameras[1]?.detection).toBeNull();
     expect(configUpdateSchema.safeParse(config).success).toBe(true);
+  });
+
+  it("maps the embed settings: off with identity, and per-camera embed overrides key by key", () => {
+    const identity = defaultAnalyticsSettings().identity;
+    const { config } = build(
+      [
+        camera("fake-1", { overrides: { embed: { maxPerTrack: 6, minCropPx: 96 } } }),
+        camera("fake-2"),
+      ],
+      [],
+      { identity: { ...identity, embed: { ...identity.embed, intervalMs: 3000 } } },
+    );
+    expect(config.settings.embed).toEqual({ ...DEFAULT_EMBED_SETTINGS, intervalMs: 3000 });
+    expect(config.cameras[0]?.detection?.embed).toEqual({
+      ...DEFAULT_EMBED_SETTINGS,
+      intervalMs: 3000,
+      maxPerTrack: 6,
+      minCropPx: 96,
+    });
+    expect(config.cameras[1]?.detection).toBeNull();
+    expect(configUpdateSchema.parse(config)).toEqual(config);
+    // identity.enabled off turns embeddings off without touching embed.enabled.
+    const off = build([camera("fake-1")], [], { identity: { ...identity, enabled: false } });
+    expect(off.config.settings.embed.enabled).toBe(false);
+    const embedOff = build([camera("fake-1")], [], {
+      identity: { ...identity, embed: { ...identity.embed, enabled: false } },
+    });
+    expect(embedOff.config.settings.embed.enabled).toBe(false);
   });
 
   it("maps the main stream rates, and a camera's tileFps 0 turns its main stream pass off", () => {
@@ -416,6 +449,17 @@ describe("the config file", () => {
         },
         head: null,
       },
+      embedder: {
+        embedder: {
+          kind: "dinov2",
+          path: join(dir, "models", "dinov2-s.onnx"),
+          sha256: server.analytics.embed_model_sha256,
+        },
+        postureHead: null,
+        cropDir: join(dir, "analytics", "crops"),
+        ep: "cpu",
+        intraThreads: 1,
+      },
       runtime,
     });
     const text = serializeDaemonConfigFile(file);
@@ -452,6 +496,30 @@ describe("the config file", () => {
       tagger: { kind: "tone", markerHz: 1200 },
       head: { path: join(dir, "head.json"), sha256: head },
     });
+  });
+
+  it("carries the fake embedder with a posture head, and no block when embeddings are off", () => {
+    const sha = "d".repeat(64);
+    const { config: server } = testConfigs(
+      dir,
+      `analytics:\n  embedder: fake\n  embed_ep: auto\n  posture_head: ${dir}/posture.json\n  posture_head_sha256: "${sha}"\n`,
+    );
+    const file = buildDaemonConfigFile(
+      server,
+      serverDataPaths(server),
+      build([camera("fake-1")]).config,
+    );
+    expect(file.embedder).toEqual({
+      embedder: { kind: "fake" },
+      postureHead: { path: join(dir, "posture.json"), sha256: sha },
+      cropDir: join(dir, "analytics", "crops"),
+      ep: "auto",
+      intraThreads: 1,
+    });
+    const { config: off } = testConfigs(dir, 'analytics:\n  embedder: "off"\n');
+    expect(
+      buildDaemonConfigFile(off, serverDataPaths(off), build([camera("fake-1")]).config).embedder,
+    ).toBeNull();
   });
 
   it("is written 0600 through a temp file", () => {

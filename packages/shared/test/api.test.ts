@@ -4,6 +4,12 @@ import { z } from "zod";
 import * as api from "../src/api/index.js";
 import { cameraSchema } from "../src/index.js";
 import { AUDIO_FIXTURES, audioHealth, audioSettings } from "./api-audio-fixtures.js";
+import {
+  embedStatus,
+  IDENTITY_FIXTURES,
+  identitySettings,
+  trackIdentitySummary,
+} from "./api-identity-fixtures.js";
 
 const T0 = 1_764_000_000_000;
 const MIN = 60_000;
@@ -106,6 +112,7 @@ const analyticsSettings = {
   sampleRetentionDays: 30,
   spoolMaxMb: 256,
   audio: audioSettings,
+  identity: identitySettings,
 };
 const settings = {
   retentionDays: 14,
@@ -130,6 +137,7 @@ const trackSummary = {
   movingMs: MIN,
   thumbState: "done",
   thumbnailUrl: "/api/analytics/tracks/11/thumbnail",
+  identity: trackIdentitySummary,
 };
 const openTrack = {
   ...trackSummary,
@@ -141,16 +149,18 @@ const openTrack = {
   medianScore: null,
   thumbState: "pending",
   thumbnailUrl: null,
+  identity: null,
 };
-const trackSample = { tsMs: T0, box, score: 0.93, stationary: false };
+const trackSample = { tsMs: T0, box, score: 0.93, stationary: false, speed: 1.2 };
 const zoneVisit = { zoneId: 2, name: "Lawn", enterMs: T0, exitMs: T0 + MIN };
 const trackDetail = {
   ...trackSummary,
   uuid: "0192d3c4-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
   poseLogId: 1,
   sampleCount: 2,
+  maxSpeed: 2.5,
   best: { tsMs: T0 + 30_000, box },
-  samples: [trackSample, { ...trackSample, tsMs: T0 + 1000, stationary: true }],
+  samples: [trackSample, { ...trackSample, tsMs: T0 + 1000, stationary: true, speed: null }],
   zones: [zoneVisit, { ...zoneVisit, exitMs: null }],
   segments: [segment],
 };
@@ -437,6 +447,10 @@ const FIXTURES: Record<string, Sample[]> = {
     { type: "bark.started", cameraId: "garden-1", episodeId: 7, kind: "howl", startMs: T0 },
     { type: "bark.ended", cameraId: "garden-1", episodeId: 7 },
     { type: "bark.updated", episodeId: 7 },
+    { type: "track.identity", trackId: 11, cameraId: "garden-1", status: "dog", dogId: 1 },
+    { type: "track.identity", trackId: 12, cameraId: "garden-1", status: "unknown", dogId: null },
+    { type: "identity.gallery", rev: 4 },
+    { type: "activity.updated", trackId: 11 },
   ),
   // analytics
   detectionClassSchema: same("dog", "cat", "person", "bird"),
@@ -444,17 +458,27 @@ const FIXTURES: Record<string, Sample[]> = {
     { in: analyticsSettings },
     // Settings stored before phase 3 get the default audio settings.
     { in: { ...analyticsSettings, audio: undefined }, out: analyticsSettings },
+    // ... and before phase 4 the default identity settings.
+    { in: { ...analyticsSettings, identity: undefined }, out: analyticsSettings },
   ],
   analyticsSettingsPatchSchema: same(
     { minArea: 0.001, maxArea: 0.5 },
     { classes: ["dog", "cat"] },
     { audio: { thresholds: { bark: 0.5 } } },
+    { identity: { minMargin: 0.1, embed: { maxPerSecond: 1 } } },
   ),
   trackEndReasonSchema: same("lost", "ptz_move", "paused", "daemon_restart"),
   thumbStateSchema: same("pending", "done", "failed", "none"),
   boxSchema: same(box, { x: 0, y: 0, w: 1, h: 1 }),
-  trackSummarySchema: same(trackSummary, openTrack),
-  trackSampleSchema: same(trackSample),
+  trackSummarySchema: [
+    ...same(trackSummary, openTrack),
+    // Servers before phase 4 send no identity.
+    { in: { ...openTrack, identity: undefined }, out: openTrack },
+  ],
+  trackSampleSchema: [
+    ...same(trackSample),
+    { in: { ...trackSample, speed: undefined }, out: { ...trackSample, speed: null } },
+  ],
   trackZoneVisitSchema: same(zoneVisit),
   trackDetailSchema: same(trackDetail, {
     ...trackDetail,
@@ -488,6 +512,10 @@ const FIXTURES: Record<string, Sample[]> = {
         cursor: `${T0}-11`,
         limit: 100,
       },
+    },
+    {
+      in: { dogId: "1", identity: "dog" },
+      out: { dogId: 1, identity: "dog", limit: 50 },
     },
   ],
   trackListSchema: same(
@@ -567,6 +595,7 @@ const FIXTURES: Record<string, Sample[]> = {
     { tileFps: 0 },
     { tileFps: 0.5, cropFps: 2.5 },
     { audioEnabled: false, audioThresholds: { growl: 0.6 } },
+    { embed: { enabled: false } },
   ),
   cameraDetectionSchema: same(
     { cameraId: "garden-1", enabled: true, overrides: {}, updatedMs: null },
@@ -617,6 +646,7 @@ const FIXTURES: Record<string, Sample[]> = {
       lastHealthMs: T0,
       cameras: [cameraAnalytics, idleCameraAnalytics],
       audioModel: { name: "yamnet", sha256: "b".repeat(64), headVersion: 1 },
+      embed: embedStatus,
     },
     {
       state: "degraded",
@@ -630,9 +660,11 @@ const FIXTURES: Record<string, Sample[]> = {
       lastHealthMs: null,
       cameras: [],
       audioModel: null,
+      embed: null,
     },
   ),
   ...AUDIO_FIXTURES,
+  ...IDENTITY_FIXTURES,
 };
 
 const exportedSchemas = Object.entries(api as Record<string, unknown>).filter(

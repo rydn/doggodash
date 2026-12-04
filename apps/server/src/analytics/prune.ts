@@ -3,12 +3,15 @@
 // whole tracks after trackRetentionDays (thumbnail file first; samples and zone visits cascade),
 // events_in after 14 days and coverage rows after trackRetentionDays. Then empty thumbnail day
 // dirs. Files are unlinked before their rows change, so a crash leaves a row without a file
-// (the thumbnail route answers 404), never an unreferenced file.
+// (the thumbnail route answers 404), never an unreferenced file. Identity (phase 4): old
+// embeddings and orphan crops go through identity/prune.ts, and a track that is identity ground
+// truth (labelled crops, a correction, inside an identity span) outlives trackRetentionDays.
 import { readdir, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { analyticsCoverage, type DbHandle, eventsIn, tracks } from "@doggodash/db";
 import type { AnalyticsSettings } from "@doggodash/shared";
 import { and, asc, gt, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { pruneIdentity, trackPruneGuard, unlinkTrackCrops } from "../identity/prune.js";
 import type { Logger } from "../log.js";
 import { DAY_MS, utcDay } from "../retention/usage.js";
 import { thumbnailFile } from "./thumbnails.js";
@@ -24,6 +27,8 @@ const DAY_DIR = /^\d{4}-\d{2}-\d{2}$/;
 export interface PruneInput {
   db: DbHandle;
   thumbnailsDir: string;
+  /** Identity crops (serverDataPaths().cropsDir); without it embeddings and crops are left alone. */
+  cropsDir?: string;
   nowMs: number;
   settings: Pick<
     AnalyticsSettings,
@@ -40,6 +45,10 @@ export interface PruneResult {
   eventsIn: number;
   coverage: number;
   dirsRemoved: number;
+  /** Identity embeddings deleted (0 without a cropsDir). */
+  embeddings: number;
+  /** Unreferenced crop files swept (0 when the daily sweep did not run). */
+  orphanCrops: number;
 }
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -125,6 +134,8 @@ async function pruneTracks(
             lt(trackEnd, protectedCutoffMs),
           ),
           gt(tracks.id, afterId),
+          // Identity ground truth stays (labelled crops would also refuse the cascade).
+          trackPruneGuard(),
         ),
       )
       .orderBy(asc(tracks.id))
@@ -133,10 +144,19 @@ async function pruneTracks(
     const last = rows.at(-1);
     if (!last) return removed;
     afterId = last.id;
-    const ids: number[] = [];
+    let ids: number[] = [];
     for (const row of rows) if (await unlinkThumb(input, row.thumbPath)) ids.push(row.id);
-    if (ids.length > 0) db.delete(tracks).where(inArray(tracks.id, ids)).run();
-    removed += ids.length;
+    // Crop files before the rows (the embeddings cascade with the track).
+    if (input.cropsDir !== undefined) {
+      ids = await unlinkTrackCrops(input.db, input.cropsDir, ids, input.log);
+    }
+    if (ids.length > 0) {
+      // A label or correction may have arrived since the select: the guard is repeated.
+      removed += db
+        .delete(tracks)
+        .where(and(inArray(tracks.id, ids), trackPruneGuard()))
+        .run().changes;
+    }
     if (rows.length < batch) return removed;
   }
 }
@@ -185,6 +205,18 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
   const batch = input.batchSize ?? PRUNE_BATCH;
 
   const sampleCutoff = nowMs - settings.sampleRetentionDays * DAY_MS;
+  // Embeddings first: what they leave is what the track prune may cascade.
+  const identity =
+    input.cropsDir === undefined
+      ? { embeddings: 0, orphanCrops: 0 }
+      : await pruneIdentity({
+          db: input.db,
+          cropsDir: input.cropsDir,
+          nowMs,
+          sampleRetentionDays: settings.sampleRetentionDays,
+          log: input.log,
+          batchSize: batch,
+        });
   const deleteSamples = sqlite.prepare(
     "DELETE FROM track_samples WHERE id IN (SELECT id FROM track_samples WHERE ts_ms < ? LIMIT ?)",
   );
@@ -220,8 +252,11 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
     eventsIn: eventsInCount,
     coverage,
     dirsRemoved,
+    embeddings: identity.embeddings,
+    orphanCrops: identity.orphanCrops,
   };
-  if (samples + thumbnails + trackCount + eventsInCount + coverage > 0) {
+  const changed = samples + thumbnails + trackCount + eventsInCount + coverage;
+  if (changed + identity.embeddings + identity.orphanCrops > 0) {
     input.log.info(result, "analytics prune");
   }
   return result;

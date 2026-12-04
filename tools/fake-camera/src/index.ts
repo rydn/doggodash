@@ -27,6 +27,7 @@ export {
   GOP,
   streamKindOf,
   streamName,
+  type TwoDogsOptions,
 } from "./cameras.js";
 export {
   type FakeCamera,
@@ -64,7 +65,32 @@ export {
   dogWalkLayout,
   dogWalkPhase,
   isDogWalkScene,
+  isTwoDogsScene,
+  SCENE_NAMES,
+  TWO_DOGS_SCENE,
 } from "./scenes.js";
+export {
+  BODY_LENGTH,
+  boxOverlap,
+  DOG_B_RECOLOUR,
+  DOG_ROW,
+  type DogName,
+  dogAtX,
+  dogSpeed,
+  dogX,
+  dogXExpr,
+  isVisible,
+  type PathSegment,
+  PHOTO_ASPECT,
+  TWO_DOGS,
+  TWO_DOGS_PATHS,
+  type TwoDogsFilterOptions,
+  type TwoDogsPhase,
+  type TwoDogsState,
+  twoDogsAt,
+  twoDogsFilters,
+  twoDogsPhaseAt,
+} from "./two-dogs.js";
 
 function isEntryPoint(): boolean {
   const entry = process.argv[1];

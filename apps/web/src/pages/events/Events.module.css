@@ -377,3 +377,113 @@
   font-size: 0.75rem;
   color: var(--text-muted);
 }
+
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.identity h3,
+.activity h4 {
+  margin: 0;
+}
+
+.identity p {
+  margin: 0;
+}
+
+.correction {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.correction select {
+  padding: 6px 8px;
+  color: var(--text);
+  font-size: 0.95rem;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.cropStrip {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 4px;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.cropItem {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 140px;
+  font-size: 0.75rem;
+}
+
+.cropItem img {
+  height: 96px;
+  width: auto;
+  min-width: 48px;
+  object-fit: contain;
+  background: var(--surface-2);
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.cropButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.cropButtons button {
+  padding: 1px 6px;
+}
+
+.cropButtons button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.activity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activity p {
+  margin: 0;
+}
+
+.activityBar {
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border-radius: 5px;
+}
+
+.activityBar i {
+  display: block;
+  height: 100%;
+}
+
+.activityBar i[data-state="stationary"] {
+  background: var(--text-muted);
+  opacity: 0.4;
+}
+
+.activityBar i[data-state="walking"] {
+  background: var(--accent);
+  opacity: 0.7;
+}
+
+.activityBar i[data-state="running"] {
+  background: var(--accent);
+}

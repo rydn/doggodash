@@ -11,7 +11,8 @@ use dd_audio::model::{HeadConfig, Tagger, ToneTagger, YamnetConfig, YamnetTagger
 use dd_daemon::audio::{AudioOptions, TaggerSlot, rtsp_audio_input};
 use dd_daemon::auth::MIN_TOKEN_LEN;
 use dd_daemon::config::{AudioDaemonConfig, DaemonConfig, TaggerConfig};
-use dd_daemon::lifecycle::{AudioParts, Daemon, DaemonParts, wait_for_stop};
+use dd_daemon::embed::load_embedder;
+use dd_daemon::lifecycle::{AudioParts, Daemon, DaemonParts, EmbedParts, wait_for_stop};
 use dd_daemon::pipeline::{DetectorSlot, PipelineOptions, rtsp_input, rtsp_main_input};
 use dd_daemon::protocol::{ModelInfo, ModelInput};
 use dd_vision::detector::Detector;
@@ -62,6 +63,11 @@ fn main() -> ExitCode {
     );
     let detector = load_detector(&config);
     let tagger = config.audio.as_ref().map(load_tagger);
+    // Its own ort session (CPU unless `ep: auto`); a failure leaves vision and audio running.
+    let embed = config.embedder.as_ref().map(|e| EmbedParts {
+        slot: load_embedder(e, &config.coreml_cache_dir),
+        crop_dir: e.crop_dir.clone(),
+    });
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -73,7 +79,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(run(config, token, detector, tagger))
+    runtime.block_on(run(config, token, detector, tagger, embed))
 }
 
 async fn run(
@@ -81,6 +87,7 @@ async fn run(
     token: String,
     detector: DetectorSlot,
     tagger: Option<TaggerSlot>,
+    embed: Option<EmbedParts>,
 ) -> ExitCode {
     let parts = DaemonParts {
         port: config.listen.port,
@@ -105,6 +112,7 @@ async fn run(
             tagger,
             options: AudioOptions::new(rtsp_audio_input(config.ffmpeg.clone())),
         }),
+        embed,
     };
     let daemon = match Daemon::start(parts).await {
         Ok(d) => d,
