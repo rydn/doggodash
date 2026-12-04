@@ -23,6 +23,7 @@ cast_precision_loss = "allow"
 
 # Versions checked on crates.io 2026-12-04 (phase 2 design, versions list).
 [workspace.dependencies]
+dd-audio = { path = "crates/dd-audio" }
 dd-ingest = { path = "crates/dd-ingest" }
 dd-vision = { path = "crates/dd-vision" }
 
@@ -67,6 +68,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 nix = { version = "0.32.0", default-features = false, features = ["resource"] }
 memory-stats = "1.2.0"
+# Real-FFT for the log-mel front end in dd-audio.
+realfft = "3.5.1"
 
 # Test-only. tokio-tungstenite stays on axum's minor so the graph has one copy.
 tempfile = "3.27.0"

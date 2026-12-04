@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
+dd-audio.workspace = true
 dd-ingest.workspace = true
 dd-vision.workspace = true
 futures-util.workspace = true

@@ -1,6 +1,6 @@
-// Analytics card of the health page: the vision daemon's state, execution provider, model and
+// Analytics card of the health page: the vision daemon's state, execution provider, models and
 // outbox, and per camera what the daemon reports (state, frame rates, inference time, today's
-// coverage). Polled every 10 s (the daemon's health interval); the SSE analytics.status event
+// coverage, and the audio listener's level, gate and inference time). Polled every 10 s (the daemon's health interval); the SSE analytics.status event
 // invalidates it sooner.
 import {
   type AnalyticsCameraState,
@@ -9,6 +9,9 @@ import {
   type AnalyticsMainState,
   type AnalyticsState,
   type AnalyticsStatus,
+  type AudioCameraHealth,
+  type AudioModelStatus,
+  type AudioState,
   apiRoutes,
   type CameraSummary,
 } from "@doggodash/shared/api";
@@ -86,6 +89,69 @@ const MAIN_LABEL: Record<AnalyticsMainState, string> = {
   stream_error: "stream error",
   cpu_ep: "waiting for CoreML",
 };
+
+const AUDIO_TONE: Record<AudioState, Tone> = {
+  listening: "ok",
+  starting: "muted",
+  off: "muted",
+  paused: "muted",
+  stream_error: "warn",
+  no_model: "warn",
+  error: "bad",
+};
+
+const AUDIO_LABEL: Record<AudioState, string> = {
+  listening: "listening",
+  starting: "starting",
+  off: "off",
+  paused: "paused (talk-back)",
+  stream_error: "stream error",
+  no_model: "no audio model",
+  error: "error",
+};
+
+/** A listening camera quieter than this probably has its microphone off or broken. */
+export const MIC_SILENT_DBFS = -80;
+
+/** The audio listener's state, or why there is none. */
+export function audioStateText(audio: AudioCameraHealth | null | undefined): {
+  text: string;
+  tone: Tone;
+} {
+  if (!audio) return { text: "no audio report", tone: "muted" };
+  return { text: AUDIO_LABEL[audio.state], tone: AUDIO_TONE[audio.state] };
+}
+
+/** Whether a listening camera hears (almost) nothing at all. */
+export function microphoneSilent(audio: AudioCameraHealth | null | undefined): boolean {
+  return (
+    audio?.state === "listening" && audio.levelDbfs !== null && audio.levelDbfs < MIC_SILENT_DBFS
+  );
+}
+
+const dbText = (v: number | null) => (v === null ? "-" : `${Math.round(v)}`);
+
+/** "level -42 / floor -61 dBFS, gate open 12%". */
+export function audioLevels(audio: AudioCameraHealth): string {
+  return `level ${dbText(audio.levelDbfs)} / floor ${dbText(audio.floorDbfs)} dBFS, gate open ${formatCoverage(audio.gateOpenRatio)}`;
+}
+
+/** "p95 18 ms, 0 chunks dropped, 1 restart". */
+export function audioCounts(audio: AudioCameraHealth): string {
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  return [
+    `p95 ${formatMs(audio.inferMsP95)}`,
+    n(audio.chunksDropped, "chunk dropped", "chunks dropped"),
+    n(audio.restarts, "restart", "restarts"),
+  ].join(", ");
+}
+
+/** "yamnet (sha256 0123456789ab…), bark head v2" or "…, no bark head". */
+export function describeAudioModel(model: AudioModelStatus | null): string {
+  if (!model) return "-";
+  const head = model.headVersion === null ? "no bark head" : `bark head v${model.headVersion}`;
+  return `${model.name} (sha256 ${model.sha256.slice(0, 12)}…), ${head}`;
+}
 
 /** The main stream (small-dog) pass state with its reason, or why there is none. */
 export function mainStateText(main: AnalyticsMainHealth | null | undefined): {
@@ -205,6 +271,8 @@ function AnalyticsDetails({
             ? `${s.model.name} (${s.model.inputSize} px, sha256 ${s.model.sha256.slice(0, 12)}…)`
             : "-"}
         </dd>
+        <dt>Audio model</dt>
+        <dd>{describeAudioModel(s.audioModel)}</dd>
         <dt>Memory (RSS)</dt>
         <dd>{formatBytes(s.rssBytes)}</dd>
         <dt>Outbox</dt>
@@ -230,6 +298,7 @@ function AnalyticsDetails({
                 <th>Last frame</th>
                 <th>Analysed today</th>
                 <th>Small-dog pass (main stream)</th>
+                <th>Audio</th>
               </tr>
             </thead>
             <tbody>
@@ -255,6 +324,9 @@ function AnalyticsDetails({
                     <td>
                       <MainCell main={h?.main} />
                     </td>
+                    <td>
+                      <AudioCell audio={c.audio} />
+                    </td>
                   </tr>
                 );
               })}
@@ -277,6 +349,30 @@ function MainCell({ main }: { main: AnalyticsMainHealth | null | undefined }) {
         <>
           <div className={common["muted"]}>{mainRates(main)}</div>
           <div className={common["muted"]}>{mainCounts(main)}</div>
+        </>
+      )}
+    </>
+  );
+}
+
+function AudioCell({ audio }: { audio: AudioCameraHealth | null }) {
+  const state = audioStateText(audio);
+  return (
+    <>
+      <span className={styles["state"]} data-tone={state.tone}>
+        {state.text}
+      </span>
+      {microphoneSilent(audio) && (
+        <div>
+          <span className={styles["state"]} data-tone="warn">
+            Microphone silent?
+          </span>
+        </div>
+      )}
+      {audio && audio.state !== "off" && (
+        <>
+          <div className={common["muted"]}>{audioLevels(audio)}</div>
+          <div className={common["muted"]}>{audioCounts(audio)}</div>
         </>
       )}
     </>

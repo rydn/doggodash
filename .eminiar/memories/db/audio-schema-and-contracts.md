@@ -1,0 +1,12 @@
+---
+name: db/audio-schema-and-contracts
+kind: decision
+tags: [audio, db, api, contracts, phase3]
+related: [file:packages/db/src/schema.ts, file:packages/db/migrations/0002_audio.sql, file:packages/db/test/audio.test.ts, file:packages/shared/src/api/audio.ts, file:packages/shared/src/api/analytics.ts, file:packages/shared/test/api-audio.test.ts, file:packages/shared/test/api-audio-fixtures.ts]
+created: 2026-12-04T10:00:43.433Z
+updated: 2026-12-04T10:00:43.433Z
+---
+
+Phase 3 audio DB schema and API contracts (swarm run 20261204-9eedd9 task #116 T7, 2026-12-04).
+DB: migration packages/db/migrations/0002_audio.sql (drizzle-kit generate --name audio && node scripts/strictify.mjs, then biome --write on meta JSON). Tables bark_episodes, audio_labels, audio_label_spans, audio_coverage, all STRICT. Choices beyond design-5: bark_episodes has CHECK (end_ms IS NULL) = (end_reason IS NULL) like tracks, so the daemon_restart close-out must set both; tagger is NOT NULL even at bark.start (use hello audioModel name); partial index bark_episodes_open (camera_id, boot_id) WHERE end_ms IS NULL for the boot close-out; partial indexes on continuation_of_id / duplicate_of_id so pruning (ON DELETE SET NULL self refs) does not scan; peaks/scores JSON-object CHECKs; audio_labels.episode_id ON DELETE SET NULL with partial UNIQUE (upsert via ON CONFLICT (episode_id) WHERE episode_id IS NOT NULL); label 0..10 min (end >= start), span (0, 24 h] (end > start), note <= 500; all camera FKs RESTRICT. Enum constants are duplicated in packages/db/src/schema.ts and packages/shared/src/api/audio.ts (db does not depend on shared).
+Contracts: packages/shared/src/api/audio.ts (imports nothing from analytics.ts; analytics.ts imports its settings/status parts, avoiding an import cycle). analyticsSettingsSchema.audio = audioSettingsSchema.default(defaultAudioSettings) so pre-phase-3 stored settings parse; analyticsSettingsPatchSchema.audio is partial, merge with mergeAnalyticsSettings (deep for audio + thresholds), never a shallow spread. Status audio / audioModel are nullable().default(null). reviewForLabel(kind,label) is the single review mapping. Episode cursor "<startMs>-<id>" (encode/decodeEpisodeCursor). Fixtures for the api.test.ts per-schema round-trip table live in packages/shared/test/api-audio-fixtures.ts and are spread into FIXTURES. apps/server http/auth route-coverage tests skip both analytics and audio areas until their first route is registered.

@@ -1,6 +1,8 @@
 import {
   type AnalyticsSettings,
   apiRoutes,
+  BARK_KINDS,
+  type BarkKind,
   type CameraDetection,
   type CameraDetectionPatch,
   CROP_FPS,
@@ -20,7 +22,12 @@ import { LivePlayer } from "../../components/live/LivePlayer.js";
 import { TalkButton } from "../../components/live/TalkButton.js";
 import { PtzPanel } from "../../components/ptz/PtzPanel.js";
 import { StatusBadge } from "../../components/StatusBadge.js";
-import { ClassChecks, fromPercent, toPercent } from "../settings/AnalyticsFields.js";
+import {
+  BARK_KIND_NAMES,
+  ClassChecks,
+  fromPercent,
+  toPercent,
+} from "../settings/AnalyticsFields.js";
 import { settingsQuery } from "../settings/index.js";
 import styles from "./Camera.module.css";
 import { ZoneEditor } from "./ZoneEditor.js";
@@ -207,6 +214,10 @@ export interface DetectionDraft {
   classes: DetectionClass[] | null;
   numbers: Record<OverrideNumber, string>;
   rates: Record<RateKey, string>;
+  /** Bark detection on this camera: "" = the global setting. */
+  audioEnabled: "" | "on" | "off";
+  /** Bark thresholds as typed ("" = the global threshold). */
+  audioThresholds: Record<BarkKind, string>;
 }
 
 export function detectionDraft(d: CameraDetection): DetectionDraft {
@@ -228,7 +239,20 @@ export function detectionDraft(d: CameraDetection): DetectionDraft {
       tileFps: d.overrides.tileFps === undefined ? "" : String(d.overrides.tileFps),
       cropFps: d.overrides.cropFps === undefined ? "" : String(d.overrides.cropFps),
     },
+    audioEnabled:
+      d.overrides.audioEnabled === undefined ? "" : d.overrides.audioEnabled ? "on" : "off",
+    audioThresholds: {
+      bark: audioShown(d, "bark"),
+      howl: audioShown(d, "howl"),
+      whine: audioShown(d, "whine"),
+      growl: audioShown(d, "growl"),
+    },
   };
+}
+
+function audioShown(d: CameraDetection, kind: BarkKind): string {
+  const v = d.overrides.audioThresholds?.[kind];
+  return v === undefined ? "" : String(v);
 }
 
 /** The overrides the draft describes (not validated). */
@@ -244,6 +268,13 @@ export function draftOverrides(draft: DetectionDraft): DetectionOverrides {
   for (const key of RATE_KEYS) {
     if (draft.rates[key] !== "") overrides[key] = Number(draft.rates[key]);
   }
+  if (draft.audioEnabled !== "") overrides.audioEnabled = draft.audioEnabled === "on";
+  const thresholds: NonNullable<DetectionOverrides["audioThresholds"]> = {};
+  for (const kind of BARK_KINDS) {
+    const text = draft.audioThresholds[kind].trim();
+    if (text !== "") thresholds[kind] = Number(text);
+  }
+  if (Object.keys(thresholds).length > 0) overrides.audioThresholds = thresholds;
   return overrides;
 }
 
@@ -252,6 +283,8 @@ const canonical = (o: DetectionOverrides) =>
     o.classes ?? null,
     ...OVERRIDE_NUMBERS.map((k) => o[k] ?? null),
     ...RATE_KEYS.map((k) => o[k] ?? null),
+    o.audioEnabled ?? null,
+    ...BARK_KINDS.map((k) => o.audioThresholds?.[k] ?? null),
   ]);
 
 /** What to PATCH (overrides replace the whole object), or null when nothing changed. */
@@ -271,7 +304,7 @@ export function detectionProblem(draft: DetectionDraft): string | null {
   if (draft.classes?.length === 0) return "Pick at least one class, or use the global classes.";
   const overrides = draftOverrides(draft);
   if (!detectionOverridesSchema.safeParse(overrides).success) {
-    return "Overrides must be numbers in range (scores 0-1, boxes 0-100 %).";
+    return "Overrides must be numbers in range (scores 0-1, boxes 0-100 %, bark thresholds 0.05-0.99).";
   }
   return null;
 }
@@ -402,6 +435,57 @@ function DetectionFields({
         The small-dog pass looks for dogs too small for the normal detector in the camera&apos;s
         full-resolution stream. Off saves the most power; follow only runs while it tracks a small
         dog.
+      </p>
+      <h3 className={styles["sectionTitle"]}>Bark detection</h3>
+      <div className={styles["zoneFields"]}>
+        <label>
+          Listen for barks on this camera
+          <select
+            value={draft.audioEnabled}
+            disabled={!draft.enabled}
+            onChange={(e) => {
+              const v = e.target.value;
+              const audioEnabled = v === "on" || v === "off" ? v : "";
+              setDraft((d) => ({ ...d, audioEnabled }));
+            }}
+          >
+            <option value="">
+              Global setting{global ? ` (${global.audio.enabled ? "on" : "off"})` : ""}
+            </option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        {BARK_KINDS.map((kind) => (
+          <label key={kind}>
+            {BARK_KIND_NAMES[kind]} threshold (0.05-0.99)
+            <input
+              type="number"
+              min={0.05}
+              max={0.99}
+              step="any"
+              placeholder={global ? `global ${global.audio.thresholds[kind]}` : undefined}
+              value={draft.audioThresholds[kind]}
+              onChange={(e) => {
+                const text = e.target.value;
+                setDraft((d) => ({
+                  ...d,
+                  audioThresholds: { ...d.audioThresholds, [kind]: text },
+                }));
+              }}
+            />
+          </label>
+        ))}
+      </div>
+      {!draft.enabled && (
+        <p className={styles["meta"]}>
+          Bark detection follows the detection switch above: turn it on to listen for barks on this
+          camera.
+        </p>
+      )}
+      <p className={styles["meta"]}>
+        Bark detection also needs the global bark setting on. A camera that hears a noisy road or a
+        neighbour&apos;s dog can use higher thresholds.
       </p>
       {problem && <p className={styles["problem"]}>{problem}</p>}
       <div className={styles["toolbar"]}>

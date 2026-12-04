@@ -5,6 +5,18 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export {
+  AUDIO_SCENES,
+  type AudioScene,
+  BARK_SCENE,
+  type BarkBout,
+  barkEnvelope,
+  barksFilter,
+  boutEndS,
+  burstStartsMs,
+  expectedBarkEpisodes,
+  isAudioScene,
+} from "./audio-scenes.js";
+export {
   type CameraOptions,
   DEFAULT_PORTS,
   type DogWalkOptions,

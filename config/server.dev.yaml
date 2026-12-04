@@ -31,6 +31,8 @@ analytics:
   # (gitignored, see models/MODELS.md). Either missing: analytics shows as degraded.
   binary: ../target/debug/dd-daemon
   model: ../models/rfdetr-n.onnx
+  # The exporter's output too (tools/export-yamnet); missing: audio shows as no_model.
+  audio_model: ../models/yamnet.onnx
   port: 21986 # non-default, like the go2rtc ports above
 health:
   offline_after_s: 20

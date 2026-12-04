@@ -4,7 +4,7 @@
 // - the config file <run>/dd-daemon.json (0600, atomic, NO secrets: the token is only in the
 //   DD_DAEMON_TOKEN env), which adds the static parts (listen port, model, execution provider,
 //   paths) so a daemon restart while Node is busy starts from the latest state.
-// Everything here is pure except writeDaemonConfigFile and MainStreamGate's memory.
+// Everything here is pure except writeDaemonConfigFile and the stream gates' memory.
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -18,12 +18,28 @@ import {
 import {
   type CameraPose,
   type ConfigUpdate,
+  type AudioSettings as DaemonAudioSettings,
   type CameraConfig as DaemonCamera,
   type Zone as DaemonZone,
   type DetectionSettings,
   zoneSchema as daemonZoneSchema,
   PROTOCOL_VERSION,
 } from "@doggodash/shared/daemon";
+
+/** How the daemon opens and closes bark episodes: server constants, not user settings. */
+export type AudioEpisodeParams = Pick<
+  DaemonAudioSettings,
+  "openWindows" | "openOf" | "closeQuietMs" | "mergeGapMs" | "maxEpisodeMs"
+>;
+
+/** design-5: 3 positive windows of 5 open an episode; 4 s quiet closes it; 30 min at most. */
+export const AUDIO_EPISODE_DEFAULTS: Readonly<AudioEpisodeParams> = {
+  openWindows: 3,
+  openOf: 5,
+  closeQuietMs: 4000,
+  mergeGapMs: 5000,
+  maxEpisodeMs: 1_800_000,
+};
 
 /** Format version of the config file (crates/dd-daemon/src/config.rs must accept it). */
 export const DAEMON_CONFIG_VERSION = 1;
@@ -39,6 +55,10 @@ export const SUB_INPUT_QUERY = "?video";
 export const MAIN_INPUT_QUERY = "?video";
 /** The recorder must have recorded the main stream this long before the daemon may read it. */
 export const MAIN_GATE_HOLD_MS = 30_000;
+/** go2rtc then offers the audio track only (the daemon's audio reader). */
+export const AUDIO_INPUT_QUERY = "?audio";
+/** The recorder must have recorded a stream this long before the daemon may listen to it. */
+export const AUDIO_GATE_HOLD_MS = 30_000;
 /** Spool age cap (design-3 s12); the size cap is the spoolMaxMb setting. */
 export const SPOOL_MAX_AGE_DAYS = 7;
 
@@ -68,8 +88,16 @@ export interface DaemonConfigFile {
   /** Compiled CoreML models; the daemon adds a per-model subdirectory. */
   coremlCacheDir: string;
   spoolDir: string;
+  /** Bark detection's tagger (and optional head). A missing file: audio state no_model. */
+  audio: DaemonAudioConfig;
   /** Same content as the latest `config` message. */
   runtime: ConfigUpdate;
+}
+
+/** The `audio` block of dd-daemon.json (crates/dd-daemon/src/config.rs AudioDaemonConfig). */
+export interface DaemonAudioConfig {
+  tagger: { kind: "yamnet"; path: string; sha256: string } | { kind: "tone"; markerHz: number };
+  head: { path: string; sha256: string } | null;
 }
 
 /** One configured camera as the runtime config needs it. */
@@ -79,6 +107,8 @@ export interface DaemonCameraInput {
   inputUrl: string;
   /** Loopback RTSP URL of the camera's main stream while MainStreamGate is open, else null. */
   mainInputUrl: string | null;
+  /** Loopback RTSP URL with ?audio of the stream AudioStreamGate opened, else null. */
+  audioInputUrl: string | null;
   /** Enabled in the cameras table (not archived). */
   cameraEnabled: boolean;
   /** The camera's detection switch (detection_settings.enabled, true without a row). */
@@ -118,6 +148,8 @@ export interface RuntimeConfigInput extends DaemonRates {
   settings: AnalyticsSettings;
   cameras: readonly DaemonCameraInput[];
   zones: readonly ZoneRowInput[];
+  /** Default AUDIO_EPISODE_DEFAULTS (tests shorten them). */
+  audioEpisode?: AudioEpisodeParams;
 }
 
 export interface RuntimeConfigResult {
@@ -128,7 +160,7 @@ export interface RuntimeConfigResult {
 
 type DetectionValues = Pick<
   AnalyticsSettings,
-  "classes" | "minScore" | "threshold" | "minArea" | "maxArea" | "spoolMaxMb"
+  "classes" | "minScore" | "threshold" | "minArea" | "maxArea" | "spoolMaxMb" | "audio"
 >;
 
 /**
@@ -140,6 +172,7 @@ export function daemonDetectionSettings(
   rates: DaemonRates,
   warnings: string[],
   what = "analytics settings",
+  episode: AudioEpisodeParams = AUDIO_EPISODE_DEFAULTS,
 ): DetectionSettings {
   let { minArea, maxArea } = values;
   if (!(minArea < maxArea)) {
@@ -158,6 +191,13 @@ export function daemonDetectionSettings(
     activeFps: rates.activeFps,
     tileFps: rates.tileFps,
     cropFps: rates.cropFps,
+    audio: {
+      enabled: values.audio.enabled,
+      thresholds: { ...values.audio.thresholds },
+      kinds: [...values.audio.kinds],
+      gateDbfs: values.audio.gateDbfs,
+      ...episode,
+    },
     spoolMaxMb: values.spoolMaxMb,
     spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
   };
@@ -167,7 +207,10 @@ function hasOverrides(overrides: DetectionOverrides | null): overrides is Detect
   return overrides !== null && Object.values(overrides).some((v) => v !== undefined);
 }
 
-/** The global values with the camera's overrides on top. */
+/**
+ * The global values with the camera's overrides on top. A camera listens only when both the
+ * global and its own audio switch are on; its thresholds replace the global ones kind by kind.
+ */
 function withOverrides(settings: DetectionValues, overrides: DetectionOverrides): DetectionValues {
   return {
     classes: overrides.classes ?? settings.classes,
@@ -176,6 +219,16 @@ function withOverrides(settings: DetectionValues, overrides: DetectionOverrides)
     minArea: overrides.minArea ?? settings.minArea,
     maxArea: overrides.maxArea ?? settings.maxArea,
     spoolMaxMb: settings.spoolMaxMb,
+    audio: {
+      ...settings.audio,
+      enabled: settings.audio.enabled && (overrides.audioEnabled ?? true),
+      thresholds: {
+        bark: overrides.audioThresholds?.bark ?? settings.audio.thresholds.bark,
+        howl: overrides.audioThresholds?.howl ?? settings.audio.thresholds.howl,
+        whine: overrides.audioThresholds?.whine ?? settings.audio.thresholds.whine,
+        growl: overrides.audioThresholds?.growl ?? settings.audio.thresholds.growl,
+      },
+    },
   };
 }
 
@@ -216,6 +269,40 @@ export class MainStreamGate {
     const since = this.#since.get(cameraId) ?? nowMs;
     this.#since.set(cameraId, since);
     return nowMs - since >= this.#holdMs;
+  }
+}
+
+/**
+ * Picks the stream each camera's audio is read from (design-5). Like MainStreamGate, the
+ * daemon's audio reader must ride on a go2rtc producer the recorder already holds: never sub
+ * while only the daemon's own video reader holds sub. So it opens on the stream the recorder has
+ * been recording for `holdMs` without a break (main normally, sub while degraded), and closes at
+ * once on any other state; a change of stream (degrade, recovery) restarts the hold.
+ */
+export class AudioStreamGate {
+  readonly #holdMs: number;
+  /** Per camera: the stream the recorder records and since when it has been seen doing so. */
+  readonly #since = new Map<string, { stream: "main" | "sub"; sinceMs: number }>();
+
+  constructor(holdMs = AUDIO_GATE_HOLD_MS) {
+    this.#holdMs = holdMs;
+  }
+
+  /** Record the camera's recorder state at `nowMs`; the stream to listen to, or null. */
+  update(cameraId: string, recorder: RecorderView, nowMs: number): "main" | "sub" | null {
+    const stream = recorder.stream;
+    if (recorder.state !== "recording" && recorder.state !== "degraded") {
+      this.#since.delete(cameraId);
+      return null;
+    }
+    if (stream === null) {
+      this.#since.delete(cameraId);
+      return null;
+    }
+    const seen = this.#since.get(cameraId);
+    const since = seen?.stream === stream ? seen.sinceMs : nowMs;
+    this.#since.set(cameraId, { stream, sinceMs: since });
+    return nowMs - since >= this.#holdMs ? stream : null;
   }
 }
 
@@ -260,11 +347,19 @@ export function buildRuntimeConfig(input: RuntimeConfigInput): RuntimeConfigResu
     tileFps: input.tileFps,
     cropFps: input.cropFps,
   };
-  const settings = daemonDetectionSettings(input.settings, rates, warnings);
+  const episode = input.audioEpisode ?? AUDIO_EPISODE_DEFAULTS;
+  const settings = daemonDetectionSettings(
+    input.settings,
+    rates,
+    warnings,
+    "analytics settings",
+    episode,
+  );
   const cameras: DaemonCamera[] = input.cameras.map((cam) => ({
     cameraId: cam.cameraId,
     inputUrl: cam.inputUrl,
     mainInputUrl: cam.mainInputUrl,
+    audioInputUrl: cam.audioInputUrl,
     enabled: cam.cameraEnabled && cam.detectionEnabled,
     paused: cam.paused,
     pose: { ...cam.pose },
@@ -274,6 +369,7 @@ export function buildRuntimeConfig(input: RuntimeConfigInput): RuntimeConfigResu
           ratesWithOverrides(rates, cam.overrides),
           warnings,
           `camera ${cam.cameraId} overrides`,
+          episode,
         )
       : null,
   }));
@@ -309,6 +405,20 @@ const LOG_LEVELS: Record<ServerConfig["log_level"], DaemonLogLevel> = {
   silent: "off",
 };
 
+/** The `audio` block from the server config (analytics.audio_*). */
+export function daemonAudioConfig(analytics: ServerConfig["analytics"]): DaemonAudioConfig {
+  return {
+    tagger:
+      analytics.audio_tagger === "tone"
+        ? { kind: "tone", markerHz: analytics.audio_marker_hz }
+        : { kind: "yamnet", path: analytics.audio_model, sha256: analytics.audio_model_sha256 },
+    head:
+      analytics.audio_head !== null && analytics.audio_head_sha256 !== null
+        ? { path: analytics.audio_head, sha256: analytics.audio_head_sha256 }
+        : null,
+  };
+}
+
 /** The whole config file for a runtime config. */
 export function buildDaemonConfigFile(
   config: ServerConfig,
@@ -329,6 +439,7 @@ export function buildDaemonConfigFile(
     intraThreads: DAEMON_INTRA_THREADS,
     coremlCacheDir: paths.coremlCacheDir,
     spoolDir: paths.analyticsSpoolDir,
+    audio: daemonAudioConfig(config.analytics),
     runtime,
   };
 }

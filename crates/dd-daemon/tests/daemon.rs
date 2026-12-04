@@ -54,6 +54,7 @@ fn settings() -> DetectionSettings {
         active_fps: 10.0,
         tile_fps: 1.0,
         crop_fps: 5.0,
+        audio: dd_daemon::protocol::AudioSettings::default(),
         spool_max_mb: 256,
         spool_max_age_days: 7,
     }
@@ -64,6 +65,7 @@ fn camera(id: &str) -> CameraConfig {
         camera_id: id.to_owned(),
         input_url: format!("rtsp://127.0.0.1:1/{id}_sub?video"),
         main_input_url: None,
+        audio_input_url: None,
         enabled: true,
         paused: false,
         pose: CameraPose {
@@ -114,6 +116,7 @@ async fn start(spool: &Path, detector: DetectorSlot, cameras: Vec<CameraConfig>)
         detector,
         runtime: runtime(cameras),
         pipeline: PipelineOptions::new(lavfi()),
+        audio: None,
     })
     .await
     .expect("daemon starts")
@@ -196,6 +199,9 @@ fn kind(m: &DaemonMessage) -> String {
         DaemonMessage::CameraState(s) => format!("camera.state:{:?}", s.state),
         DaemonMessage::Health(_) => "health".into(),
         DaemonMessage::Paused(_) => "paused".into(),
+        DaemonMessage::AudioState(s) => format!("audio.state:{:?}", s.state),
+        DaemonMessage::BarkStart(_) => "bark.start".into(),
+        DaemonMessage::BarkEnd(e) => format!("bark.end:{:?}", e.end_reason),
     }
 }
 

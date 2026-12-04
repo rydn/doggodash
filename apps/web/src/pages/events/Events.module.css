@@ -203,3 +203,177 @@
 .error {
   color: var(--danger);
 }
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.tabs button {
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+}
+
+.tabs button[aria-selected="true"] {
+  border-color: var(--border);
+  background: var(--surface-1);
+  font-weight: 600;
+}
+
+/* Barks tab */
+
+.now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nowChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+  background: none;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.nowChip::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nowChip::before {
+    animation: none;
+  }
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 8px 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+}
+
+.row[aria-current="true"] {
+  border-color: var(--accent);
+}
+
+.rowMain {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  background: var(--surface-2);
+}
+
+.badge[data-review="confirmed"],
+.badge[data-review="corrected"] {
+  color: var(--ok);
+}
+
+.badge[data-review="rejected"] {
+  color: var(--danger);
+}
+
+.player {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.player video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: var(--radius);
+}
+
+.strips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.strip {
+  display: grid;
+  grid-template-columns: 3.5em 1fr 3.5em;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.strip svg {
+  width: 100%;
+  height: 32px;
+  background: var(--surface-2);
+  border-radius: 4px;
+}
+
+.reviews {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 6px;
+}
+
+.reviews button[aria-pressed="true"] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.reviews kbd {
+  margin-right: 6px;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}

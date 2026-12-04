@@ -6,6 +6,7 @@
 
 import { join } from "node:path";
 import { stringify } from "yaml";
+import { barksFilter } from "./audio-scenes.js";
 import { type FakeCameraSpec, type FakePorts, type FakeStream, FPS, GOP } from "./cameras.js";
 import { clockFilters } from "./clock.js";
 import { dogWalkFilters, GARDEN_COLOUR } from "./scenes.js";
@@ -28,7 +29,10 @@ export function filterGraph(camera: FakeCameraSpec, stream: FakeStream): string 
     ? `${source}[bg];\n${dogWalkFilters(camera.dogImage, stream.height, "bg", "scene", camera.dogLayout)};\n` +
       `[scene]format=yuv420p,${finish}`
     : `${source},${finish}`;
-  const audio = `sine=frequency=${camera.toneHz}:sample_rate=8000:samples_per_frame=320,arealtime`;
+  const audio =
+    camera.audio === "barks"
+      ? barksFilter()
+      : `sine=frequency=${camera.toneHz}:sample_rate=8000:samples_per_frame=320,arealtime`;
   return `${video}[v];\n${audio}[a]\n`;
 }
 

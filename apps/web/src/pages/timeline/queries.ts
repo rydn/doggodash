@@ -1,5 +1,6 @@
 // Recording queries. Keys live under ["recordings", cameraId] so the SSE segment.indexed event
-// (src/api/events.ts) refreshes them; analytics markers under ["analytics", "markers", cameraId].
+// (src/api/events.ts) refreshes them; analytics markers under ["analytics", "markers", cameraId],
+// bark markers under ["audio", "markers", cameraId].
 import { apiRoutes, type ClipStatus } from "@doggodash/shared/api";
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client.js";
@@ -51,6 +52,22 @@ export const markersQuery = (cameraId: string, span: Span) =>
     queryKey: [...queryKeys.analytics.markers(cameraId), span.startMs, span.endMs] as const,
     queryFn: ({ signal }) =>
       apiRequest(apiRoutes.analytics.markers, {
+        params: { cameraId },
+        query: { from: span.startMs, to: span.endMs },
+        signal,
+      }),
+    refetchInterval: () => (span.endMs > Date.now() ? MARKERS_LIVE_REFRESH_MS : false),
+  });
+
+/** Every bark-lane query of one camera (the SSE bark.* events invalidate this prefix). */
+export const barkMarkersKey = (cameraId: string) => ["audio", "markers", cameraId] as const;
+
+/** Bark episodes, labels and audio coverage of the span (the timeline's bark lane). */
+export const barkMarkersQuery = (cameraId: string, span: Span) =>
+  queryOptions({
+    queryKey: [...barkMarkersKey(cameraId), span.startMs, span.endMs] as const,
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.audio.markers, {
         params: { cameraId },
         query: { from: span.startMs, to: span.endMs },
         signal,

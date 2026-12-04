@@ -2,6 +2,15 @@
 // preset, per-camera detection settings and the daemon's status. Browser safe: zod only.
 import { z } from "zod";
 import {
+  audioCameraHealthSchema,
+  audioModelStatusSchema,
+  audioSettingsPatchSchema,
+  audioSettingsSchema,
+  defaultAudioSettings,
+  kindThresholdsPatchSchema,
+  mergeAudioSettings,
+} from "./audio.js";
+import {
   cameraIdSchema,
   cameraParamsSchema,
   countSchema,
@@ -79,6 +88,8 @@ export const analyticsSettingsSchema = z
     sampleRetentionDays: z.number().int().min(1).max(365),
     /** The daemon's outbox while the server is unreachable; over it, position updates are dropped. */
     spoolMaxMb: z.number().int().min(16).max(4096),
+    /** Bark detection (phase 3); stored settings without it get defaultAudioSettings(). */
+    audio: audioSettingsSchema.default(defaultAudioSettings),
   })
   .refine((s) => s.trackRetentionDays >= s.eventRetentionDays, {
     path: ["trackRetentionDays"],
@@ -97,6 +108,8 @@ export const analyticsSettingsPatchSchema = z
     trackRetentionDays: analyticsSettingsSchema.shape.trackRetentionDays.optional(),
     sampleRetentionDays: analyticsSettingsSchema.shape.sampleRetentionDays.optional(),
     spoolMaxMb: analyticsSettingsSchema.shape.spoolMaxMb.optional(),
+    /** Partial: merged into the current audio settings (see mergeAnalyticsSettings). */
+    audio: audioSettingsPatchSchema.optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "must change at least one setting");
 
@@ -116,7 +129,25 @@ export function defaultAnalyticsSettings(eventRetentionDays = 90): AnalyticsSett
     trackRetentionDays: Math.max(365, eventRetentionDays),
     sampleRetentionDays: 30,
     spoolMaxMb: 256,
+    audio: defaultAudioSettings(),
   };
+}
+
+/**
+ * `current` with `patch` applied: top-level keys replace, `audio` (and its thresholds) merge key
+ * by key. Validate the result with analyticsSettingsSchema (cross-field rules).
+ */
+export function mergeAnalyticsSettings(
+  current: AnalyticsSettings,
+  patch: AnalyticsSettingsPatch,
+): AnalyticsSettings {
+  const { audio, ...rest } = patch;
+  const next: AnalyticsSettings = { ...current };
+  for (const [key, value] of Object.entries(rest)) {
+    if (value !== undefined) (next as Record<string, unknown>)[key] = value;
+  }
+  next.audio = audio ? mergeAudioSettings(current.audio, audio) : current.audio;
+  return next;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -361,6 +392,10 @@ export const detectionOverridesSchema = z.strictObject({
   maxArea: unit.optional(),
   tileFps: tileFps.optional(),
   cropFps: cropFps.optional(),
+  /** The camera's bark detection switch (with the global analytics.audio.enabled). */
+  audioEnabled: z.boolean().optional(),
+  /** Replace some kinds' global audio thresholds. */
+  audioThresholds: kindThresholdsPatchSchema.optional(),
 });
 
 export const cameraDetectionSchema = z.object({
@@ -454,6 +489,8 @@ export const analyticsCameraStatusSchema = z.object({
     .nullable(),
   /** Fraction of today (UTC, up to now) covered by state "analysing"; null without coverage. */
   coverageToday: unit.nullable(),
+  /** The daemon's audio health; null without audio (or from servers before phase 3). */
+  audio: audioCameraHealthSchema.nullable().default(null),
 });
 
 export const analyticsStatusSchema = z.object({
@@ -490,6 +527,8 @@ export const analyticsStatusSchema = z.object({
     .nullable(),
   lastHealthMs: msSchema.nullable(),
   cameras: z.array(analyticsCameraStatusSchema),
+  /** The audio tagger the daemon loaded; null when audio is off or failed to load. */
+  audioModel: audioModelStatusSchema.nullable().default(null),
 });
 
 export type DetectionClass = z.infer<typeof detectionClassSchema>;

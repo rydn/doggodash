@@ -4,8 +4,9 @@
 #   1. shellcheck on every script
 #   2. install.sh --render-only: plists pass plutil -lint, values are XML-escaped, no
 #      placeholder is left, newsyslog lines have the expected fields, token file handling
-#   3. dd-daemon and model install (the lib/common.sh helpers install.sh uses): the model hash
-#      agrees everywhere it is written down, a model with another sha256 is refused and leaves
+#   3. dd-daemon and model install (the lib/common.sh helpers install.sh uses): the RF-DETR and
+#      YAMNet hashes agree everywhere they are written down, the YAMNet model is optional unless
+#      --audio-model names it, a model with another sha256 is refused and leaves
 #      nothing behind, installs rename into place and are idempotent, and the linkage check
 #      refuses non-system libraries (and passes target/release/dd-daemon when it is built)
 #   4. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
@@ -127,6 +128,44 @@ case "$( (install_file "$tmp/src/model.onnx" "$models/rfdetr-n.onnx" 644 "$good"
 *) fail "installing the same model again was not a no-op" ;;
 esac
 ok "model with another sha256 refused; matching model installed, idempotent"
+
+# The YAMNet model (bark detection): the same hash checks; it is optional unless --audio-model.
+ysha="$(yamnet_sha256 "$repo")" || fail "YAMNET_SHA256 not found in packages/shared"
+ydoc_sha="$(sed -n '/^### YAMNet$/,/^- \*\*sha256:\*\*/s/^- \*\*sha256:\*\* .\([0-9a-f]\{64\}\).$/\1/p' \
+  "$repo/models/MODELS.md")"
+[ "$ydoc_sha" = "$ysha" ] || fail "YAMNET_SHA256 differs from the YAMNet sha256 in models/MODELS.md"
+yexample_sha="$(sed -n 's/^  audio_model_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")"
+[ "$yexample_sha" = "$ysha" ] ||
+  fail "YAMNET_SHA256 differs from audio_model_sha256 in config/server.example.yaml"
+ok "YAMNet sha256 agrees in packages/shared, models/MODELS.md and the example config"
+
+ymodels="$tmp/yamnet models"
+mkdir -p "$ymodels"
+ydest="$ymodels/yamnet.onnx"
+# Missing and optional: a warning, nothing to install.
+out="$( (optional_model_source "$tmp/src/absent.onnx" "$ydest" "$ysha" 0 "audio stays off") 2>&1 >/dev/null)" ||
+  fail "a missing optional audio model failed the install"
+case "$out" in *"warning: no model"*"audio stays off"*) ;; *) fail "no warning for a missing audio model" ;; esac
+[ -z "$( (optional_model_source "$tmp/src/absent.onnx" "$ydest" "$ysha" 0 x) 2>/dev/null)" ] ||
+  fail "a missing optional audio model was selected"
+# Missing but named with --audio-model: refused.
+if (optional_model_source "$tmp/src/absent.onnx" "$ydest" "$ysha" 1 x) 2>/dev/null; then
+  fail "a missing --audio-model was accepted"
+fi
+# Another sha256: refused, optional or not.
+for required in 0 1; do
+  if (optional_model_source "$tmp/src/model.onnx" "$ydest" "$ysha" "$required" x) 2>/dev/null; then
+    fail "an audio model with another sha256 was accepted (required=$required)"
+  fi
+done
+# Matching: selected, installed, then up to date (nothing selected).
+[ "$( (optional_model_source "$tmp/src/model.onnx" "$ydest" "$good" 0 x) 2>/dev/null)" = "$tmp/src/model.onnx" ] ||
+  fail "a matching audio model was not selected"
+(install_file "$tmp/src/model.onnx" "$ydest" 644 "$good") 2>/dev/null || fail "install_file (audio model)"
+[ -z "$( (optional_model_source "$tmp/src/absent.onnx" "$ydest" "$good" 1 x) 2>/dev/null)" ] ||
+  fail "an installed audio model with the right sha256 was selected again"
+[ "$(ls -A "$ymodels")" = yamnet.onnx ] || fail "audio model install left a staged file behind"
+ok "audio model: missing is a warning (an error with --audio-model), another sha256 refused, installed once"
 
 printf '#!/bin/sh\necho 1\n' >"$tmp/src/dd-daemon"
 (install_file "$tmp/src/dd-daemon" "$tmp/daemon-bin/dd-daemon" 755) 2>/dev/null || fail "install_file (binary)"

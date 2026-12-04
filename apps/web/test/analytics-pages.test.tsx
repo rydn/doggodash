@@ -397,7 +397,15 @@ describe("CameraPage analytics tab", () => {
     expect(
       within(form).getByLabelText("Smallest box (% of frame)").getAttribute("placeholder"),
     ).toBe("global 0.04");
+    const listen = within(form).getByLabelText(
+      /Listen for barks on this camera/,
+    ) as HTMLSelectElement;
+    expect(listen.disabled).toBe(false);
+    expect(within(form).queryByText(/Bark detection follows the detection switch/)).toBeNull();
     fireEvent.click(within(form).getByLabelText("Detect animals and people on this camera"));
+    // Bark detection follows the camera's detection switch: off disables the control.
+    expect(listen.disabled).toBe(true);
+    expect(within(form).getByText(/Bark detection follows the detection switch/)).toBeTruthy();
     fireEvent.change(within(form).getByLabelText("Score to start a track (0-1)"), {
       target: { value: "0.6" },
     });

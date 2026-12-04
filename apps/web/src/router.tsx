@@ -12,6 +12,8 @@ import { authRedirect } from "./api/auth-gate.js";
 import { errorMessage } from "./api/client.js";
 import { authStateQuery } from "./api/queries.js";
 import { Shell } from "./components/Shell.js";
+import { AudioLabelPage } from "./pages/audio-label/index.js";
+import { type LabelSearch, parseLabelSearch } from "./pages/audio-label/label-math.js";
 import { LoginPage } from "./pages/auth/LoginPage.js";
 import { SetupPage } from "./pages/auth/SetupPage.js";
 import { CameraPage } from "./pages/camera/CameraPage.js";
@@ -100,6 +102,22 @@ export const eventsRoute = createRoute({
   },
 });
 
+export const audioLabelRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/audio/label",
+  validateSearch: (search: Record<string, unknown>): LabelSearch => parseLabelSearch(search),
+  component: function AudioLabelRouteComponent() {
+    const search = audioLabelRoute.useSearch();
+    const navigate = audioLabelRoute.useNavigate();
+    return (
+      <AudioLabelPage
+        search={search}
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
+      />
+    );
+  },
+});
+
 const storageRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/storage",
@@ -126,6 +144,7 @@ const routeTree = rootRoute.addChildren([
     cameraRoute,
     timelineRoute,
     eventsRoute,
+    audioLabelRoute,
     storageRoute,
     healthRoute,
     settingsRoute,

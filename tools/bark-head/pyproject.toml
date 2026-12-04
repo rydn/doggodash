@@ -1,0 +1,17 @@
+[project]
+name = "bark-head"
+version = "0.0.0"
+description = "Offline tool: trains the per-kind logistic bark head over YAMNet embeddings for crates/dd-audio"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.2",
+]
+
+[tool.uv]
+package = false

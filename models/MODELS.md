@@ -11,12 +11,14 @@ model-licence policy).
 | --- | --- | --- | --- | --- | --- | --- |
 | RF-DETR N | `models/rfdetr-n.onnx` | Apache-2.0 | [Roboflow/rf-detr-nano](https://huggingface.co/Roboflow/rf-detr-nano) @ `9f201577` | `9a56ccc4…1334` | 108.4 MB | 2026-11-27 |
 | RF-DETR S | `models/rfdetr-s.onnx` | Apache-2.0 | [Roboflow/rf-detr-small](https://huggingface.co/Roboflow/rf-detr-small) @ `3bdc4650` | `f6d71e0c…a9db4f` | 115.5 MB | 2026-11-27 |
+| YAMNet | `models/yamnet.onnx` | Apache-2.0 | [tensorflow/models](https://github.com/tensorflow/models/tree/c14bf9ad91962cf189f9f58db2132c06247fcd53/research/audioset/yamnet) @ `c14bf9ad` + `yamnet.h5` | `22e2ca3f…cfd0` | 14.9 MB | 2026-12-04 |
 
-The sha256 is of the file the exporter wrote on the date shown (torch 2.15.0, transformers
-5.25.1, see `tools/export-rfdetr/uv.lock`). A re-export with other library versions may produce
+The RF-DETR sha256s are of the files the exporter wrote on the date shown (torch 2.15.0,
+transformers 5.25.1, see `tools/export-rfdetr/uv.lock`); YAMNet's is from tensorflow 2.15.1 and
+tf2onnx 1.16.1 (`tools/export-yamnet/uv.lock`). A re-export with other library versions may produce
 a different hash with the same behaviour; check outputs, not only hashes.
 
-## Shared contract (both models)
+## Shared contract (both RF-DETR models)
 
 - **Input:** `input`, shape `[1, 3, R, R]`, dtype `float32`, layout NCHW, colour order RGB,
   normalisation /255 then ImageNet mean `[0.485, 0.456, 0.406]` / std `[0.229, 0.224, 0.225]`,
@@ -67,6 +69,45 @@ Apache-2.0 licence and were verified end to end (both models detect the test dog
 The exporter freezes the backbone's interpolated position embeddings for the static resolution,
 because transformers re-interpolates them with antialiased bicubic resize when tracing and ONNX
 has no such op (rfdetr's own export mode does the same).
+
+## YAMNet (audio, phase 3)
+
+### YAMNet
+
+- **File:** `models/yamnet.onnx`
+- **Source:** Google's YAMNet (MobileNet v1 audio event classifier trained on AudioSet, 521
+  classes). Code and class map: https://github.com/tensorflow/models/tree/c14bf9ad91962cf189f9f58db2132c06247fcd53/research/audioset/yamnet
+  (`yamnet.py`, `params.py`, `features.py`, `yamnet_class_map.csv`, commit
+  `c14bf9ad91962cf189f9f58db2132c06247fcd53`). Weights: https://storage.googleapis.com/audioset/yamnet.h5
+  (the official download linked from that README; 15296092 bytes, sha256
+  `13c3308955bbfaef262f175ac9c40e47b134573a93984f009220dd7cc12a1744`). The exporter checks the
+  sha256 of all five files.
+- **Licence:** Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0, for the code, the
+  weights and the class map (tensorflow/models is Apache-2.0). `crates/dd-audio/data/yamnet_class_map.csv`
+  is that class map, copied unchanged.
+- **Export command:** `uv run --project tools/export-yamnet python tools/export-yamnet/export.py`
+  (it also copies the class map into `crates/dd-audio/data/`). Then refresh the reference scores
+  with `uv run --project tools/audio-reference --frozen --extra model python tools/audio-reference/score_fixtures.py`.
+- **Input:** `patches`, shape `[N, 96, 64]`, dtype `float32`, dynamic batch `N`. Each patch is
+  96 frames x 64 bands of log-mel: 16 kHz mono, 25 ms periodic-Hann frames every 10 ms, 512-point
+  FFT magnitude, 64 HTK mel bands 125 to 7500 Hz, `ln(mel + 0.001)`. Patches start every 48
+  frames (0.48 s). The waveform front end is **not** in the model; it is computed in Rust
+  (`crates/dd-audio/src/dsp`) and specified by `tools/audio-reference/yamnet_mel.py`.
+- **Outputs:**
+  - `scores`: `[N, 521]` float32, sigmoid already applied (multi-label). The index is the row
+    of `yamnet_class_map.csv` (header `index,mid,display_name`). Dog classes: 69 Dog
+    `/m/0bt9lr`, 70 Bark `/m/05tny_`, 71 Yip `/m/07r_k2n`, 72 Howl `/m/07qf0zm`, 73 Bow-wow
+    `/m/07rc7d9`, 74 Growling `/m/0ghcn6`, 75 Whimper (dog) `/t/dd00136`.
+  - `embeddings`: `[N, 1024]` float32, the global-average-pooled features before the classifier
+    (input of the optional bark head).
+- **Opset:** 17
+- **Checks:** ONNX Runtime vs Keras on 16 random patches: max abs 2.6e-6 (scores) and 4.5e-6
+  (embeddings). ONNX on the numpy front end vs the official `yamnet_frames_model` on the 13
+  synthetic fixtures: max abs 7.8e-5 (table in `tools/audio-reference/README.md`).
+- **sha256:** `22e2ca3fc62e6de923f748e2a5828e3d5bd0efc9082a191d77d04d14ffa0cfd0`
+- **Size:** 14.9 MB (14938294 bytes). The export is byte-for-byte reproducible with the pinned
+  lock file.
+- **Date added:** 2026-12-04
 
 ## At run time: location and hash checks
 

@@ -76,6 +76,20 @@ jobs:
           cargo test -p dd-daemon --locked export_bindings
           git status --porcelain -- packages/shared/src/daemon/generated | awk '{ print } END { exit NR > 0 }'
 
+  # The dd-audio parity fixtures are regenerated from the numpy YAMNet front end and must match
+  # the committed ones (numpy only, no model and no TensorFlow; see tools/audio-reference).
+  audio-reference:
+    name: Audio reference fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.11.1"
+          enable-cache: true
+          cache-dependency-glob: tools/audio-reference/uv.lock
+      - run: uv run --project tools/audio-reference --frozen python tools/audio-reference/make_fixtures.py --check
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

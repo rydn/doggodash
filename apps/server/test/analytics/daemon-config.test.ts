@@ -4,6 +4,9 @@ import { defaultAnalyticsSettings, serverDataPaths } from "@doggodash/shared";
 import { configUpdateSchema, PROTOCOL_VERSION } from "@doggodash/shared/daemon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AUDIO_EPISODE_DEFAULTS,
+  AUDIO_GATE_HOLD_MS,
+  AudioStreamGate,
   buildDaemonConfigFile,
   buildRuntimeConfig,
   type DaemonCameraInput,
@@ -27,6 +30,7 @@ function camera(cameraId: string, overrides: Partial<DaemonCameraInput> = {}): D
     cameraId,
     inputUrl: cameraId === "fake-1" ? URL1 : URL2,
     mainInputUrl: null,
+    audioInputUrl: null,
     cameraEnabled: true,
     detectionEnabled: true,
     overrides: null,
@@ -92,6 +96,13 @@ describe("buildRuntimeConfig", () => {
       activeFps: 10,
       tileFps: 1,
       cropFps: 5,
+      audio: {
+        enabled: true,
+        thresholds: { bark: 0.35, howl: 0.3, whine: 0.3, growl: 0.3 },
+        kinds: ["bark", "howl", "whine", "growl"],
+        gateDbfs: -50,
+        ...AUDIO_EPISODE_DEFAULTS,
+      },
       spoolMaxMb: 256,
       spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
     });
@@ -100,6 +111,7 @@ describe("buildRuntimeConfig", () => {
         cameraId: "fake-1",
         inputUrl: URL1,
         mainInputUrl: null,
+        audioInputUrl: null,
         enabled: true,
         paused: false,
         pose: { moving: false, presetId: 3, poseEpoch: 2 },
@@ -109,6 +121,7 @@ describe("buildRuntimeConfig", () => {
         cameraId: "fake-2",
         inputUrl: URL2,
         mainInputUrl: null,
+        audioInputUrl: null,
         enabled: true,
         paused: true,
         pose: { moving: false, presetId: null, poseEpoch: 0 },
@@ -178,6 +191,64 @@ describe("buildRuntimeConfig", () => {
       cropFps: 2.5,
     });
     expect(configUpdateSchema.parse(config)).toEqual(config);
+  });
+
+  it("maps the audio settings, the per-camera audio overrides and the episode params", () => {
+    const audio = {
+      ...defaultAnalyticsSettings().audio,
+      thresholds: { bark: 0.5, howl: 0.4, whine: 0.3, growl: 0.2 },
+      kinds: ["bark" as const, "howl" as const],
+      gateDbfs: -60,
+    };
+    const { config } = buildRuntimeConfig({
+      rev: 1,
+      settings: { ...defaultAnalyticsSettings(), audio },
+      idleFps: 5,
+      activeFps: 10,
+      tileFps: 1,
+      cropFps: 5,
+      cameras: [
+        camera("fake-1", { overrides: { audioThresholds: { bark: 0.7 } } }),
+        camera("fake-2", { overrides: { audioEnabled: false } }),
+      ],
+      zones: [],
+      audioEpisode: { ...AUDIO_EPISODE_DEFAULTS, closeQuietMs: 1000 },
+    });
+    expect(config.settings.audio).toEqual({
+      enabled: true,
+      thresholds: { bark: 0.5, howl: 0.4, whine: 0.3, growl: 0.2 },
+      kinds: ["bark", "howl"],
+      gateDbfs: -60,
+      openWindows: 3,
+      openOf: 5,
+      closeQuietMs: 1000,
+      mergeGapMs: 5000,
+      maxEpisodeMs: 1_800_000,
+    });
+    expect(config.cameras[0]?.detection?.audio).toEqual({
+      ...config.settings.audio,
+      thresholds: { bark: 0.7, howl: 0.4, whine: 0.3, growl: 0.2 },
+    });
+    expect(config.cameras[1]?.detection?.audio).toEqual({
+      ...config.settings.audio,
+      enabled: false,
+    });
+    expect(configUpdateSchema.parse(config)).toEqual(config);
+    // A camera cannot listen while the global switch is off.
+    const off = build([camera("fake-1", { overrides: { audioEnabled: true } })], [], {
+      audio: { ...defaultAnalyticsSettings().audio, enabled: false },
+    }).config;
+    expect(off.settings.audio.enabled).toBe(false);
+    expect(off.cameras[0]?.detection?.audio.enabled).toBe(false);
+  });
+
+  it("passes the gated audio URL through", () => {
+    const audio1 = "rtsp://127.0.0.1:28554/fake-1_main?audio";
+    const { config } = build([camera("fake-1", { audioInputUrl: audio1 }), camera("fake-2")]);
+    expect(config.cameras.map((c) => c.audioInputUrl)).toEqual([audio1, null]);
+    expect(configUpdateSchema.parse(config)).toEqual(config);
+    const a = build([camera("fake-1")]).config;
+    expect(runtimeConfigKey(a, false)).not.toBe(runtimeConfigKey(config, false));
   });
 
   it("passes the gated main stream URL through", () => {
@@ -272,6 +343,44 @@ describe("MainStreamGate", () => {
   });
 });
 
+describe("AudioStreamGate", () => {
+  const main = { state: "recording", stream: "main" } as const;
+  const sub = { state: "degraded", stream: "sub" } as const;
+
+  it("opens on the recorded stream after 30 s without a break", () => {
+    expect(AUDIO_GATE_HOLD_MS).toBe(30_000);
+    const gate = new AudioStreamGate();
+    expect(gate.update("fake-1", main, 1000)).toBeNull();
+    expect(gate.update("fake-1", main, 30_999)).toBeNull();
+    expect(gate.update("fake-1", main, 31_000)).toBe("main");
+    expect(gate.update("fake-2", main, 31_000)).toBeNull();
+  });
+
+  it("clears at once on a degrade and holds the sub stream again before listening to it", () => {
+    const gate = new AudioStreamGate();
+    gate.update("fake-1", main, 0);
+    expect(gate.update("fake-1", main, 40_000)).toBe("main");
+    // Degraded: the recorder holds sub now; the hold restarts, never sub at once.
+    expect(gate.update("fake-1", sub, 40_001)).toBeNull();
+    expect(gate.update("fake-1", sub, 70_000)).toBeNull();
+    expect(gate.update("fake-1", sub, 70_001)).toBe("sub");
+    // Recovery to main restarts the hold too.
+    expect(gate.update("fake-1", main, 80_000)).toBeNull();
+    expect(gate.update("fake-1", main, 110_000)).toBe("main");
+  });
+
+  it("closes on every state that is not recording, and holds again after", () => {
+    const gate = new AudioStreamGate(1000);
+    for (const state of ["starting", "backoff", "stopped", "error"] as const) {
+      gate.update("fake-1", main, 0);
+      expect(gate.update("fake-1", main, 5000), state).toBe("main");
+      expect(gate.update("fake-1", { state, stream: "main" }, 5001), state).toBeNull();
+      expect(gate.update("fake-1", main, 5002), state).toBeNull();
+      expect(gate.update("fake-1", { state: "stopped", stream: null }, 5003)).toBeNull();
+    }
+  });
+});
+
 describe("the config file", () => {
   let dir: string;
   let cleanup: () => void;
@@ -299,6 +408,14 @@ describe("the config file", () => {
       intraThreads: 4,
       coremlCacheDir: join(dir, "analytics", "coreml-cache"),
       spoolDir: join(dir, "analytics", "spool"),
+      audio: {
+        tagger: {
+          kind: "yamnet",
+          path: join(dir, "models", "yamnet.onnx"),
+          sha256: server.analytics.audio_model_sha256,
+        },
+        head: null,
+      },
       runtime,
     });
     const text = serializeDaemonConfigFile(file);
@@ -318,6 +435,23 @@ describe("the config file", () => {
       build([camera("fake-1")]).config,
     );
     expect(file).toMatchObject({ hwaccel: "none", mainHwaccel: "none", mainOnCpu: true });
+  });
+
+  it("carries the tone tagger and a bark head", () => {
+    const head = "b".repeat(64);
+    const { config: server } = testConfigs(
+      dir,
+      `analytics:\n  audio_tagger: tone\n  audio_marker_hz: 1200\n  audio_head: ${dir}/head.json\n  audio_head_sha256: "${head}"\n`,
+    );
+    const file = buildDaemonConfigFile(
+      server,
+      serverDataPaths(server),
+      build([camera("fake-1")]).config,
+    );
+    expect(file.audio).toEqual({
+      tagger: { kind: "tone", markerHz: 1200 },
+      head: { path: join(dir, "head.json"), sha256: head },
+    });
   });
 
   it("is written 0600 through a temp file", () => {

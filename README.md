@@ -7,7 +7,10 @@ over Tailscale. The full plan is in [`docs/implementation_plan.md`](docs/impleme
 
 Phases 0 and 1 are done: a private NVR with live view, 24/7 recording, timeline playback, PTZ and
 push-to-talk. Phase 2 (on-device detection and tracking of dogs, people, cats and birds by the
-Rust daemon `dd-daemon`) is implemented and waiting for its real-camera soak.
+Rust daemon `dd-daemon`) is implemented and waiting for its real-camera soak. Phase 3 (bark
+detection: YAMNet on each camera's audio, bark episodes attributed to dog tracks, a labelling
+page for the evaluation) is implemented and tested on synthetic audio; it waits for a labelled
+sample of real barks.
 
 ## Layout
 
@@ -16,8 +19,8 @@ Rust daemon `dd-daemon`) is implemented and waiting for its real-camera soak.
 | `apps/server`, `apps/web` | Node (Fastify) server and React web app. |
 | `packages/shared` | `@doggodash/shared`: config schemas and loaders, API contracts (zod), daemon protocol types, `redact()`. |
 | `packages/db` | Drizzle schema and migrations (SQLite); see its README. |
-| `crates/dd-*` | Rust vision daemon `dd-daemon` and its libraries `dd-ingest` (frames through ffmpeg) and `dd-vision` (RF-DETR, tracking). |
-| `tools/` | Camera probe, synthetic cameras (`fake-camera`) and the RF-DETR ONNX export (Python, uv). |
+| `crates/dd-*` | Rust analytics daemon `dd-daemon` and its libraries `dd-ingest` (frames and audio through ffmpeg), `dd-vision` (RF-DETR, tracking) and `dd-audio` (log-mel, YAMNet, bark episodes). |
+| `tools/` | Camera probe, synthetic cameras (`fake-camera`), the RF-DETR and YAMNet ONNX exports, the audio reference and fixtures, and the bark-head trainer (Python, uv). |
 | `spikes/` | Phase 0 experiments; each has a README and a committed `results.md`. |
 | `models/` | `MODELS.md` (source, licence, sha256); `.onnx` files are gitignored. |
 | `config/` | Example and dev configs; your `*.local.yaml` files are gitignored. |
@@ -70,7 +73,8 @@ pnpm dev                      # synthetic cameras + server + web on http://127.0
 `pnpm dev` uses `config/server.dev.yaml` and `config/cameras.dev.yaml` (the synthetic cameras
 of `tools/fake-camera`; never a real camera) and keeps its data in `.dev-data/`. Analytics also
 need `models/rfdetr-n.onnx` (`models/MODELS.md`); without the daemon binary or the model the
-health page shows analytics as degraded and everything else works. `cargo build --release -p
+health page shows analytics as degraded and everything else works. Bark detection needs
+`models/yamnet.onnx` (`tools/export-yamnet`); without it each camera's audio shows `no_model`. `cargo build --release -p
 dd-daemon` is the build `deploy/install.sh` installs on the Mac mini.
 
 ## Camera config

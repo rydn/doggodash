@@ -47,6 +47,19 @@ describe("fake go2rtc config", () => {
     expect(Object.keys(out.files)).toHaveLength(4);
   });
 
+  it("writes the bark scene's filter graph into every stream when audio is barks", () => {
+    const barks = buildGo2rtcConfig({
+      cameras: fakeCameras({ audio: "barks" }),
+      ports: DEFAULT_PORTS,
+      runDir: "/tmp/fake run",
+      ffmpeg: "ffmpeg",
+    });
+    for (const graph of Object.values(barks.files)) {
+      expect(graph).toContain("aevalsrc=");
+      expect(graph).not.toContain("sine=");
+    }
+  });
+
   it("uses a 1280x720 main stream in light mode and maps streams to cameras", () => {
     const light = fakeCameras({ light: true });
     expect(light[0]?.main).toMatchObject({ width: 1280, height: 720 });

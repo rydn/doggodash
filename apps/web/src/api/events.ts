@@ -11,6 +11,9 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { queryKeys } from "./keys.js";
 
+/** ["audio", <these>, ...] queries do not depend on episodes or labels. */
+const AUDIO_KEYS_KEPT: ReadonlySet<string> = new Set(["waveform", "export"]);
+
 export function applyServerEvent(client: QueryClient, event: ServerEvent): void {
   switch (event.type) {
     case "camera.status":
@@ -59,6 +62,25 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
     case "track.thumbnail":
       void client.invalidateQueries({ queryKey: queryKeys.analytics.tracks() });
       return;
+    case "bark.started":
+    case "bark.ended":
+      // The camera's bark lane (timeline and labelling page), every bark list and detail, and
+      // the status (its openEpisodeId drives the "barking now" chip).
+      void client.invalidateQueries({ queryKey: queryKeys.audio.markers(event.cameraId) });
+      void client.invalidateQueries({ queryKey: queryKeys.audio.episodes() });
+      void client.invalidateQueries({ queryKey: queryKeys.audio.labelEpisode(event.episodeId) });
+      void client.invalidateQueries({ queryKey: queryKeys.analytics.status() });
+      return;
+    case "bark.updated":
+      // Attribution, review or a duplicate link changed and the camera is not in the event:
+      // episodes, labels and bark lanes (lists, details, label span counts, the evaluation).
+      // Not the waveform (the audio did not change, and redecoding it on every label keypress
+      // overloads the decoder) nor export jobs.
+      void client.invalidateQueries({
+        queryKey: queryKeys.audio.all(),
+        predicate: (query) => !AUDIO_KEYS_KEPT.has(String(query.queryKey[1])),
+      });
+      return;
   }
 }
 
@@ -76,6 +98,7 @@ export function useServerEvents(enabled: boolean): void {
     source.onopen = () => {
       void client.invalidateQueries({ queryKey: queryKeys.cameras.all() });
       void client.invalidateQueries({ queryKey: queryKeys.analytics.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.audio.all() });
     };
     return () => source.close();
   }, [client, enabled]);

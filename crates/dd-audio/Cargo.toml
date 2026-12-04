@@ -1,9 +1,25 @@
 [package]
 name = "dd-audio"
+description = "Audio analytics: log-mel DSP, YAMNet tagging, bark episodes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+dd-vision.workspace = true
+ndarray.workspace = true
+ort.workspace = true
+realfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -2,7 +2,9 @@
 // guard; see pass.ts), the disk_low notification, and GET /api/storage + /api/storage/daily.
 // Phase 2 (design-4 s16/s17): age deletion also keeps footage around protected-class tracks
 // (event-aware policy), an hourly prune trims analytics data, and the track thumbnailer runs
-// here because its files follow retention.
+// here because its files follow retention. Phase 3 (design-5): labelled audio spans always keep
+// their footage, bark episodes keep it while protectBarkFootage is on, and the prune trims bark
+// episodes and audio coverage too.
 import { existsSync } from "node:fs";
 import {
   type Settings,
@@ -18,6 +20,8 @@ import {
 } from "../analytics/prune.js";
 import { anyPolicy, eventAwarePolicy } from "../analytics/retention-policy.js";
 import { Thumbnailer, type ThumbnailerOptions } from "../analytics/thumbnails.js";
+import { type AudioPruneResult, pruneAudio } from "../audio/prune.js";
+import { barkPolicy, labelSpanPolicy } from "../audio/retention-policy.js";
 import { registerRoute } from "../http/routes.js";
 import type { NotifyService } from "../notify/index.js";
 import { isMountPoint, type RecorderService, VOLUME_MISSING } from "../recorder/index.js";
@@ -69,14 +73,20 @@ export interface RetentionService extends Component {
   /** One pass now (also used by tests and after settings changes). */
   runOnce(): Promise<RetentionRun>;
   lastRun(): RetentionRun | null;
-  /** One analytics prune now (samples, thumbnails, tracks, events_in, coverage). */
-  pruneAnalytics(): Promise<PruneResult>;
+  /** One analytics prune now (samples, thumbnails, tracks, events_in, coverage, audio). */
+  pruneAnalytics(): Promise<AnalyticsPruneResult>;
 }
+
+/** The analytics prune with the audio part (bark episodes, audio coverage). */
+export type AnalyticsPruneResult = PruneResult & { audio: AudioPruneResult };
 
 export interface RetentionOptions {
   statfs: StatfsFn;
   isMountPoint: (path: string) => boolean;
-  /** Default: retain_until_ms, or a protected-class track overlapping the segment. */
+  /**
+   * Default: retain_until_ms, a protected-class track overlapping the segment, a labelled audio
+   * span, or (protectBarkFootage) a bark episode.
+   */
   policy: RetentionPolicy;
   intervalMs: number;
   /** First pass after start() (a full disk should not wait 5 min). */
@@ -105,12 +115,15 @@ export function createRetention(
 ): RetentionService {
   /** Settings of the pass in progress: the policy reads them once per pass, not per segment. */
   let passSettings: Settings | null = null;
+  const analyticsSettings = () => (passSettings ?? deps.settings.get()).analytics;
   const options: RetentionOptions = {
     statfs: nodeStatfs,
     isMountPoint,
     policy: anyPolicy(
       retainUntilPolicy,
-      eventAwarePolicy(deps.db, () => (passSettings ?? deps.settings.get()).analytics),
+      eventAwarePolicy(deps.db, analyticsSettings),
+      labelSpanPolicy(deps.db),
+      barkPolicy(deps.db, analyticsSettings),
     ),
     intervalMs: RETENTION_INTERVAL_MS,
     initialDelayMs: 30_000,
@@ -243,16 +256,19 @@ export function createRetention(
   };
 
   /** Analytics prune, queued behind (never alongside) a retention pass. */
-  const prune = (): Promise<PruneResult> => {
-    const next = chain.then(() =>
-      pruneAnalytics({
+  const prune = (): Promise<AnalyticsPruneResult> => {
+    const next = chain.then(async () => {
+      const nowMs = deps.clock.now();
+      const settings = deps.settings.get().analytics;
+      const result = await pruneAnalytics({
         db: deps.db,
         thumbnailsDir: deps.paths.thumbnailsDir,
-        nowMs: deps.clock.now(),
-        settings: deps.settings.get().analytics,
+        nowMs,
+        settings,
         log,
-      }),
-    );
+      });
+      return { ...result, audio: await pruneAudio({ db: deps.db, nowMs, settings, log }) };
+    });
     chain = next.catch(() => undefined);
     return next;
   };

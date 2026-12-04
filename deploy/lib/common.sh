@@ -109,15 +109,42 @@ install_file() {
   log "installed $dest"
 }
 
-# rfdetr_n_sha256 <repo>: RFDETR_N_SHA256 from packages/shared, the hash the server expects of
-# analytics.model by default (the same value as models/MODELS.md and the example config).
-rfdetr_n_sha256() {
-  local file="$1/packages/shared/src/server-config.ts" sha
-  sha="$(sed -n 's/^export const RFDETR_N_SHA256 = "\([0-9a-f]\{64\}\)";$/\1/p' "$file" 2>/dev/null || true)"
+# shared_sha256 <repo> <NAME>: the 64-hex constant NAME from packages/shared/src/server-config.ts.
+shared_sha256() {
+  local file="$1/packages/shared/src/server-config.ts" name="$2" sha
+  sha="$(sed -n "s/^export const $name = \"\([0-9a-f]\{64\}\)\";\$/\1/p" "$file" 2>/dev/null || true)"
   case "$sha" in
-  "" | *[!0-9a-f]*) die "cannot read RFDETR_N_SHA256 from $file" ;;
+  "" | *[!0-9a-f]*) die "cannot read $name from $file" ;;
   esac
   printf '%s\n' "$sha"
+}
+
+# rfdetr_n_sha256 <repo>: RFDETR_N_SHA256 from packages/shared, the hash the server expects of
+# analytics.model by default (the same value as models/MODELS.md and the example config).
+rfdetr_n_sha256() { shared_sha256 "$1" RFDETR_N_SHA256; }
+
+# yamnet_sha256 <repo>: YAMNET_SHA256 from packages/shared, the hash the server expects of
+# analytics.audio_model by default (the same value as models/MODELS.md and the example config).
+yamnet_sha256() { shared_sha256 "$1" YAMNET_SHA256; }
+
+# optional_model_source <src> <dest> <sha256> <required 0|1> <what is missing without it>
+# Prints the file to install at dest: nothing when dest already holds that sha256, or when src
+# is missing and not required (a warning says what stays off). A src with another sha256 is
+# refused, required or not, before anything is built or written.
+optional_model_source() {
+  local src="$1" dest="$2" sha="$3" required="$4" without="$5"
+  if [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$sha" ]; then
+    return 0
+  fi
+  if [ ! -f "$src" ]; then
+    [ "$required" = 0 ] || die "model not found at $src"
+    log "warning: no model at $src; $without"
+    return 0
+  fi
+  [ "$(sha256_of "$src")" = "$sha" ] ||
+    die "sha256 mismatch for $src: refusing to install it (expected $sha)"
+  [ ! -e "$dest" ] || log "warning: $dest has another sha256; it will be replaced"
+  printf '%s\n' "$src"
 }
 
 # check_system_linkage <binary>: fails unless every library the binary loads ships with macOS

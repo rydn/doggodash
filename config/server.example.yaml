@@ -78,6 +78,18 @@ analytics:
   crop_fps: 5
   main_hwaccel: videotoolbox # none (software decode) or videotoolbox
   main_on_cpu: false
+  # Bark detection: the daemon also listens to each camera's audio track from go2rtc (on the
+  # stream the recorder has held for 30 s, never an extra camera session) and scores it with
+  # YAMNet. Without the model file the health page shows audio as no_model. Thresholds are in
+  # Settings. tone hears only the fake camera's synthetic barks (tests).
+  audio_tagger: yamnet # yamnet or tone
+  # audio_model: ~/Library/Application Support/DoggoDash/models/yamnet.onnx # default: <data_dir>/models/yamnet.onnx
+  # sha256 of the audio model (models/MODELS.md). Quote it.
+  audio_model_sha256: "22e2ca3fc62e6de923f748e2a5828e3d5bd0efc9082a191d77d04d14ffa0cfd0"
+  # An optional bark head trained with tools/bark-head; set both or neither.
+  audio_head: null
+  audio_head_sha256: null
+  audio_marker_hz: 1000 # tone only
 health:
   offline_after_s: 60
   online_after_s: 30

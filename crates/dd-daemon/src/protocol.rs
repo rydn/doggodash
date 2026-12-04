@@ -26,7 +26,9 @@ use uuid::Uuid;
 /// different value (`PROTOCOL_VERSION` in `packages/shared/src/daemon/index.ts` must match).
 /// 2: the main-stream small-dog pass (`mainInputUrl`, `tileFps`/`cropFps`, `CameraHealth.main`,
 /// `TrackStats.hits`).
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 3: audio (`audioInputUrl`, `DetectionSettings.audio`, `CameraHealth.audio`, `Hello.audioModel`,
+/// `audio.state`, `bark.start`, `bark.end`).
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A normalised `[x, y, w, h]` box (top-left corner, width, height) of the source frame.
 pub type BBox = [f32; 4];
@@ -181,6 +183,9 @@ pub struct Hello {
     pub model: ModelInfo,
     pub ep: EpStatus,
     pub cameras: Vec<CameraStatus>,
+    /// The audio tagger (and optional head) in use, `null` when audio is not configured or its
+    /// model failed to load.
+    pub audio_model: Option<AudioModelInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -323,6 +328,155 @@ pub struct CameraHealth {
     pub last_frame_ms: Option<u64>,
     /// The main stream pass, `null` while the camera has none to report (for example disabled).
     pub main: Option<MainHealth>,
+    /// The audio pipeline, `null` when the daemon has no audio configuration.
+    pub audio: Option<AudioHealth>,
+}
+
+/// What the daemon is doing with one camera's audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AudioState {
+    /// Disabled in the settings, or the camera has no audio stream URL.
+    Off,
+    Starting,
+    Listening,
+    StreamError,
+    Paused,
+    /// The tagger failed to load.
+    NoModel,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AudioHealth {
+    pub state: AudioState,
+    pub chunks_in: u64,
+    pub chunks_dropped: u64,
+    pub restarts: u64,
+    pub windows: u64,
+    pub windows_gated: u64,
+    pub infer_ms_p50: Option<f64>,
+    pub infer_ms_p95: Option<f64>,
+    pub level_dbfs_p50: Option<f32>,
+    pub floor_dbfs: Option<f32>,
+    pub last_chunk_ms: Option<u64>,
+    /// The episode that is open now.
+    pub open_episode: Option<Uuid>,
+}
+
+/// The audio tagger (and optional trained head) the daemon runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AudioModelInfo {
+    pub name: String,
+    /// Lowercase hex sha256 of the tagger model.
+    pub sha256: String,
+    pub head_version: Option<u32>,
+    pub head_sha256: Option<String>,
+}
+
+/// The kind of sound an episode is classed as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum BarkKind {
+    Bark,
+    Howl,
+    Whine,
+    Growl,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AudioStateChange {
+    pub camera_id: String,
+    pub state: AudioState,
+    /// Why (for example `disabled`, `no_stream` or the stream error text).
+    pub reason: Option<String>,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BarkStart {
+    pub episode_id: Uuid,
+    pub camera_id: String,
+    pub start_ms: u64,
+    pub kind: BarkKind,
+    /// The earlier episode this one continues (a split at the maximum duration).
+    pub continuation_of: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BarkEndReason {
+    Quiet,
+    MaxDuration,
+    Paused,
+    StreamLost,
+    Disabled,
+    Shutdown,
+}
+
+/// The highest score of each kind (and of the general dog tag) over an episode.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct KindPeaks {
+    pub bark: f32,
+    pub howl: f32,
+    pub whine: f32,
+    pub growl: f32,
+    pub dog: f32,
+}
+
+/// Per-window scores of an episode, quantised to `0..=255` (score x 255), one entry per window
+/// from `first_ms` every `hop_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowScores {
+    pub hop_ms: u32,
+    pub first_ms: u64,
+    pub bark: Vec<u8>,
+    pub howl: Vec<u8>,
+    pub whine: Vec<u8>,
+    pub growl: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BarkEnd {
+    pub episode_id: Uuid,
+    pub camera_id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub kind: BarkKind,
+    pub end_reason: BarkEndReason,
+    pub continuation_of: Option<Uuid>,
+    pub bark_count: u32,
+    pub windows: u32,
+    pub positive_windows: u32,
+    pub peak_score: f32,
+    pub peak_ms: u64,
+    pub mean_score: f32,
+    pub confidence: f32,
+    pub peaks: KindPeaks,
+    pub peak_dbfs: f32,
+    pub clip_start_ms: u64,
+    pub clip_end_ms: u64,
+    pub scores: WindowScores,
+    /// The tagger that scored it (for example "yamnet").
+    pub tagger: String,
+    pub head_version: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -375,6 +529,12 @@ pub enum DaemonMessage {
     Health(Health),
     #[serde(rename = "paused")]
     Paused(Paused),
+    #[serde(rename = "audio.state")]
+    AudioState(AudioStateChange),
+    #[serde(rename = "bark.start")]
+    BarkStart(BarkStart),
+    #[serde(rename = "bark.end")]
+    BarkEnd(BarkEnd),
 }
 
 impl DaemonMessage {
@@ -382,7 +542,13 @@ impl DaemonMessage {
     pub fn is_spooled(&self) -> bool {
         matches!(
             self,
-            Self::TrackStart(_) | Self::TrackUpdate(_) | Self::TrackEnd(_) | Self::CameraState(_)
+            Self::TrackStart(_)
+                | Self::TrackUpdate(_)
+                | Self::TrackEnd(_)
+                | Self::CameraState(_)
+                | Self::AudioState(_)
+                | Self::BarkStart(_)
+                | Self::BarkEnd(_)
         )
     }
 }
@@ -415,6 +581,65 @@ pub struct Ack {
     pub up_to_seq: u64,
 }
 
+/// Per-kind score thresholds (`0..=1`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct KindThresholds {
+    pub bark: f32,
+    pub howl: f32,
+    pub whine: f32,
+    pub growl: f32,
+}
+
+/// Audio (bark) detection settings (global, or one camera's effective override).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AudioSettings {
+    pub enabled: bool,
+    pub thresholds: KindThresholds,
+    /// Kinds that may open an episode.
+    pub kinds: Vec<BarkKind>,
+    /// Windows quieter than this level (dBFS, `-100..=0`) skip inference.
+    pub gate_dbfs: f32,
+    /// An episode opens when `open_windows` of the last `open_of` windows are positive.
+    pub open_windows: u32,
+    pub open_of: u32,
+    /// An episode closes after this long without a positive window.
+    pub close_quiet_ms: u32,
+    /// Episodes of the same kind closer than this merge.
+    pub merge_gap_ms: u32,
+    /// An episode is split (and continued) at this duration.
+    pub max_episode_ms: u32,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            thresholds: KindThresholds {
+                bark: 0.35,
+                howl: 0.30,
+                whine: 0.30,
+                growl: 0.30,
+            },
+            kinds: vec![
+                BarkKind::Bark,
+                BarkKind::Howl,
+                BarkKind::Whine,
+                BarkKind::Growl,
+            ],
+            gate_dbfs: -50.0,
+            open_windows: 3,
+            open_of: 5,
+            close_quiet_ms: 4000,
+            merge_gap_ms: 5000,
+            max_episode_ms: 1_800_000,
+        }
+    }
+}
+
 /// Detection and spool settings (global, or one camera's effective override).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -436,6 +661,8 @@ pub struct DetectionSettings {
     pub tile_fps: f32,
     /// Main stream crops per second while a small dog track is followed (2, 2.5 or 5).
     pub crop_fps: f32,
+    /// Audio (bark) detection settings.
+    pub audio: AudioSettings,
     pub spool_max_mb: u32,
     pub spool_max_age_days: u32,
 }
@@ -486,6 +713,9 @@ pub struct CameraConfig {
     /// Loopback RTSP URL of the camera's main stream (no credentials), `null` while Node gates the
     /// main pass off (the recorder is not steadily recording the main stream).
     pub main_input_url: Option<String>,
+    /// Loopback RTSP URL of the camera's audio (the stream URL plus `?audio`, no credentials),
+    /// `null` while Node gates audio off (no audio now).
+    pub audio_input_url: Option<String>,
     pub enabled: bool,
     /// Paused for talk-back.
     pub paused: bool,
@@ -591,6 +821,7 @@ mod tests {
             active_fps: 10.0,
             tile_fps: 1.0,
             crop_fps: 5.0,
+            audio: AudioSettings::default(),
             spool_max_mb: 256,
             spool_max_age_days: 7,
         }
@@ -618,6 +849,12 @@ mod tests {
                 camera_id: "garden".into(),
                 state: CameraState::Starting,
             }],
+            audio_model: Some(AudioModelInfo {
+                name: "yamnet".into(),
+                sha256: "1".repeat(64),
+                head_version: Some(2),
+                head_sha256: Some("2".repeat(64)),
+            }),
         }
     }
 
@@ -645,6 +882,20 @@ mod tests {
                         stale_frames: 1,
                         static_masked: 1,
                     }),
+                    audio: Some(AudioHealth {
+                        state: AudioState::Listening,
+                        chunks_in: 900,
+                        chunks_dropped: 1,
+                        restarts: 0,
+                        windows: 1800,
+                        windows_gated: 1500,
+                        infer_ms_p50: Some(9.5),
+                        infer_ms_p95: Some(14.25),
+                        level_dbfs_p50: Some(-52.5),
+                        floor_dbfs: Some(-58.0),
+                        last_chunk_ms: Some(T0),
+                        open_episode: Some(uuid(9)),
+                    }),
                 },
                 CameraHealth {
                     camera_id: "porch".into(),
@@ -657,6 +908,7 @@ mod tests {
                     infer_ms_p95: None,
                     last_frame_ms: None,
                     main: None,
+                    audio: None,
                 },
                 CameraHealth {
                     camera_id: "drive".into(),
@@ -679,6 +931,20 @@ mod tests {
                         stale_frames: 0,
                         static_masked: 0,
                     }),
+                    audio: Some(AudioHealth {
+                        state: AudioState::NoModel,
+                        chunks_in: 0,
+                        chunks_dropped: 0,
+                        restarts: 0,
+                        windows: 0,
+                        windows_gated: 0,
+                        infer_ms_p50: None,
+                        infer_ms_p95: None,
+                        level_dbfs_p50: None,
+                        floor_dbfs: None,
+                        last_chunk_ms: None,
+                        open_episode: None,
+                    }),
                 },
             ],
             ep: EpStatus {
@@ -696,6 +962,7 @@ mod tests {
     }
 
     /// One message of every daemon kind (both camera health shapes, both seq shapes).
+    #[allow(clippy::too_many_lines)]
     fn daemon_fixtures() -> Vec<DaemonEnvelope> {
         let track = uuid(1);
         let bodies = vec![
@@ -766,6 +1033,55 @@ mod tests {
                 request_id: "req-1".into(),
                 camera_id: "garden".into(),
             }),
+            DaemonMessage::AudioState(AudioStateChange {
+                camera_id: "garden".into(),
+                state: AudioState::Off,
+                reason: Some("no_stream".into()),
+                at_ms: T0,
+            }),
+            DaemonMessage::BarkStart(BarkStart {
+                episode_id: uuid(10),
+                camera_id: "garden".into(),
+                start_ms: T0 + 1000,
+                kind: BarkKind::Bark,
+                continuation_of: None,
+            }),
+            DaemonMessage::BarkEnd(BarkEnd {
+                episode_id: uuid(10),
+                camera_id: "garden".into(),
+                start_ms: T0 + 1000,
+                end_ms: T0 + 9000,
+                kind: BarkKind::Bark,
+                end_reason: BarkEndReason::MaxDuration,
+                continuation_of: Some(uuid(11)),
+                bark_count: 5,
+                windows: 4,
+                positive_windows: 3,
+                peak_score: 0.875,
+                peak_ms: T0 + 3000,
+                mean_score: 0.5,
+                confidence: 0.75,
+                peaks: KindPeaks {
+                    bark: 0.875,
+                    howl: 0.0625,
+                    whine: 0.125,
+                    growl: 0.25,
+                    dog: 0.9375,
+                },
+                peak_dbfs: -18.5,
+                clip_start_ms: T0,
+                clip_end_ms: T0 + 10_000,
+                scores: WindowScores {
+                    hop_ms: 480,
+                    first_ms: T0 + 1000,
+                    bark: vec![10, 200, 255, 120],
+                    howl: vec![0, 1, 2, 0],
+                    whine: vec![5, 5, 5, 5],
+                    growl: vec![0, 0, 40, 0],
+                },
+                tagger: "yamnet".into(),
+                head_version: Some(2),
+            }),
         ];
         let mut seq = 0;
         bodies
@@ -818,6 +1134,7 @@ mod tests {
                         camera_id: "garden".into(),
                         input_url: "rtsp://127.0.0.1:8554/garden_sub?video".into(),
                         main_input_url: Some("rtsp://127.0.0.1:8554/garden_main?video".into()),
+                        audio_input_url: Some("rtsp://127.0.0.1:8554/garden_sub?audio".into()),
                         enabled: true,
                         paused: false,
                         pose: CameraPose {
@@ -829,6 +1146,10 @@ mod tests {
                             threshold: 0.8,
                             tile_fps: 0.0,
                             crop_fps: 2.5,
+                            audio: AudioSettings {
+                                enabled: false,
+                                ..AudioSettings::default()
+                            },
                             ..settings()
                         }),
                     },
@@ -836,6 +1157,7 @@ mod tests {
                         camera_id: "porch".into(),
                         input_url: "rtsp://127.0.0.1:8554/porch_sub?video".into(),
                         main_input_url: None,
+                        audio_input_url: None,
                         enabled: false,
                         paused: true,
                         pose: CameraPose {
@@ -913,6 +1235,24 @@ mod tests {
         assert!(cams[0]["main"]["reason"].is_null());
         assert!(cams[1]["main"].is_null());
         assert_eq!(cams[2]["main"]["state"], "gated");
+        assert_eq!(hello["body"]["audioModel"]["headVersion"], 2);
+        let audio = &cams[0]["audio"];
+        assert_eq!(audio["state"], "listening");
+        assert_eq!(audio["windowsGated"], 1500);
+        assert!(cams[1]["audio"].is_null());
+        assert_eq!(cams[2]["audio"]["state"], "no_model");
+        let state = round_trip(&fixtures[7]);
+        assert_eq!(state["body"]["type"], "audio.state");
+        assert_eq!(state["body"]["atMs"], T0);
+        let bark_start = round_trip(&fixtures[8]);
+        assert_eq!(bark_start["body"]["type"], "bark.start");
+        assert_eq!(bark_start["body"]["kind"], "bark");
+        assert!(bark_start["body"]["continuationOf"].is_null());
+        let bark_end = round_trip(&fixtures[9]);
+        assert_eq!(bark_end["body"]["type"], "bark.end");
+        assert_eq!(bark_end["body"]["endReason"], "max_duration");
+        assert_eq!(bark_end["body"]["peaks"]["dog"], 0.9375);
+        assert_eq!(bark_end["body"]["scores"]["bark"][2], 255);
         let frame = round_trip(&DaemonFrame(fixtures));
         assert!(frame.is_array());
 
@@ -925,6 +1265,15 @@ mod tests {
             "rtsp://127.0.0.1:8554/garden_main?video"
         );
         assert!(config["cameras"][1]["mainInputUrl"].is_null());
+        assert_eq!(
+            config["cameras"][0]["audioInputUrl"],
+            "rtsp://127.0.0.1:8554/garden_sub?audio"
+        );
+        assert!(config["cameras"][1]["audioInputUrl"].is_null());
+        assert_eq!(config["settings"]["audio"]["gateDbfs"], -50.0);
+        assert_eq!(config["settings"]["audio"]["thresholds"]["bark"], 0.35f32);
+        assert_eq!(config["settings"]["audio"]["kinds"][0], "bark");
+        assert_eq!(config["cameras"][0]["detection"]["audio"]["enabled"], false);
         let cpu_ep = serde_json::to_value(MainState::CpuEp).unwrap();
         assert_eq!(cpu_ep, "cpu_ep");
 
@@ -937,12 +1286,17 @@ mod tests {
     }
 
     #[test]
-    fn only_track_and_camera_state_messages_are_spooled() {
+    fn only_live_messages_skip_the_spool() {
         let spooled: Vec<bool> = daemon_fixtures()
             .iter()
             .map(|e| e.body.is_spooled())
             .collect();
-        assert_eq!(spooled, [false, true, true, true, true, false, false]);
+        assert_eq!(
+            spooled,
+            [
+                false, true, true, true, true, false, false, true, true, true
+            ]
+        );
     }
 
     #[test]

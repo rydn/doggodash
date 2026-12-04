@@ -14,6 +14,15 @@ import {
 import { cameraIdSchema, countSchema, dbIdSchema, msSchema } from "../api/common.js";
 import type { Ack } from "./generated/Ack.js";
 import type { ActiveEp } from "./generated/ActiveEp.js";
+import type { AudioHealth } from "./generated/AudioHealth.js";
+import type { AudioModelInfo } from "./generated/AudioModelInfo.js";
+import type { AudioSettings } from "./generated/AudioSettings.js";
+import type { AudioState } from "./generated/AudioState.js";
+import type { AudioStateChange } from "./generated/AudioStateChange.js";
+import type { BarkEnd } from "./generated/BarkEnd.js";
+import type { BarkEndReason } from "./generated/BarkEndReason.js";
+import type { BarkKind } from "./generated/BarkKind.js";
+import type { BarkStart } from "./generated/BarkStart.js";
 import type { BestSample } from "./generated/BestSample.js";
 import type { CameraConfig } from "./generated/CameraConfig.js";
 import type { CameraHealth } from "./generated/CameraHealth.js";
@@ -31,6 +40,8 @@ import type { EndReason } from "./generated/EndReason.js";
 import type { EpStatus } from "./generated/EpStatus.js";
 import type { Health } from "./generated/Health.js";
 import type { Hello } from "./generated/Hello.js";
+import type { KindPeaks } from "./generated/KindPeaks.js";
+import type { KindThresholds } from "./generated/KindThresholds.js";
 import type { MainHealth } from "./generated/MainHealth.js";
 import type { MainState } from "./generated/MainState.js";
 import type { ModelInfo } from "./generated/ModelInfo.js";
@@ -47,12 +58,22 @@ import type { TrackHits } from "./generated/TrackHits.js";
 import type { TrackStart } from "./generated/TrackStart.js";
 import type { TrackStats } from "./generated/TrackStats.js";
 import type { TrackUpdate } from "./generated/TrackUpdate.js";
+import type { WindowScores } from "./generated/WindowScores.js";
 import type { Zone } from "./generated/Zone.js";
 import type { ZoneEvent } from "./generated/ZoneEvent.js";
 
 export type {
   Ack,
   ActiveEp,
+  AudioHealth,
+  AudioModelInfo,
+  AudioSettings,
+  AudioState,
+  AudioStateChange,
+  BarkEnd,
+  BarkEndReason,
+  BarkKind,
+  BarkStart,
   BestSample,
   CameraConfig,
   CameraHealth,
@@ -70,6 +91,8 @@ export type {
   EpStatus,
   Health,
   Hello,
+  KindPeaks,
+  KindThresholds,
   MainHealth,
   MainState,
   ModelInfo,
@@ -86,12 +109,13 @@ export type {
   TrackStart,
   TrackStats,
   TrackUpdate,
+  WindowScores,
   Zone,
   ZoneEvent,
 };
 
 /** Must equal `PROTOCOL_VERSION` in crates/dd-daemon/src/protocol.rs (a test checks it). */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 // Compile-time check that a schema's output and the generated type are mutually assignable.
 type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -191,6 +215,17 @@ export const cameraStatusSchema = z.object({
 }) satisfies z.ZodType<CameraStatus>;
 same<Mutual<z.infer<typeof cameraStatusSchema>, CameraStatus>>();
 
+export const audioModelInfoSchema = z.object({
+  name: z.string().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/, "must be a lowercase sha256"),
+  headVersion: u32Schema.nullable(),
+  headSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/, "must be a lowercase sha256")
+    .nullable(),
+}) satisfies z.ZodType<AudioModelInfo>;
+same<Mutual<z.infer<typeof audioModelInfoSchema>, AudioModelInfo>>();
+
 export const helloSchema = z.object({
   protocolVersion: u32Schema,
   daemonVersion: z.string().min(1),
@@ -198,6 +233,7 @@ export const helloSchema = z.object({
   model: modelInfoSchema,
   ep: epStatusSchema,
   cameras: z.array(cameraStatusSchema),
+  audioModel: audioModelInfoSchema.nullable(),
 }) satisfies z.ZodType<Hello>;
 same<Mutual<z.infer<typeof helloSchema>, Hello>>();
 
@@ -289,6 +325,54 @@ export const mainHealthSchema = z.object({
 }) satisfies z.ZodType<MainHealth>;
 same<Mutual<z.infer<typeof mainHealthSchema>, MainHealth>>();
 
+export const audioStateSchema = z.enum([
+  "off",
+  "starting",
+  "listening",
+  "stream_error",
+  "paused",
+  "no_model",
+  "error",
+]) satisfies z.ZodType<AudioState>;
+same<Mutual<z.infer<typeof audioStateSchema>, AudioState>>();
+
+export const barkKindSchema = z.enum([
+  "bark",
+  "howl",
+  "whine",
+  "growl",
+]) satisfies z.ZodType<BarkKind>;
+same<Mutual<z.infer<typeof barkKindSchema>, BarkKind>>();
+
+export const barkEndReasonSchema = z.enum([
+  "quiet",
+  "max_duration",
+  "paused",
+  "stream_lost",
+  "disabled",
+  "shutdown",
+]) satisfies z.ZodType<BarkEndReason>;
+same<Mutual<z.infer<typeof barkEndReasonSchema>, BarkEndReason>>();
+
+const dbfsSchema = z.number().min(-200).max(0);
+
+/** The camera's audio pipeline. */
+export const audioHealthSchema = z.object({
+  state: audioStateSchema,
+  chunksIn: countSchema,
+  chunksDropped: countSchema,
+  restarts: countSchema,
+  windows: countSchema,
+  windowsGated: countSchema,
+  inferMsP50: nonNegativeSchema.nullable(),
+  inferMsP95: nonNegativeSchema.nullable(),
+  levelDbfsP50: dbfsSchema.nullable(),
+  floorDbfs: dbfsSchema.nullable(),
+  lastChunkMs: msSchema.nullable(),
+  openEpisode: uuidSchema.nullable(),
+}) satisfies z.ZodType<AudioHealth>;
+same<Mutual<z.infer<typeof audioHealthSchema>, AudioHealth>>();
+
 export const cameraHealthSchema = z.object({
   cameraId: cameraIdSchema,
   state: cameraStateSchema,
@@ -300,6 +384,7 @@ export const cameraHealthSchema = z.object({
   inferMsP95: nonNegativeSchema.nullable(),
   lastFrameMs: msSchema.nullable(),
   main: mainHealthSchema.nullable(),
+  audio: audioHealthSchema.nullable(),
 }) satisfies z.ZodType<CameraHealth>;
 same<Mutual<z.infer<typeof cameraHealthSchema>, CameraHealth>>();
 
@@ -324,6 +409,84 @@ export const pausedSchema = z.object({
 }) satisfies z.ZodType<Paused>;
 same<Mutual<z.infer<typeof pausedSchema>, Paused>>();
 
+export const audioStateChangeSchema = z.object({
+  cameraId: cameraIdSchema,
+  state: audioStateSchema,
+  reason: z.string().nullable(),
+  atMs: msSchema,
+}) satisfies z.ZodType<AudioStateChange>;
+same<Mutual<z.infer<typeof audioStateChangeSchema>, AudioStateChange>>();
+
+export const barkStartSchema = z.object({
+  episodeId: uuidSchema,
+  cameraId: cameraIdSchema,
+  startMs: msSchema,
+  kind: barkKindSchema,
+  continuationOf: uuidSchema.nullable(),
+}) satisfies z.ZodType<BarkStart>;
+same<Mutual<z.infer<typeof barkStartSchema>, BarkStart>>();
+
+export const kindPeaksSchema = z.object({
+  bark: scoreSchema,
+  howl: scoreSchema,
+  whine: scoreSchema,
+  growl: scoreSchema,
+  dog: scoreSchema,
+}) satisfies z.ZodType<KindPeaks>;
+same<Mutual<z.infer<typeof kindPeaksSchema>, KindPeaks>>();
+
+/** Most windows one episode may carry per kind (30 min at a 1.5 s hop, with headroom). */
+export const MAX_SCORE_WINDOWS = 1200;
+const scoreSeriesSchema = z.array(z.number().int().min(0).max(255)).max(MAX_SCORE_WINDOWS);
+
+export const windowScoresSchema = z
+  .object({
+    hopMs: u32Schema.min(1),
+    firstMs: msSchema,
+    bark: scoreSeriesSchema,
+    howl: scoreSeriesSchema,
+    whine: scoreSeriesSchema,
+    growl: scoreSeriesSchema,
+  })
+  .refine(
+    (s) =>
+      s.howl.length === s.bark.length &&
+      s.whine.length === s.bark.length &&
+      s.growl.length === s.bark.length,
+    { path: ["bark"], message: "all four score series must have the same length" },
+  ) satisfies z.ZodType<WindowScores>;
+same<Mutual<z.infer<typeof windowScoresSchema>, WindowScores>>();
+
+export const barkEndSchema = z
+  .object({
+    episodeId: uuidSchema,
+    cameraId: cameraIdSchema,
+    startMs: msSchema,
+    endMs: msSchema,
+    kind: barkKindSchema,
+    endReason: barkEndReasonSchema,
+    continuationOf: uuidSchema.nullable(),
+    barkCount: u32Schema,
+    windows: u32Schema,
+    positiveWindows: u32Schema,
+    peakScore: scoreSchema,
+    peakMs: msSchema,
+    meanScore: scoreSchema,
+    confidence: scoreSchema,
+    peaks: kindPeaksSchema,
+    peakDbfs: dbfsSchema,
+    clipStartMs: msSchema,
+    clipEndMs: msSchema,
+    scores: windowScoresSchema,
+    tagger: z.string().min(1),
+    headVersion: u32Schema.nullable(),
+  })
+  .refine((e) => e.endMs >= e.startMs, {
+    path: ["endMs"],
+    message: "must not be before startMs",
+  }) satisfies z.ZodType<BarkEnd>;
+same<Mutual<z.infer<typeof barkEndSchema>, BarkEnd>>();
+
 export const daemonMessageSchema = z.discriminatedUnion("type", [
   helloSchema.extend({ type: z.literal("hello") }),
   trackStartSchema.extend({ type: z.literal("track.start") }),
@@ -332,6 +495,9 @@ export const daemonMessageSchema = z.discriminatedUnion("type", [
   cameraStateChangeSchema.extend({ type: z.literal("camera.state") }),
   healthSchema.extend({ type: z.literal("health") }),
   pausedSchema.extend({ type: z.literal("paused") }),
+  audioStateChangeSchema.extend({ type: z.literal("audio.state") }),
+  barkStartSchema.extend({ type: z.literal("bark.start") }),
+  barkEndSchema.extend({ type: z.literal("bark.end") }),
 ]) satisfies z.ZodType<DaemonMessage>;
 same<Mutual<z.infer<typeof daemonMessageSchema>, DaemonMessage>>();
 
@@ -343,6 +509,9 @@ export const SPOOLED_TYPES: ReadonlySet<DaemonMessageType> = new Set([
   "track.update",
   "track.end",
   "camera.state",
+  "audio.state",
+  "bark.start",
+  "bark.end",
 ]);
 
 /** Same rule as `DaemonMessage::is_spooled` in protocol.rs. */
@@ -386,6 +555,27 @@ export { CROP_FPS, DEFAULT_CROP_FPS, DEFAULT_TILE_FPS, TILE_FPS };
 export const ackSchema = z.object({ upToSeq: countSchema }) satisfies z.ZodType<Ack>;
 same<Mutual<z.infer<typeof ackSchema>, Ack>>();
 
+export const kindThresholdsSchema = z.object({
+  bark: scoreSchema,
+  howl: scoreSchema,
+  whine: scoreSchema,
+  growl: scoreSchema,
+}) satisfies z.ZodType<KindThresholds>;
+same<Mutual<z.infer<typeof kindThresholdsSchema>, KindThresholds>>();
+
+export const audioSettingsSchema = z.object({
+  enabled: z.boolean(),
+  thresholds: kindThresholdsSchema,
+  kinds: z.array(barkKindSchema).min(1).max(4),
+  gateDbfs: z.number().min(-100).max(0),
+  openWindows: u32Schema.min(1),
+  openOf: u32Schema.min(1),
+  closeQuietMs: u32Schema,
+  mergeGapMs: u32Schema,
+  maxEpisodeMs: u32Schema.min(1),
+}) satisfies z.ZodType<AudioSettings>;
+same<Mutual<z.infer<typeof audioSettingsSchema>, AudioSettings>>();
+
 export const detectionSettingsSchema = z
   .object({
     classes: z.array(trackClassSchema),
@@ -397,6 +587,7 @@ export const detectionSettingsSchema = z
     activeFps: z.number().positive().max(10),
     tileFps: z.number().refine((fps) => TILE_FPS.includes(fps), "must be 0, 0.5, 1 or 2"),
     cropFps: z.number().refine((fps) => CROP_FPS.includes(fps), "must be 2, 2.5 or 5"),
+    audio: audioSettingsSchema,
     spoolMaxMb: u32Schema.min(1),
     spoolMaxAgeDays: u32Schema.min(1),
   })
@@ -432,6 +623,8 @@ export const cameraConfigSchema = z.object({
   inputUrl: z.string().startsWith("rtsp://"),
   /** null: Node gates the main stream pass off (the recorder is not steadily on main). */
   mainInputUrl: z.string().startsWith("rtsp://").nullable(),
+  /** null: no audio now (the recorder is not steadily recording, or audio is off). */
+  audioInputUrl: z.string().startsWith("rtsp://").nullable(),
   enabled: z.boolean(),
   paused: z.boolean(),
   pose: cameraPoseSchema,

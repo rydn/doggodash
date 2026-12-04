@@ -16,6 +16,7 @@
 //!    exited), then start a new one to resume.
 
 pub mod args;
+pub mod audio;
 pub mod clock;
 pub mod frame;
 pub mod reader;
@@ -24,6 +25,10 @@ pub mod stderr;
 pub mod supervise;
 
 pub use args::{CommandSpec, HwAccel, Input, ffmpeg_command, main_canvas_command, output_command};
+pub use audio::{
+    AUDIO_RATE, AudioClock, AudioIngest, AudioIngestConfig, AudioStats, CHUNK_SAMPLES, PcmChunk,
+    audio_command,
+};
 pub use frame::{Frame, MAIN_CANVAS, Mailbox, OutputSpec, SUB_OUTPUT, Wakeup};
 pub use reader::StatsSnapshot;
 pub use sampler::{SamplerConfig, SamplerControl};

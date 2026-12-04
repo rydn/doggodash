@@ -25,7 +25,7 @@ and writes the results outside the repo.
 | `newsyslog.d/doggodash.conf.template` | rotation of the log files, 10 MB x 5 |
 
 Defaults: data dir `~/Library/Application Support/DoggoDash` (database, backups, `run/`,
-exports, `bin/go2rtc`, `bin/dd-daemon`, `models/rfdetr-n.onnx`, `analytics/` with the daemon's
+exports, `bin/go2rtc`, `bin/dd-daemon`, `models/rfdetr-n.onnx`, `models/yamnet.onnx`, `analytics/` with the daemon's
 spool and CoreML cache, `thumbnails/`), log dir `~/Library/Logs/DoggoDash`. The log dir is
 separate because newsyslog cannot handle file names with spaces. Pass `--data-dir` /
 `--log-dir` to change them; the data dir must match `data_dir` in the server config.
@@ -44,6 +44,10 @@ separate because newsyslog cannot handle file names with spaces. Pass `--data-di
 4. **Model**: the RF-DETR N file `models/rfdetr-n.onnx` is gitignored. Export it with the
    command in `models/MODELS.md`, or copy it from another machine (into `models/`, or anywhere
    and pass `--model FILE` in step 6). Its sha256 must be the one in `models/MODELS.md`.
+   For bark detection also export the YAMNet model `models/yamnet.onnx`
+   (`uv run --project tools/export-yamnet python tools/export-yamnet/export.py`, see
+   `models/MODELS.md`), or copy it in and pass `--audio-model FILE`. It is optional: without
+   it everything else installs and runs, and bark detection stays off (audio `no_model`).
 5. **Config**: copy `config/server.example.yaml` to `config/server.local.yaml` and
    `config/cameras.example.yaml` to `config/cameras.local.yaml`, fill them in, then
    `chmod 600 config/*.local.yaml`. Both are gitignored; the server refuses a cameras file
@@ -52,7 +56,8 @@ separate because newsyslog cannot handle file names with spaces. Pass `--data-di
    checks Node 26, the config file modes and the model's sha256 (before building anything),
    runs `pnpm install --frozen-lockfile`, the web and server builds and
    `cargo build --release --locked -p dd-daemon`, then installs `<data dir>/bin/dd-daemon` and
-   `<data dir>/models/rfdetr-n.onnx` (see [Vision daemon](#vision-daemon-dd-daemon)). It
+   `<data dir>/models/rfdetr-n.onnx`, plus `<data dir>/models/yamnet.onnx` when there is one
+   (see [Vision daemon](#vision-daemon-dd-daemon)). It
    renders everything into `<data dir>/deploy/`, copies the plists to `~/Library/LaunchAgents/`
    and loads them with `launchctl bootstrap gui/<uid>`. With `--newsyslog` it installs the
    rotation file into `/etc/newsyslog.d/` with sudo; without it it prints the command.
@@ -109,6 +114,18 @@ dies, the daemon notices within a second and exits.
   Both files are copied next to their destination and renamed into place, so a running daemon
   keeps its old files until the reload restarts it. If the server config points
   `analytics.binary` or `analytics.model` elsewhere, keep those files up to date yourself.
+- **Bark detection (phase 3)**: the daemon also listens to each camera's audio, on the go2rtc
+  stream the recorder already holds (`?audio`, so no extra camera session), and scores it with
+  YAMNet on the CPU. `install.sh` installs `models/yamnet.onnx` (or `--audio-model FILE`) as
+  `<data dir>/models/yamnet.onnx` (0644), the default `analytics.audio_model`, the same way as
+  the RF-DETR model: the sha256 must be `YAMNET_SHA256` (`models/MODELS.md`, and
+  `audio_model_sha256` in the example config), a mismatch is refused before the build, and an
+  installed file with the right hash needs no source. Unlike RF-DETR it is optional: when it is
+  missing `install.sh` warns and goes on, and the health page shows each camera's audio as
+  `no_model` until it is installed (re-run `install.sh`). `--audio-model` makes a missing file
+  an error. For two cameras the audio path costs about 2–3 % of one core, mostly the two ffmpeg
+  audio readers; YAMNet runs only on windows that pass the energy/flux gate (Phase 3 status in
+  `docs/implementation_plan.md`).
 - **Linkage**: only the binary is installed, so `install.sh` refuses a build that loads a
   library macOS does not ship (`otool -L`). The release build links ONNX Runtime statically
   (ort's `download-binaries` feature): `otool -L` lists only `/usr/lib` libraries and the
@@ -131,7 +148,8 @@ dies, the daemon notices within a second and exits.
 - **Logs**: the daemon's output is in `server.log`, tagged `"child":"dd-daemon"`.
 - **Health page, Analytics card**: `degraded` means the binary or the model is missing (run
   `install.sh`); `error` with `model hash mismatch` means another model file is in place
-  (reinstall it). A daemon from another commit than the server may speak another protocol
+  (reinstall it). A camera's audio `no_model` means the YAMNet file is missing or has another
+  sha256 (the reason says which); vision keeps running. A daemon from another commit than the server may speak another protocol
   version and is refused; `install.sh` always installs both from the same checkout.
 
 ## Upgrade
@@ -177,7 +195,8 @@ are.
 
 `deploy/test.sh` (needs `brew install shellcheck`) runs shellcheck, renders every template into
 a temp dir with awkward paths and checks the output with `plutil -lint`. It checks that the
-model hash is the same in `packages/shared`, `models/MODELS.md` and the example config, that a
+RF-DETR and YAMNet model hashes are the same in `packages/shared`, `models/MODELS.md` and the
+example config, that the YAMNet model is optional (a warning) unless `--audio-model` names it, that a
 model with another sha256 is refused and leaves nothing behind, that installs rename a new file
 into place and are idempotent, and that the linkage check refuses non-system libraries (and
 passes `target/release/dd-daemon` when it is built). Then it checks that a tampered go2rtc

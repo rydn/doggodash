@@ -305,6 +305,41 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 
 **Exit:** bark episodes per hour match the user's manual count within an agreed tolerance on a held-out day.
 
+**Phase 3 status (2026-12-04): bark detection implemented and tested on synthetic audio; the user's labelled sample and the exit criterion open**
+- Built:
+  - `crates/dd-audio`: YAMNet's front end in Rust (realfft in f64, 64 HTK mel bands 125–7500 Hz, 0.96 s patches every 0.48 s); an energy and spectral-flux gate over a rolling 60 s noise floor; an onset detector for bark counts; YAMNet through `ort` (one CPU-only session); an optional per-kind logistic head on YAMNet's embeddings; the episode builder (3 of 5 windows to open, 4 s quiet and a 5 s merge gap to close, 30 min cap with continuations).
+  - `dd-daemon` reads each camera's audio from go2rtc as `?audio` on the stream the recorder has held for 30 s (main, or sub while degraded), so it adds no camera session. One `dd-audio` thread serves all cameras with batched inference. Protocol v3 adds spooled `audio.state`, `bark.start` and `bark.end`.
+  - Node: `bark_episodes`, `audio_labels`, `audio_label_spans` and `audio_coverage` (migration `0002_audio`); attribution to dog tracks (visible, other_camera or unattributed) and cross-camera duplicates; talk-back ends an open episode as `paused`; label spans keep their footage; routes for episodes, waveforms, labels, the per-hour evaluation and the dataset export.
+  - Web: a Barks tab with an episode drawer in Events, a bark lane on the timeline, the labelling page `/audio/label` with the evaluation panel, and audio in the health card, settings and per-camera overrides.
+  - Tools: `tools/export-yamnet` (pinned and deterministic; sha256 in `models/MODELS.md`), `tools/audio-reference` (a numpy reference and 13 synthetic fixtures, checked in CI), `tools/bark-head` (the head trainer), the `bark-replay` CLI for threshold sweeps, and the fake camera's `--audio barks` scene. `deploy/install.sh` installs `yamnet.onnx`, sha256 checked. It is optional: without it audio shows `no_model`.
+- Changed from the plan above:
+  - The pipeline came first, not the labelled sample. The labelling page is how the user's sample gets made. Until then the thresholds are defaults (bark 0.35, others 0.3).
+  - EfficientAT mn10_as is deferred. It would sit behind the same tagger trait.
+  - No clips are saved. An episode stores an 8 s clip window that plays from the continuous recordings, and the clip export saves it.
+  - Bark episodes do not extend retention by default (`protectBarkFootage` off); attributed barks are covered by their dog track's 90 days.
+  - The fake camera's bark scene repeats every 44 s, the dog-walk cycle, not every 60 s.
+- Measured (dev Mac, synthetic audio only):
+  - Parity: the Rust log-mel matches the numpy reference within 2e-4 on every fixture. YAMNet's ONNX export matches the Keras model within 7.8e-5. The Rust YAMNet scores match the reference within 2e-3.
+  - `audio.int.test.ts` (two fake cameras, real `dd-daemon`, tone tagger):
+    - every 44 s cycle gives exactly 2 episodes per camera, with bark counts 6 and 3 (exact in both cycles);
+    - bout A is `visible` on the dog's camera and `other_camera` on the other; bout B is `unattributed`;
+    - one episode of each cross-camera pair is marked as the other's duplicate;
+    - a talk-back pause ends the open episode as `paused`, and listening resumes after it;
+    - the audio follows the recorder to the sub stream while it is degraded, and back again;
+    - no camera ever had more than its 2 sessions.
+  - Real YAMNet on the same scene: inference p95 3–8 ms per call (two runs), the gate open for 13–15 % of windows, and no episode in two cycles.
+  - CPU for two cameras, from two runs that each switched audio on and off twice for 44 s each:
+    - the two ffmpeg audio readers use 2.4–2.7 % of one core;
+    - the daemon's own audio work is within the noise of the vision load (−0.6 % and +0.5 %);
+    - the whole audio path is therefore about 2–3 % of one core, at the 3 % budget, and most of it is ffmpeg;
+    - even with every window passing the gate, inference would add at most 1.6–3.4 %.
+- Open:
+  - The user's labelled sample: complete label spans on `/audio/label`, with one whole day held out. Then the exit criterion, measured with `/api/audio/evaluation`.
+  - The tolerance (default per hour: max(1, 20 % of the manual count)) and `protectBarkFootage` (default off) are the user's decisions.
+  - YAMNet does not hear the synthetic barks as dogs: every kind score on the fixtures is ≤ 0.013, and the marker bursts raise no episode. Real detection quality stays unmeasured until real barks are labelled. The planned fix for the 8 kHz camera audio is a head trained on the user's labels.
+  - The attribution window: its 5 s default joins any bark within 5 s of a dog track. The integration scene uses 1 s, because its "dog absent" bout is only 2 s after the dog leaves.
+  - A soak on the real cameras (audio CPU, PTZ motor noise, the talk-back voice) and on the Mac mini.
+
 ### Phase 4: Dog identity and activity (about 3–4 weeks)
 
 - **Identity gallery:**

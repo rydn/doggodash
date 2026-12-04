@@ -136,14 +136,7 @@ describe("HTTP platform", () => {
   });
 
   it("registers every contract route, and only the public ones skip auth", async () => {
-    // Phase 2: the analytics contracts land before the server's analytics routes. They are
-    // skipped until the first one is registered; from then on every one of them is required.
-    const analyticsPending = !(Object.values(apiRoutes.analytics) as RouteContract[]).some((c) =>
-      app.hasRoute({ method: c.method === "WS" ? "GET" : c.method, url: c.path }),
-    );
-    const all = Object.entries(apiRoutes)
-      .filter(([area]) => !(analyticsPending && area === "analytics"))
-      .flatMap(([, area]) => Object.values(area) as RouteContract[]);
+    const all = Object.values(apiRoutes).flatMap((area) => Object.values(area) as RouteContract[]);
     for (const contract of all) {
       const method = contract.method === "WS" ? "GET" : contract.method;
       const url = contract.path

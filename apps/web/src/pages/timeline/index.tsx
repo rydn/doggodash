@@ -1,18 +1,26 @@
 // Recorded footage of one camera: day picker, canvas scrubber over the day (zoom to one hour)
-// with the analytics marker lane, player (HLS VOD around the chosen time), +/-10 s, previous /
+// with the analytics marker lane and the bark lane, player (HLS VOD around the chosen time), +/-10 s, previous /
 // next event, speed, and clip export.
-import { apiPath, apiRoutes, type DetectionClass } from "@doggodash/shared/api";
+import { apiPath, apiRoutes, type BarkKind, type DetectionClass } from "@doggodash/shared/api";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { cameraQuery } from "../../api/queries.js";
+import { BARK_KIND_COLORS, BARK_KIND_LABELS } from "../audio-label/labels.js";
 import { CLASS_COLORS, CLASS_LABELS } from "../events/labels.js";
 import { PlaybackPlayer, type SeekRequest } from "./PlaybackPlayer.js";
 import type { PlaybackStatus } from "./playback-source.js";
-import { clipStatusQuery, markersQuery, recordingDaysQuery, timelineQuery } from "./queries.js";
+import {
+  barkMarkersQuery,
+  clipStatusQuery,
+  markersQuery,
+  recordingDaysQuery,
+  timelineQuery,
+} from "./queries.js";
 import { Scrubber } from "./Scrubber.js";
 import styles from "./Timeline.module.css";
+import { barkKindsPresent, barkSeekMs } from "./timeline-bark-math.js";
 import {
   adjacentMarker,
   clipRange,
@@ -35,6 +43,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const timeline = useQuery(timelineQuery(cameraId, bounds));
   const days = useQuery(recordingDaysQuery(cameraId));
   const markers = useQuery(markersQuery(cameraId, bounds));
+  const barks = useQuery(barkMarkersQuery(cameraId, bounds));
 
   const [zoomed, setZoomed] = useState(false);
   const [playheadMs, setPlayheadMs] = useState<number | null>(t ?? null);
@@ -55,6 +64,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const markerClasses = [...MARKER_CLASS_ORDER]
     .reverse()
     .filter((c) => trackMarkers.some((m) => m.class === c));
+  const barkKinds = barkKindsPresent(barks.data?.episodes ?? []);
   const prevEvent = adjacentMarker(trackMarkers, playheadMs, -1, bounds, nowMs);
   const nextEvent = adjacentMarker(trackMarkers, playheadMs, 1, bounds, nowMs);
 
@@ -136,10 +146,15 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         markers={markers.data ?? null}
         nowMs={nowMs}
         onMarker={(block) => goTo(markerSeekMs(block.startMs, bounds))}
+        barks={barks.data ?? null}
+        onBark={(block) => goTo(barkSeekMs(block.startMs, bounds))}
       />
-      <Legend classes={markerClasses} />
+      <Legend classes={markerClasses} barkKinds={barkKinds} />
       {markers.isError && (
         <p className={styles["muted"]}>Events could not be loaded: {errorMessage(markers.error)}</p>
+      )}
+      {barks.isError && (
+        <p className={styles["muted"]}>Barks could not be loaded: {errorMessage(barks.error)}</p>
       )}
       {timeline.isSuccess && segments.length === 0 && (
         <p className={styles["muted"]}>Nothing recorded on this day.</p>
@@ -280,7 +295,13 @@ const NOT_ANALYSED_SWATCH = {
   border: "1px solid var(--text-muted)",
 };
 
-function Legend({ classes }: { classes: readonly DetectionClass[] }) {
+function Legend({
+  classes,
+  barkKinds,
+}: {
+  classes: readonly DetectionClass[];
+  barkKinds: readonly BarkKind[];
+}) {
   return (
     <ul className={styles["legend"]} aria-label="Legend">
       <li>
@@ -299,6 +320,14 @@ function Legend({ classes }: { classes: readonly DetectionClass[] }) {
       ))}
       <li>
         <i style={NOT_ANALYSED_SWATCH} /> Not analysed
+      </li>
+      {barkKinds.map((k) => (
+        <li key={k}>
+          <i style={{ background: BARK_KIND_COLORS[k] }} /> {BARK_KIND_LABELS[k]}
+        </li>
+      ))}
+      <li>
+        <i style={NOT_ANALYSED_SWATCH} /> Not listened to (bark lane)
       </li>
     </ul>
   );

@@ -1,12 +1,18 @@
-// Analytics section of the settings form: what is detected, how sure the detector must be, and
-// how long events and the footage around them are kept. Also the class checkboxes the camera
-// page reuses for per-camera overrides and zones.
+// Analytics section of the settings form: what is detected, how sure the detector must be, how
+// long events and the footage around them are kept, and bark detection (thresholds per kind,
+// energy gate, attribution window). Also the class checkboxes the camera page reuses for
+// per-camera overrides and zones.
 import {
   type AnalyticsSettings,
   type AnalyticsSettingsPatch,
+  type AudioSettings,
+  type AudioSettingsPatch,
   analyticsSettingsSchema,
+  BARK_KINDS,
+  type BarkKind,
   DETECTION_CLASSES,
   type DetectionClass,
+  type KindThresholdsPatch,
 } from "@doggodash/shared/api";
 import common from "../storage/Storage.module.css";
 import styles from "./Settings.module.css";
@@ -53,6 +59,40 @@ const NUMBER_KEYS = [
   "spoolMaxMb",
 ] as const;
 
+/** Bark kind names in the settings and on the camera page. */
+export const BARK_KIND_NAMES: Record<BarkKind, string> = {
+  bark: "Bark",
+  howl: "Howl",
+  whine: "Whine",
+  growl: "Growl",
+};
+
+const AUDIO_NUMBER_KEYS = ["gateDbfs", "attributionWindowS"] as const;
+
+/** The audio fields of `next` that differ from `current` (thresholds per kind), or null. */
+export function audioPatch(current: AudioSettings, next: AudioSettings): AudioSettingsPatch | null {
+  const patch: AudioSettingsPatch = {};
+  if (next.enabled !== current.enabled) patch.enabled = next.enabled;
+  if (next.protectBarkFootage !== current.protectBarkFootage) {
+    patch.protectBarkFootage = next.protectBarkFootage;
+  }
+  const sameKinds =
+    current.kinds.length === next.kinds.length &&
+    current.kinds.every((k, i) => next.kinds[i] === k);
+  if (!sameKinds) patch.kinds = next.kinds;
+  for (const key of AUDIO_NUMBER_KEYS) {
+    if (!Object.is(current[key], next[key])) patch[key] = next[key];
+  }
+  const thresholds: KindThresholdsPatch = {};
+  for (const kind of BARK_KINDS) {
+    if (!Object.is(current.thresholds[kind], next.thresholds[kind])) {
+      thresholds[kind] = next.thresholds[kind];
+    }
+  }
+  if (Object.keys(thresholds).length > 0) patch.thresholds = thresholds;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
 /** The analytics fields of `next` that differ from `current`, or null. */
 export function analyticsPatch(
   current: AnalyticsSettings,
@@ -66,12 +106,15 @@ export function analyticsPatch(
   for (const key of NUMBER_KEYS) {
     if (!Object.is(current[key], next[key])) patch[key] = next[key];
   }
+  const audio = audioPatch(current.audio, next.audio);
+  if (audio) patch.audio = audio;
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
 /** Why the analytics settings cannot be saved, or null. */
 export function analyticsProblem(a: AnalyticsSettings): string | null {
   if (a.classes.length === 0) return "Pick at least one kind of animal or person to detect.";
+  if (a.audio.kinds.length === 0) return "Pick at least one kind of bark to listen for.";
   if (!analyticsSettingsSchema.safeParse(a).success) {
     return "Some analytics values are empty or out of range.";
   }
@@ -209,6 +252,116 @@ export function AnalyticsFields({
       <p className={common["muted"]}>
         Recordings around events of the chosen kinds outlive the normal retention. The free-space
         guard can still delete them when the disk is nearly full.
+      </p>
+
+      <AudioFields value={value.audio} onChange={(audio) => set("audio", audio)} />
+    </>
+  );
+}
+
+/** A number input's value: NaN for an empty field (the form then reports a problem). */
+const typed = (text: string) => (text === "" ? Number.NaN : Number(text));
+const shown = (n: number) => (Number.isFinite(n) ? n : "");
+
+function AudioFields({
+  value,
+  onChange,
+}: {
+  value: AudioSettings;
+  onChange: (next: AudioSettings) => void;
+}) {
+  const set = <K extends keyof AudioSettings>(key: K, v: AudioSettings[K]) =>
+    onChange({ ...value, [key]: v });
+  const toggleKind = (kind: BarkKind, on: boolean) => {
+    const kinds = new Set(value.kinds);
+    if (on) kinds.add(kind);
+    else kinds.delete(kind);
+    set(
+      "kinds",
+      BARK_KINDS.filter((k) => kinds.has(k)),
+    );
+  };
+
+  return (
+    <>
+      <h2>Bark detection</h2>
+      <label>
+        <input
+          type="checkbox"
+          checked={value.enabled}
+          onChange={(e) => set("enabled", e.target.checked)}
+        />{" "}
+        Listen for barks on the cameras&apos; microphones
+      </label>
+      <fieldset className={styles["classes"]} disabled={!value.enabled}>
+        <legend>Report</legend>
+        {BARK_KINDS.map((kind) => (
+          <label key={kind}>
+            <input
+              type="checkbox"
+              checked={value.kinds.includes(kind)}
+              onChange={(e) => toggleKind(kind, e.target.checked)}
+            />{" "}
+            {BARK_KIND_NAMES[kind]}
+          </label>
+        ))}
+      </fieldset>
+      <div className={styles["fields"]}>
+        {BARK_KINDS.map((kind) => (
+          <label key={kind}>
+            {BARK_KIND_NAMES[kind]} threshold (0.05-0.99)
+            <input
+              type="number"
+              min={0.05}
+              max={0.99}
+              step={0.01}
+              required
+              disabled={!value.enabled}
+              value={shown(value.thresholds[kind])}
+              onChange={(e) =>
+                set("thresholds", { ...value.thresholds, [kind]: typed(e.target.value) })
+              }
+            />
+          </label>
+        ))}
+        <label>
+          Ignore sounds quieter than (dBFS)
+          <input
+            type="number"
+            min={-90}
+            max={-10}
+            step={1}
+            required
+            disabled={!value.enabled}
+            value={shown(value.gateDbfs)}
+            onChange={(e) => set("gateDbfs", typed(e.target.value))}
+          />
+        </label>
+        <label>
+          Match barks to dog tracks within (seconds)
+          <input
+            type="number"
+            min={1}
+            max={30}
+            step={1}
+            required
+            disabled={!value.enabled}
+            value={shown(value.attributionWindowS)}
+            onChange={(e) => set("attributionWindowS", typed(e.target.value))}
+          />
+        </label>
+      </div>
+      <label>
+        <input
+          type="checkbox"
+          checked={value.protectBarkFootage}
+          onChange={(e) => set("protectBarkFootage", e.target.checked)}
+        />{" "}
+        Keep footage around barks as long as event footage
+      </label>
+      <p className={common["muted"]}>
+        A higher threshold reports fewer, surer barks. Quiet sounds below the gate are not analysed
+        at all. A bark is credited to a dog the cameras saw within the match window.
       </p>
     </>
   );

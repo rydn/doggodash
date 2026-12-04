@@ -45,6 +45,9 @@ export const ALLOWED_CLIENT_RANGES: Readonly<Record<AllowedClient, readonly stri
 /** sha256 of models/rfdetr-n.onnx, RF-DETR N (models/MODELS.md); the default analytics.model_sha256. */
 export const RFDETR_N_SHA256 = "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633fb9fc1dd81db1334";
 
+/** sha256 of models/yamnet.onnx (models/MODELS.md); the default analytics.audio_model_sha256. */
+export const YAMNET_SHA256 = "22e2ca3fc62e6de923f748e2a5828e3d5bd0efc9082a191d77d04d14ffa0cfd0";
+
 const AUDIO_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000];
 /** ffmpeg decodes at 10 fps; the daemon analyses every frame, or every 2nd, 4th or 5th. */
 const ANALYTICS_FPS = [2, 2.5, 5, 10];
@@ -104,6 +107,9 @@ const pathValue = z
 
 /** An executable: a bare name (looked up in PATH) or a path like any other. */
 const executable = pathValue;
+
+/** A model file's hash: the daemon refuses a file with another one. */
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex digits");
 
 const listenAddress = z.string().refine((v) => {
   const hp = splitHostPort(v);
@@ -197,10 +203,7 @@ export const serverConfigSchema = z
         /** Defaults to <data_dir>/models/rfdetr-n.onnx. */
         model: pathValue.optional(),
         /** The daemon refuses a model file with another hash. */
-        model_sha256: z
-          .string()
-          .regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex digits")
-          .default(RFDETR_N_SHA256),
+        model_sha256: sha256.default(RFDETR_N_SHA256),
         /** auto: CPU first, CoreML swapped in once compiled (macOS); cpu: never CoreML. */
         execution_provider: z.enum(["auto", "coreml", "cpu"]).default("auto"),
         /** Decoding the 640x360 substream in software costs little; videotoolbox to compare. */
@@ -218,6 +221,19 @@ export const serverConfigSchema = z
         main_hwaccel: z.enum(["none", "videotoolbox"]).default("videotoolbox"),
         /** The main stream pass normally needs CoreML; true also runs it on the CPU (tests). */
         main_on_cpu: z.boolean().default(false),
+        /**
+         * Bark detection: yamnet scores audio with the model file below; tone hears only the
+         * fake camera's synthetic barks (a marker tone at audio_marker_hz; tests).
+         */
+        audio_tagger: z.enum(["yamnet", "tone"]).default("yamnet"),
+        /** Defaults to <data_dir>/models/yamnet.onnx. A missing file: audio state no_model. */
+        audio_model: pathValue.optional(),
+        audio_model_sha256: sha256.default(YAMNET_SHA256),
+        /** Optional bark head trained with tools/bark-head (JSON); set with its sha256. */
+        audio_head: pathValue.nullable().default(null),
+        audio_head_sha256: sha256.nullable().default(null),
+        /** The tone tagger's marker frequency. */
+        audio_marker_hz: z.number().min(100).max(7000).default(1000),
       })
       .prefault({}),
     health: z
@@ -273,6 +289,13 @@ export const serverConfigSchema = z
         message: "ntfy_url and ntfy_topic must be set together",
       });
     }
+    if ((config.analytics.audio_head === null) !== (config.analytics.audio_head_sha256 === null)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["analytics", "audio_head"],
+        message: "audio_head and audio_head_sha256 must be set together",
+      });
+    }
     if (config.analytics.active_fps < config.analytics.idle_fps) {
       ctx.addIssue({
         code: "custom",
@@ -286,11 +309,11 @@ type RawServerConfig = z.output<typeof serverConfigSchema>;
 
 /**
  * Validated server config with every path absolute (~ expanded) and go2rtc.binary,
- * analytics.binary and analytics.model filled in.
+ * analytics.binary, analytics.model and analytics.audio_model filled in.
  */
 export type ServerConfig = RawServerConfig & {
   go2rtc: RawServerConfig["go2rtc"] & { binary: string };
-  analytics: RawServerConfig["analytics"] & { binary: string; model: string };
+  analytics: RawServerConfig["analytics"] & { binary: string; model: string; audio_model: string };
 };
 
 export class ServerConfigError extends Error {
@@ -383,6 +406,11 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
         config.analytics.model === undefined
           ? join(dataDir, "models", "rfdetr-n.onnx")
           : path(config.analytics.model),
+      audio_model:
+        config.analytics.audio_model === undefined
+          ? join(dataDir, "models", "yamnet.onnx")
+          : path(config.analytics.audio_model),
+      audio_head: config.analytics.audio_head === null ? null : path(config.analytics.audio_head),
     },
   };
 }

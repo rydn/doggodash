@@ -66,6 +66,28 @@ Copyrighted False). It is the photo phase 0's inference bench used (RF-DETR N: d
 `apps/server/test/integration/analytics.int.test.ts` (`RUN_INT=1`) runs the server with the real
 dd-daemon and model against both scenes with `--max-sessions 2`.
 
+## Bark scene
+
+```sh
+pnpm fake-camera --light --scene dog-walk --audio barks   # --audio works with or without a scene
+```
+
+`--audio barks` (`src/audio-scenes.ts`) replaces both cameras' sine with synthetic marker bursts
+(1 kHz + 2 kHz, 150 ms, 8 ms ramps: the daemon's tone tagger signal) over -60 dBFS noise. The
+schedule is wall-clock aligned and shares the dog-walk cycle (44 s, Unix seconds mod 44), so it
+lines up with the dog phases (`BARK_SCENE`, `expectedBarkEpisodes()`):
+
+| Seconds | Audio | Dog |
+| --- | --- | --- |
+| 10.0-13.15 | bout A: 6 bursts, 0.6 s apart | resting in view |
+| 36.0-37.35 | bout B: 3 bursts, 0.6 s apart | absent |
+| otherwise | noise only | |
+
+With a gate hold of 3 s a correct pipeline reports two episodes per cycle: A with 6 barks
+(attributed to the dog track), B with 3 (unattributed). The gate is a per-frame `volume`
+expression on a pts shifted to Unix time, like the video's RTCSTART shift. No recordings
+anywhere: the audio is generated.
+
 ## How it is built
 
 A second go2rtc (the pinned binary, loopback, no WebRTC) runs the `exec:` ffmpeg sources on

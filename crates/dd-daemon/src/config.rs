@@ -91,7 +91,73 @@ pub struct DaemonConfig {
     /// ONNX Runtime intra-op threads (not written by Node yet; defaults to 2).
     #[serde(default)]
     pub intra_threads: Option<usize>,
+    /// Bark detection's tagger; absent means no audio at all (`audio: null` in health, no
+    /// `audio.state`, `Hello.audioModel` null).
+    #[serde(default)]
+    pub audio: Option<AudioDaemonConfig>,
     pub runtime: ConfigUpdate,
+}
+
+/// ONNX Runtime intra-op threads of the audio tagger when the file does not say.
+pub const DEFAULT_AUDIO_INTRA_THREADS: usize = 1;
+
+/// The `audio` block: which tagger scores the camera audio, and the optional bark head.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDaemonConfig {
+    pub tagger: TaggerConfig,
+    #[serde(default)]
+    pub head: Option<ModelConfig>,
+    /// ONNX Runtime intra-op threads of the tagger (defaults to 1).
+    #[serde(default)]
+    pub intra_threads: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TaggerConfig {
+    /// `YAMNet` (`models/yamnet.onnx`), refused unless its sha256 matches.
+    Yamnet { path: PathBuf, sha256: String },
+    /// The deterministic test fake that scores a marker frequency (fake camera, tests).
+    Tone { marker_hz: f32 },
+}
+
+impl AudioDaemonConfig {
+    /// Checks the block. An invalid block does not refuse the whole config: the daemon runs
+    /// without audio and reports `no_model` with this error.
+    pub fn validate(&self) -> Result<(), String> {
+        match &self.tagger {
+            TaggerConfig::Yamnet { sha256, .. } if !is_sha256(sha256) => {
+                return Err("audio.tagger.sha256 must be 64 lowercase hex characters".to_owned());
+            }
+            TaggerConfig::Tone { marker_hz } if !(100.0..=7000.0).contains(marker_hz) => {
+                return Err("audio.tagger.markerHz must be 100..7000".to_owned());
+            }
+            _ => {}
+        }
+        if self.head.as_ref().is_some_and(|h| !is_sha256(&h.sha256)) {
+            return Err("audio.head.sha256 must be 64 lowercase hex characters".to_owned());
+        }
+        if self.intra_threads.is_some_and(|n| n == 0 || n > 64) {
+            return Err("audio.intraThreads must be 1..64".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn intra_threads(&self) -> usize {
+        self.intra_threads.unwrap_or(DEFAULT_AUDIO_INTRA_THREADS)
+    }
+}
+
+/// 64 lowercase hex characters.
+pub fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 const fn default_main_hwaccel() -> HwAccel {
@@ -145,12 +211,7 @@ impl DaemonConfig {
         if self.listen.host != "127.0.0.1" {
             return invalid("listen.host must be 127.0.0.1".to_owned());
         }
-        let sha = &self.model.sha256;
-        if sha.len() != 64
-            || !sha
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !is_sha256(&self.model.sha256) {
             return invalid("model.sha256 must be 64 lowercase hex characters".to_owned());
         }
         if self.intra_threads.is_some_and(|n| n > 64) {
@@ -272,7 +333,7 @@ mod tests {
 
     pub(crate) const SAMPLE: &str = r#"{
       "version": 1,
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "listen": { "host": "127.0.0.1", "port": 1986 },
       "model": { "path": "/data/models/rfdetr-n.onnx", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
       "ep": "auto",
@@ -284,11 +345,15 @@ mod tests {
       "runtime": {
         "rev": 3,
         "settings": { "classes": ["dog", "cat", "person", "bird"], "minScore": 0.5, "threshold": 0.7,
-          "minArea": 0.0004, "maxArea": 0.6, "idleFps": 5, "activeFps": 10, "tileFps": 1, "cropFps": 5, "spoolMaxMb": 256, "spoolMaxAgeDays": 7 },
+          "minArea": 0.0004, "maxArea": 0.6, "idleFps": 5, "activeFps": 10, "tileFps": 1, "cropFps": 5,
+          "audio": { "enabled": true, "thresholds": { "bark": 0.35, "howl": 0.3, "whine": 0.3, "growl": 0.3 },
+            "kinds": ["bark", "howl", "whine", "growl"], "gateDbfs": -50, "openWindows": 3, "openOf": 5,
+            "closeQuietMs": 4000, "mergeGapMs": 5000, "maxEpisodeMs": 1800000 },
+          "spoolMaxMb": 256, "spoolMaxAgeDays": 7 },
         "zones": [ { "zoneId": 4, "cameraId": "garden", "presetId": null, "kind": "include",
           "polygon": [[0, 0], [1, 0], [1, 1]], "inertia": 3, "classes": ["dog"] } ],
         "cameras": [ { "cameraId": "garden", "inputUrl": "rtsp://127.0.0.1:8554/garden_sub?video",
-          "mainInputUrl": null, "enabled": true, "paused": false, "pose": { "moving": false, "presetId": null, "poseEpoch": 0 },
+          "mainInputUrl": null, "audioInputUrl": null, "enabled": true, "paused": false, "pose": { "moving": false, "presetId": null, "poseEpoch": 0 },
           "detection": null } ]
       }
     }"#;
@@ -367,6 +432,52 @@ mod tests {
         let c: DaemonConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(c.main_hwaccel, HwAccel::None);
         assert!(c.main_on_cpu);
+    }
+
+    #[test]
+    fn audio_block_is_optional_and_validated() {
+        let c: DaemonConfig = serde_json::from_str(SAMPLE).unwrap();
+        assert_eq!(c.audio, None);
+        let text = SAMPLE.replace(
+            r#""spoolDir": "/data/analytics/spool","#,
+            r#""spoolDir": "/data/analytics/spool",
+              "audio": { "tagger": { "kind": "yamnet", "path": "/data/models/yamnet.onnx",
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+                "head": null },"#,
+        );
+        let c: DaemonConfig = serde_json::from_str(&text).unwrap();
+        c.validate().unwrap();
+        let audio = c.audio.unwrap();
+        audio.validate().unwrap();
+        assert_eq!(audio.intra_threads(), DEFAULT_AUDIO_INTRA_THREADS);
+        assert!(matches!(audio.tagger, TaggerConfig::Yamnet { .. }));
+
+        let tone: AudioDaemonConfig = serde_json::from_str(
+            r#"{ "tagger": { "kind": "tone", "markerHz": 1000 }, "head": null, "intraThreads": 2 }"#,
+        )
+        .unwrap();
+        assert_eq!(tone.tagger, TaggerConfig::Tone { marker_hz: 1000.0 });
+        assert_eq!(tone.intra_threads(), 2);
+        tone.validate().unwrap();
+
+        let mut bad = tone.clone();
+        bad.tagger = TaggerConfig::Tone { marker_hz: 20.0 };
+        assert!(bad.validate().is_err());
+        let mut bad = tone.clone();
+        bad.tagger = TaggerConfig::Yamnet {
+            path: "/m.onnx".into(),
+            sha256: "ABC".into(),
+        };
+        assert!(bad.validate().is_err());
+        let mut bad = tone.clone();
+        bad.head = Some(ModelConfig {
+            path: "/h.json".into(),
+            sha256: "x".into(),
+        });
+        assert!(bad.validate().is_err());
+        let mut bad = tone;
+        bad.intra_threads = Some(0);
+        assert!(bad.validate().is_err());
     }
 
     #[test]

@@ -1,4 +1,9 @@
-//! Audio analytics: bark detection on the camera audio. Phase 0 stub; phase 2 fills it.
+//! Audio analytics: bark detection on the camera audio.
+
+pub mod analyser;
+pub mod dsp;
+pub mod episode;
+pub mod model;
 
 /// The crate name, so the workspace has something to build and test.
 pub const NAME: &str = env!("CARGO_PKG_NAME");

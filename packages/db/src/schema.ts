@@ -1,4 +1,4 @@
-// Data model (phase 1 NVR + phase 2 analytics). Conventions (docs: packages/db/README.md):
+// Data model (phase 1 NVR + phase 2 analytics + phase 3 audio). Conventions (docs: packages/db/README.md):
 // - every table is STRICT (added to the generated SQL by scripts/strictify.mjs);
 // - column types are only INTEGER / REAL / TEXT / BLOB;
 // - times are INTEGER UTC milliseconds with an `_ms` suffix;
@@ -7,6 +7,7 @@
 // Change this file, then run `pnpm db:generate`; never edit a committed migration.
 import { type SQLWrapper, sql } from "drizzle-orm";
 import {
+  type AnySQLiteColumn,
   check,
   customType,
   index,
@@ -500,5 +501,232 @@ export const analyticsCoverage = sqliteTable(
     index("analytics_coverage_end").on(t.endMs),
     check("analytics_coverage_state", oneOf(t.state, COVERAGE_STATES)),
     check("analytics_coverage_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3: audio and bark detection (design-5). Bark episodes come from dd-daemon (bark.start,
+// bark.end); Node attributes them to dog tracks and marks cross-camera duplicates. audio_labels
+// and audio_label_spans are the user's ground truth for the evaluation: never pruned
+// automatically. audio_coverage records where the daemon listened, like analytics_coverage.
+
+export const BARK_KINDS = ["bark", "howl", "whine", "growl"] as const;
+export const BARK_END_REASONS = [
+  "quiet",
+  "max_duration",
+  "paused",
+  "stream_lost",
+  "disabled",
+  "shutdown",
+  "daemon_restart",
+] as const;
+export const BARK_ATTRIBUTIONS = ["pending", "visible", "other_camera", "unattributed"] as const;
+export const BARK_REVIEWS = ["unreviewed", "confirmed", "corrected", "rejected"] as const;
+export const AUDIO_LABELS = [
+  "bark",
+  "howl",
+  "whine",
+  "growl",
+  "not_dog",
+  "other_dog",
+  "unsure",
+] as const;
+export const AUDIO_LABEL_SOURCES = ["episode", "manual"] as const;
+export const AUDIO_COVERAGE_STATES = [
+  "listening",
+  "paused_talk",
+  "no_stream",
+  "stream_error",
+  "daemon_down",
+  "disabled",
+  "no_model",
+  "error",
+] as const;
+
+/** A label covers at most 10 minutes; a labelled span at most a day; notes at most 500 chars. */
+const AUDIO_LABEL_MAX_MS = 600_000;
+const AUDIO_LABEL_SPAN_MAX_MS = 86_400_000;
+const AUDIO_NOTE_MAX = 500;
+
+/** NULL or a JSON object. */
+const jsonObjectOrNull = (column: SQLWrapper) =>
+  sql`${column} IS NULL OR (json_valid(${column}) AND json_type(${column}) = 'object')`;
+
+export const barkEpisodes = sqliteTable(
+  "bark_episodes",
+  {
+    id: integer("id").primaryKey(),
+    /** The daemon's episode uuid. */
+    uuid: text("uuid").notNull().unique(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    /** Daemon boot that produced the episode; open episodes of an older boot are closed out. */
+    bootId: text("boot_id").notNull(),
+    startMs: integer("start_ms").notNull(),
+    /** NULL while the episode is open (set with end_reason). */
+    endMs: integer("end_ms"),
+    kind: text("kind", { enum: BARK_KINDS }).notNull(),
+    endReason: text("end_reason", { enum: BARK_END_REASONS }),
+    // The columns down to scores are NULL until bark.end.
+    barkCount: integer("bark_count"),
+    windows: integer("windows"),
+    positiveWindows: integer("positive_windows"),
+    peakScore: real("peak_score"),
+    peakMs: integer("peak_ms"),
+    meanScore: real("mean_score"),
+    confidence: real("confidence"),
+    /** JSON KindPeaks {bark, howl, whine, growl, dog}. */
+    peaks: text("peaks"),
+    peakDbfs: real("peak_dbfs"),
+    clipStartMs: integer("clip_start_ms"),
+    clipEndMs: integer("clip_end_ms"),
+    /** JSON WindowScores {hopMs, firstMs, bark[], howl[], whine[], growl[]} (bytes 0..255). */
+    scores: text("scores"),
+    /** The tagger that scored it ("yamnet", "tone"). */
+    tagger: text("tagger").notNull(),
+    headVersion: integer("head_version"),
+    /** The episode this one continues after max_duration. */
+    continuationOfId: integer("continuation_of_id").references(
+      (): AnySQLiteColumn => barkEpisodes.id,
+      { onDelete: "set null" },
+    ),
+    /** Another camera's louder episode of the same sound (skipped by household stats). */
+    duplicateOfId: integer("duplicate_of_id").references((): AnySQLiteColumn => barkEpisodes.id, {
+      onDelete: "set null",
+    }),
+    attribution: text("attribution", { enum: BARK_ATTRIBUTIONS }).notNull().default("pending"),
+    trackId: integer("track_id").references(() => tracks.id, { onDelete: "set null" }),
+    attributionConfidence: real("attribution_confidence"),
+    /** Dog tracks that overlapped the episode when it was attributed. */
+    attributionCandidates: integer("attribution_candidates").notNull().default(0),
+    review: text("review", { enum: BARK_REVIEWS }).notNull().default("unreviewed"),
+    createdMs: integer("created_ms").notNull(),
+  },
+  (t) => [
+    index("bark_episodes_camera_start").on(t.cameraId, t.startMs),
+    index("bark_episodes_start").on(t.startMs),
+    index("bark_episodes_end").on(t.endMs),
+    index("bark_episodes_track").on(t.trackId),
+    index("bark_episodes_open").on(t.cameraId, t.bootId).where(sql`${t.endMs} IS NULL`),
+    // Child-side indexes of the self references, so deleting (pruning) episodes stays cheap.
+    index("bark_episodes_continuation")
+      .on(t.continuationOfId)
+      .where(sql`${t.continuationOfId} IS NOT NULL`),
+    index("bark_episodes_duplicate").on(t.duplicateOfId).where(sql`${t.duplicateOfId} IS NOT NULL`),
+    check("bark_episodes_kind", oneOf(t.kind, BARK_KINDS)),
+    check(
+      "bark_episodes_end_reason",
+      sql`${t.endReason} IS NULL OR ${oneOf(t.endReason, BARK_END_REASONS)}`,
+    ),
+    check(
+      "bark_episodes_end_reason_iff_closed",
+      sql`(${t.endMs} IS NULL) = (${t.endReason} IS NULL)`,
+    ),
+    check("bark_episodes_end_after_start", sql`${t.endMs} IS NULL OR ${t.endMs} >= ${t.startMs}`),
+    check(
+      "bark_episodes_clip",
+      sql`${t.clipStartMs} IS NULL OR ${t.clipEndMs} IS NULL OR ${t.clipEndMs} >= ${t.clipStartMs}`,
+    ),
+    check("bark_episodes_attribution", oneOf(t.attribution, BARK_ATTRIBUTIONS)),
+    check("bark_episodes_review", oneOf(t.review, BARK_REVIEWS)),
+    check(
+      "bark_episodes_scores_unit",
+      sql`(${t.peakScore} IS NULL OR ${unit(t.peakScore)}) AND (${t.meanScore} IS NULL OR ${unit(t.meanScore)}) AND (${t.confidence} IS NULL OR ${unit(t.confidence)}) AND (${t.attributionConfidence} IS NULL OR ${unit(t.attributionConfidence)})`,
+    ),
+    check(
+      "bark_episodes_counts",
+      sql`(${t.barkCount} IS NULL OR ${t.barkCount} >= 0) AND (${t.windows} IS NULL OR ${t.windows} >= 0) AND (${t.positiveWindows} IS NULL OR ${t.positiveWindows} >= 0) AND ${t.attributionCandidates} >= 0`,
+    ),
+    check("bark_episodes_peaks_json", jsonObjectOrNull(t.peaks)),
+    check("bark_episodes_scores_json", jsonObjectOrNull(t.scores)),
+  ],
+);
+
+export const audioLabels = sqliteTable(
+  "audio_labels",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    /** The episode this label reviews; NULL for manual labels or once the episode was pruned. */
+    episodeId: integer("episode_id").references(() => barkEpisodes.id, { onDelete: "set null" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    label: text("label", { enum: AUDIO_LABELS }).notNull(),
+    barkCount: integer("bark_count"),
+    source: text("source", { enum: AUDIO_LABEL_SOURCES }).notNull(),
+    note: text("note"),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+  },
+  (t) => [
+    uniqueIndex("audio_labels_episode").on(t.episodeId).where(sql`${t.episodeId} IS NOT NULL`),
+    index("audio_labels_camera_start").on(t.cameraId, t.startMs),
+    check("audio_labels_label", oneOf(t.label, AUDIO_LABELS)),
+    check("audio_labels_source", oneOf(t.source, AUDIO_LABEL_SOURCES)),
+    check(
+      "audio_labels_times",
+      sql`${t.endMs} >= ${t.startMs} AND ${t.endMs} - ${t.startMs} <= ${sql.raw(String(AUDIO_LABEL_MAX_MS))}`,
+    ),
+    check("audio_labels_bark_count", sql`${t.barkCount} IS NULL OR ${t.barkCount} >= 0`),
+    check(
+      "audio_labels_note",
+      sql`${t.note} IS NULL OR length(${t.note}) <= ${sql.raw(String(AUDIO_NOTE_MAX))}`,
+    ),
+  ],
+);
+
+/** Time a person reviewed completely; spans protect their footage from retention. */
+export const audioLabelSpans = sqliteTable(
+  "audio_label_spans",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    complete: bool("complete").notNull().default(false),
+    /** Kept for the final evaluation: never tuned on. */
+    heldOut: bool("held_out").notNull().default(false),
+    note: text("note"),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+  },
+  (t) => [
+    index("audio_label_spans_camera_start").on(t.cameraId, t.startMs),
+    check(
+      "audio_label_spans_times",
+      sql`${t.endMs} > ${t.startMs} AND ${t.endMs} - ${t.startMs} <= ${sql.raw(String(AUDIO_LABEL_SPAN_MAX_MS))}`,
+    ),
+    check("audio_label_spans_complete_bool", sql`${t.complete} IN (0, 1)`),
+    check("audio_label_spans_held_out_bool", sql`${t.heldOut} IN (0, 1)`),
+    check(
+      "audio_label_spans_note",
+      sql`${t.note} IS NULL OR length(${t.note}) <= ${sql.raw(String(AUDIO_NOTE_MAX))}`,
+    ),
+  ],
+);
+
+/** Where the daemon listened (or why not); one open row per camera, extended by Node. */
+export const audioCoverage = sqliteTable(
+  "audio_coverage",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    state: text("state", { enum: AUDIO_COVERAGE_STATES }).notNull(),
+  },
+  (t) => [
+    index("audio_coverage_camera_start").on(t.cameraId, t.startMs),
+    index("audio_coverage_camera_end").on(t.cameraId, t.endMs),
+    index("audio_coverage_end").on(t.endMs),
+    check("audio_coverage_state", oneOf(t.state, AUDIO_COVERAGE_STATES)),
+    check("audio_coverage_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
   ],
 );

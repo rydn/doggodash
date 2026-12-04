@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import * as api from "../src/api/index.js";
 import { cameraSchema } from "../src/index.js";
+import { AUDIO_FIXTURES, audioHealth, audioSettings } from "./api-audio-fixtures.js";
 
 const T0 = 1_764_000_000_000;
 const MIN = 60_000;
@@ -104,6 +105,7 @@ const analyticsSettings = {
   trackRetentionDays: 365,
   sampleRetentionDays: 30,
   spoolMaxMb: 256,
+  audio: audioSettings,
 };
 const settings = {
   retentionDays: 14,
@@ -199,6 +201,7 @@ const cameraAnalytics = {
     main: mainAnalytics,
   },
   coverageToday: 0.98,
+  audio: audioHealth,
 };
 const idleCameraAnalytics = {
   cameraId: "garden-2",
@@ -208,6 +211,7 @@ const idleCameraAnalytics = {
   sinceMs: null,
   health: null,
   coverageToday: null,
+  audio: null,
 };
 
 /** One entry per exported schema; the coverage test fails when a schema has none. */
@@ -430,11 +434,22 @@ const FIXTURES: Record<string, Sample[]> = {
     { type: "track.updated", cameraId: "garden-1", trackId: 11, class: "cat" },
     { type: "track.ended", cameraId: "garden-1", trackId: 11 },
     { type: "track.thumbnail", trackId: 11 },
+    { type: "bark.started", cameraId: "garden-1", episodeId: 7, kind: "howl", startMs: T0 },
+    { type: "bark.ended", cameraId: "garden-1", episodeId: 7 },
+    { type: "bark.updated", episodeId: 7 },
   ),
   // analytics
   detectionClassSchema: same("dog", "cat", "person", "bird"),
-  analyticsSettingsSchema: same(analyticsSettings),
-  analyticsSettingsPatchSchema: same({ minArea: 0.001, maxArea: 0.5 }, { classes: ["dog", "cat"] }),
+  analyticsSettingsSchema: [
+    { in: analyticsSettings },
+    // Settings stored before phase 3 get the default audio settings.
+    { in: { ...analyticsSettings, audio: undefined }, out: analyticsSettings },
+  ],
+  analyticsSettingsPatchSchema: same(
+    { minArea: 0.001, maxArea: 0.5 },
+    { classes: ["dog", "cat"] },
+    { audio: { thresholds: { bark: 0.5 } } },
+  ),
   trackEndReasonSchema: same("lost", "ptz_move", "paused", "daemon_restart"),
   thumbStateSchema: same("pending", "done", "failed", "none"),
   boxSchema: same(box, { x: 0, y: 0, w: 1, h: 1 }),
@@ -551,6 +566,7 @@ const FIXTURES: Record<string, Sample[]> = {
     { threshold: 0.8, classes: ["dog"] },
     { tileFps: 0 },
     { tileFps: 0.5, cropFps: 2.5 },
+    { audioEnabled: false, audioThresholds: { growl: 0.6 } },
   ),
   cameraDetectionSchema: same(
     { cameraId: "garden-1", enabled: true, overrides: {}, updatedMs: null },
@@ -571,10 +587,14 @@ const FIXTURES: Record<string, Sample[]> = {
     state: "stream_error",
     reason: "rtsp 404",
   }),
-  analyticsCameraStatusSchema: same(cameraAnalytics, idleCameraAnalytics, {
-    ...cameraAnalytics,
-    health: { ...cameraAnalytics.health, main: null },
-  }),
+  analyticsCameraStatusSchema: [
+    ...same(cameraAnalytics, idleCameraAnalytics, {
+      ...cameraAnalytics,
+      health: { ...cameraAnalytics.health, main: null },
+    }),
+    // Servers before phase 3 send no audio.
+    { in: { ...idleCameraAnalytics, audio: undefined }, out: idleCameraAnalytics },
+  ],
   analyticsStatusSchema: same(
     {
       state: "running",
@@ -596,6 +616,7 @@ const FIXTURES: Record<string, Sample[]> = {
       spool: { bytes: 0, oldestMs: null, droppedUpdates: 0 },
       lastHealthMs: T0,
       cameras: [cameraAnalytics, idleCameraAnalytics],
+      audioModel: { name: "yamnet", sha256: "b".repeat(64), headVersion: 1 },
     },
     {
       state: "degraded",
@@ -608,8 +629,10 @@ const FIXTURES: Record<string, Sample[]> = {
       spool: null,
       lastHealthMs: null,
       cameras: [],
+      audioModel: null,
     },
   ),
+  ...AUDIO_FIXTURES,
 };
 
 const exportedSchemas = Object.entries(api as Record<string, unknown>).filter(

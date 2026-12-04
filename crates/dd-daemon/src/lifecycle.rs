@@ -1,9 +1,10 @@
 //! Start-up and shutdown of the whole daemon.
 //!
-//! [`Daemon::start`] opens the spool, starts the pipeline thread, the hub task and the loopback
-//! listener. [`Daemon::shutdown`] (on SIGTERM, SIGINT or when Node dies) ends every track with
-//! reason `shutdown`, stops every ffmpeg, spools and `fsync`s what is left and stops the server,
-//! well inside Node's 8 s stop timeout.
+//! [`Daemon::start`] opens the spool, starts the pipeline thread, the audio thread (when the
+//! daemon has an audio config), the hub task and the loopback listener. [`Daemon::shutdown`] (on
+//! SIGTERM, SIGINT or when Node dies) ends every track and bark episode with reason `shutdown`,
+//! stops every ffmpeg, spools and `fsync`s what is left and stops the server, well inside Node's
+//! 8 s stop timeout.
 //!
 //! Orphan safety: [`wait_for_stop`] also returns when the parent pid changes (Node died and the
 //! daemon was reparented), so no daemon outlives its Node.
@@ -17,6 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::audio::{AudioOptions, AudioPipeline, TaggerSlot, audio_model_info};
 use crate::auth::Auth;
 use crate::health::{CameraSnapshot, HealthState, ep_status};
 use crate::pipeline::{DetectorSlot, Outbox, Pipeline, PipelineOptions};
@@ -38,12 +40,22 @@ pub struct DaemonParts {
     pub detector: DetectorSlot,
     pub runtime: ConfigUpdate,
     pub pipeline: PipelineOptions,
+    /// Bark detection; `None` when the config has no audio block (no audio at all).
+    pub audio: Option<AudioParts>,
+}
+
+/// The audio pipeline's parts.
+pub struct AudioParts {
+    /// The tagger, or why it failed to load (cameras report `no_model`).
+    pub tagger: TaggerSlot,
+    pub options: AudioOptions,
 }
 
 pub struct Daemon {
     pub addr: SocketAddr,
     pub boot_id: Uuid,
     pipeline: Option<Pipeline>,
+    audio: Option<AudioPipeline>,
     hub_tx: mpsc::Sender<HubIn>,
     hub: JoinHandle<()>,
     server: JoinHandle<()>,
@@ -77,20 +89,40 @@ impl Daemon {
         let (hub_tx, hub_rx) = mpsc::channel(HUB_CHANNEL);
         let outbox = Outbox::new(hub_tx.clone());
         let dropped = outbox.dropped_updates();
+        let audio_runtime = parts.audio.as_ref().map(|_| parts.runtime.clone());
         let pipeline = Pipeline::start(
             parts.detector,
             parts.runtime,
             parts.pipeline,
-            outbox,
+            outbox.clone(),
             health.clone(),
         )?;
-        let hub = Hub::new(
+        let mut hub = Hub::new(
             spool,
             pipeline.handle(),
             health.clone(),
             parts.model,
             dropped,
         );
+        let audio = match (parts.audio, audio_runtime) {
+            (Some(audio), Some(runtime)) => {
+                let model = audio
+                    .tagger
+                    .as_ref()
+                    .ok()
+                    .map(|t| audio_model_info(t.info()));
+                let audio = AudioPipeline::start(
+                    runtime,
+                    audio.tagger,
+                    audio.options,
+                    outbox,
+                    health.clone(),
+                )?;
+                hub = hub.with_audio(audio.handle(), model);
+                Some(audio)
+            }
+            _ => None,
+        };
         let hub = tokio::spawn(hub.run(hub_rx));
 
         let state = AppState::new(Auth::new(&parts.token, addr.port()), hub_tx.clone(), health);
@@ -109,6 +141,7 @@ impl Daemon {
             addr,
             boot_id,
             pipeline: Some(pipeline),
+            audio,
             hub_tx,
             hub,
             server,
@@ -116,14 +149,25 @@ impl Daemon {
         })
     }
 
-    /// Ends tracks (`shutdown`), stops ffmpeg, flushes and `fsync`s the spool, stops the server.
+    /// Ends tracks and bark episodes (`shutdown`), stops ffmpeg, flushes and `fsync`s the spool,
+    /// stops the server.
     pub async fn shutdown(mut self) {
         let budget = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+        // Vision and audio stop in parallel; both finish before the hub drains the spool.
+        let audio = self
+            .audio
+            .take()
+            .map(|audio| tokio::task::spawn_blocking(move || audio.shutdown()));
         if let Some(pipeline) = self.pipeline.take() {
             let join = tokio::task::spawn_blocking(move || pipeline.shutdown());
             if tokio::time::timeout_at(budget, join).await.is_err() {
                 tracing::error!("pipeline did not stop in time");
             }
+        }
+        if let Some(join) = audio
+            && tokio::time::timeout_at(budget, join).await.is_err()
+        {
+            tracing::error!("audio pipeline did not stop in time");
         }
         let (done_tx, done_rx) = oneshot::channel();
         if self.hub_tx.send(HubIn::Shutdown(done_tx)).await.is_ok()

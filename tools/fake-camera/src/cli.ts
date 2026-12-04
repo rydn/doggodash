@@ -1,7 +1,9 @@
-// `pnpm fake-camera [--light] [--scene dog-walk|dog-walk-small] [--dog-height F] [--max-sessions N]
+// `pnpm fake-camera [--light] [--scene dog-walk|dog-walk-small] [--dog-height F]
+//   [--audio tone|barks] [--max-sessions N]
 //   [--go2rtc PATH] [--ffmpeg PATH] [--verbose]`
 
 import { parseArgs } from "node:util";
+import { AUDIO_SCENES, isAudioScene } from "./audio-scenes.js";
 import { type FakeCameraOptions, startFakeCamera } from "./fake-camera.js";
 import { ensureDogPhoto } from "./fixtures.js";
 import { DOG_WALK_SCENES, dogWalkLayout, isDogWalkScene } from "./scenes.js";
@@ -19,6 +21,9 @@ Options:
                       dog-walk-small: 12% of the frame high (too small for the sub stream),
                       rests at the frame centre on the 2x2 main-stream tile seams
   --dog-height F      with --scene: the dog's height as a fraction of the frame height (0 < F <= 1)
+  --audio NAME        audio of both cameras: tone (default, a sine per camera) or barks (marker
+                      bursts, 1 kHz + 2 kHz, on a 44 s wall-clock cycle shared with the dog-walk
+                      scene: 6 bursts 10 s in, 3 bursts 36 s in, -60 dBFS noise between)
   --max-sessions N    refuse a camera's RTSP session beyond N concurrent ones (default 0 = off;
                       the Tapo C530WS allows about 2)
   --go2rtc PATH       go2rtc binary (default $FAKE_CAMERA_GO2RTC or .dev-data/bin/go2rtc)
@@ -35,6 +40,7 @@ export async function main(argv: string[]): Promise<number> {
         light: { type: "boolean", default: false },
         scene: { type: "string" },
         "dog-height": { type: "string" },
+        audio: { type: "string" },
         "max-sessions": { type: "string" },
         go2rtc: { type: "string" },
         ffmpeg: { type: "string" },
@@ -57,6 +63,11 @@ export async function main(argv: string[]): Promise<number> {
   const maxSessions = Number(values["max-sessions"] ?? 0);
   if (!Number.isInteger(maxSessions) || maxSessions < 0) {
     console.error("--max-sessions must be a whole number >= 0");
+    return 2;
+  }
+  const audio = values.audio;
+  if (audio !== undefined && !isAudioScene(audio)) {
+    console.error(`unknown --audio ${audio} (known: ${AUDIO_SCENES.join(", ")})`);
     return 2;
   }
   const scene = values.scene;
@@ -85,6 +96,7 @@ export async function main(argv: string[]): Promise<number> {
     maxSessionsPerCamera: maxSessions,
     go2rtcLogLevel: values.verbose ? "debug" : "info",
   };
+  if (audio !== undefined) options.audio = audio;
   if (values.go2rtc) options.go2rtcBin = values.go2rtc;
   if (values.ffmpeg) options.ffmpegBin = values.ffmpeg;
   if (scene !== undefined) {

@@ -150,19 +150,19 @@ impl fmt::Display for RunEnd {
 }
 
 #[derive(Debug, Default)]
-struct StopSignal {
+pub(crate) struct StopSignal {
     stopped: Mutex<bool>,
     cv: Condvar,
 }
 
 impl StopSignal {
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.cv.notify_all();
     }
 
     /// Sleeps up to `timeout`; true when stopped.
-    fn wait(&self, timeout: Duration) -> bool {
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
         let g = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
         let (g, _) = self
             .cv
@@ -318,14 +318,14 @@ fn supervise(ctx: &Ctx) {
     ctx.emit(IngestState::Stopped, None, run);
 }
 
-fn millis(d: Duration) -> u64 {
+pub(crate) fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The only variables ffmpeg inherits (never the daemon token or other secrets).
 const CHILD_ENV_KEEP: [&str; 5] = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"];
 
-fn child_env() -> Vec<(&'static str, std::ffi::OsString)> {
+pub(crate) fn child_env() -> Vec<(&'static str, std::ffi::OsString)> {
     CHILD_ENV_KEEP
         .iter()
         .filter_map(|k| std::env::var_os(k).map(|v| (*k, v)))
@@ -347,13 +347,13 @@ pub fn spawn_serialised<T>(spawn: impl FnOnce() -> T) -> T {
 }
 
 /// A helper thread that reports when it has finished.
-struct Helper {
+pub(crate) struct Helper {
     handle: JoinHandle<()>,
     done: mpsc::Receiver<()>,
 }
 
 impl Helper {
-    fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> std::io::Result<Self> {
+    pub(crate) fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> std::io::Result<Self> {
         let (tx, done) = mpsc::channel();
         let handle = thread::Builder::new().name(name).spawn(move || {
             f();
@@ -363,7 +363,7 @@ impl Helper {
     }
 
     /// Joins the thread if it ends within `timeout`; otherwise leaves it running (logged).
-    fn join_within(self, timeout: Duration, camera: &str) {
+    pub(crate) fn join_within(self, timeout: Duration, camera: &str) {
         match self.done.recv_timeout(timeout) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = self.handle.join();
@@ -509,7 +509,7 @@ fn watch(
 
 const MAX_LINE: usize = 300;
 
-fn drain_stderr(
+pub(crate) fn drain_stderr(
     camera: &str,
     stderr: ChildStderr,
     timing: &SupervisorTiming,

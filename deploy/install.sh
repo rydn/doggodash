@@ -12,6 +12,9 @@
 #   --node PATH             Node 26 binary (default: node on PATH)
 #   --model FILE            RF-DETR N model to install as <data dir>/models/rfdetr-n.onnx; its
 #                           sha256 must be RFDETR_N_SHA256 (default: <repo>/models/rfdetr-n.onnx)
+#   --audio-model FILE      YAMNet model to install as <data dir>/models/yamnet.onnx; its sha256
+#                           must be YAMNET_SHA256 (default: <repo>/models/yamnet.onnx; without
+#                           it bark detection stays off, with a warning)
 #   --skip-build            install the existing build (including target/release/dd-daemon)
 #   --ntfy                  also install the ntfy agent; needs --ntfy-base-url
 #   --ntfy-bin PATH         default: ntfy on PATH
@@ -38,6 +41,8 @@ server_config="$REPO/config/server.local.yaml"
 cameras="$REPO/config/cameras.local.yaml"
 node=""
 model="$REPO/models/rfdetr-n.onnx"
+audio_model="$REPO/models/yamnet.onnx"
+audio_model_required=0
 skip_build=0
 with_ntfy=0
 ntfy_bin=""
@@ -47,7 +52,7 @@ ntfy_token_file=""
 with_newsyslog=0
 render_only=""
 
-usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -59,6 +64,7 @@ while [ $# -gt 0 ]; do
   --cameras) need_arg "$1" $# && cameras="$2" && shift 2 ;;
   --node) need_arg "$1" $# && node="$2" && shift 2 ;;
   --model) need_arg "$1" $# && model="$2" && shift 2 ;;
+  --audio-model) need_arg "$1" $# && audio_model="$2" && audio_model_required=1 && shift 2 ;;
   --skip-build) skip_build=1 && shift ;;
   --ntfy) with_ntfy=1 && shift ;;
   --ntfy-bin) need_arg "$1" $# && ntfy_bin="$2" && shift 2 ;;
@@ -80,13 +86,15 @@ log_dir="$(abs_path "$log_dir")"
 server_config="$(abs_path "$server_config")"
 cameras="$(abs_path "$cameras")"
 model="$(abs_path "$model")"
+audio_model="$(abs_path "$audio_model")"
 for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_config" \
-  "cameras file=$cameras" "model=$model" "repo=$REPO"; do
+  "cameras file=$cameras" "model=$model" "audio model=$audio_model" "repo=$REPO"; do
   check_path_chars "${pair%%=*}" "${pair#*=}"
 done
-# Where the server looks for them by default (analytics.binary and analytics.model).
+# Where the server looks for them by default (analytics.binary, .model and .audio_model).
 daemon_dest="$data_dir/bin/dd-daemon"
 model_dest="$data_dir/models/rfdetr-n.onnx"
+audio_model_dest="$data_dir/models/yamnet.onnx"
 # cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in (the repo).
 daemon_build="$(cd "$REPO" && abs_path "${CARGO_TARGET_DIR:-target}")/release/dd-daemon"
 case "$log_dir" in
@@ -187,6 +195,11 @@ else
   [ "$(sha256_of "$model")" = "$model_sha" ] ||
     die "sha256 mismatch for $model: refusing to install it (expected RFDETR_N_SHA256 $model_sha)"
 fi
+# The YAMNet model (bark detection) is optional: without it the daemon reports audio no_model.
+audio_model_sha="$(yamnet_sha256 "$REPO")" || exit 1
+audio_model="$(optional_model_source "$audio_model" "$audio_model_dest" "$audio_model_sha" \
+  "$audio_model_required" "bark detection stays off (audio no_model) until it is installed; export it (tools/export-yamnet, models/MODELS.md) and re-run")" ||
+  exit 1
 
 # ---- build ----
 if [ "$skip_build" -eq 0 ]; then
@@ -216,6 +229,11 @@ if [ -n "$model" ]; then
   install_file "$model" "$model_dest" 644 "$model_sha"
 else
   log "up to date: $model_dest"
+fi
+if [ -n "$audio_model" ]; then
+  install_file "$audio_model" "$audio_model_dest" 644 "$audio_model_sha"
+elif [ -f "$audio_model_dest" ] && [ "$(sha256_of "$audio_model_dest")" = "$audio_model_sha" ]; then
+  log "up to date: $audio_model_dest"
 fi
 rendered="$data_dir/deploy"
 rm -rf "$rendered"

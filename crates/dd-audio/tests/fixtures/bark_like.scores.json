@@ -1,0 +1,22 @@
+{
+  "model": "yamnet",
+  "modelSha256": "22e2ca3fc62e6de923f748e2a5828e3d5bd0efc9082a191d77d04d14ffa0cfd0",
+  "kindMids": {
+    "bark": ["/m/05tny_", "/m/07r_k2n", "/m/07rc7d9", "/m/0bt9lr"],
+    "howl": ["/m/07qf0zm"],
+    "whine": ["/t/dd00136"],
+    "growl": ["/m/0ghcn6"],
+    "dog": ["/m/0bt9lr"]
+  },
+  "patches": [
+    {
+      "startMs": 0,
+      "bark": 0.008896,
+      "howl": 0.000339,
+      "whine": 0.00062,
+      "growl": 0.000201,
+      "dog": 0.008896,
+      "top5": [[0, 0.282718], [488, 0.092311], [500, 0.081639], [247, 0.067341], [1, 0.060402]]
+    }
+  ]
+}

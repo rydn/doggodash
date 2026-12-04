@@ -13,7 +13,7 @@ import {
   serverDataPaths,
   settingsFromServerConfig,
 } from "../src/index.js";
-import { RFDETR_N_SHA256 } from "../src/server-config.js";
+import { RFDETR_N_SHA256, YAMNET_SHA256 } from "../src/server-config.js";
 
 const CONFIG_DIR = fileURLToPath(new URL("../../../config/", import.meta.url));
 const read = (name: string) => readFileSync(join(CONFIG_DIR, name), "utf8");
@@ -118,6 +118,12 @@ describe("parseServerConfig", () => {
         crop_fps: 5,
         main_hwaccel: "videotoolbox",
         main_on_cpu: false,
+        audio_tagger: "yamnet",
+        audio_model: `${HOME}/Library/Application Support/DoggoDash/models/yamnet.onnx`,
+        audio_model_sha256: YAMNET_SHA256,
+        audio_head: null,
+        audio_head_sha256: null,
+        audio_marker_hz: 1000,
       },
       health: { offline_after_s: 60, online_after_s: 30, notify_after_s: 120 },
       notify: {
@@ -178,6 +184,48 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     const section = models.slice(models.indexOf("### RF-DETR N"), models.indexOf("### RF-DETR S"));
     expect(section).toContain("`models/rfdetr-n.onnx`");
     expect(section).toContain(`\`${RFDETR_N_SHA256}\``);
+  });
+
+  it("the default audio model hash is YAMNet's in models/MODELS.md", () => {
+    const models = readFileSync(new URL("../../../models/MODELS.md", import.meta.url), "utf8");
+    const section = models.slice(models.indexOf("### YAMNet"));
+    expect(section).toContain("`models/yamnet.onnx`");
+    expect(section).toContain(`\`${YAMNET_SHA256}\``);
+  });
+
+  it("defaults the audio model under data_dir and resolves the audio paths", () => {
+    const defaults = parse("version: 1\ndata_dir: /data/dd\nrecordings: { dir: /data/rec }\n");
+    expect(defaults.analytics).toMatchObject({
+      audio_tagger: "yamnet",
+      audio_model: "/data/dd/models/yamnet.onnx",
+      audio_model_sha256: YAMNET_SHA256,
+      audio_head: null,
+      audio_head_sha256: null,
+    });
+    const head = "a".repeat(64);
+    const given = parse(
+      `${MINIMAL}analytics: { audio_model: ./m/y.onnx, audio_head: ~/head.json, audio_head_sha256: "${head}" }\n`,
+    );
+    expect(given.analytics.audio_model).toBe(`${BASE}/m/y.onnx`);
+    expect(given.analytics.audio_head).toBe(`${HOME}/head.json`);
+    expect(given.analytics.audio_head_sha256).toBe(head);
+    const tone = parse(`${MINIMAL}analytics: { audio_tagger: tone, audio_marker_hz: 1500 }\n`);
+    expect(tone.analytics).toMatchObject({ audio_tagger: "tone", audio_marker_hz: 1500 });
+  });
+
+  it("rejects a bad audio config", () => {
+    expect(() => parse(`${MINIMAL}analytics: { audio_head: ./h.json }\n`)).toThrow(
+      /analytics\.audio_head: audio_head and audio_head_sha256 must be set together/,
+    );
+    expect(() => parse(`${MINIMAL}analytics: { audio_tagger: panns }\n`)).toThrow(
+      /analytics\.audio_tagger/,
+    );
+    expect(() => parse(`${MINIMAL}analytics: { audio_marker_hz: 50 }\n`)).toThrow(
+      /analytics\.audio_marker_hz/,
+    );
+    expect(() => parse(`${MINIMAL}analytics: { audio_model_sha256: "ABC" }\n`)).toThrow(
+      /analytics\.audio_model_sha256: must be 64 lowercase hex digits/,
+    );
   });
 
   it("accepts the analytics options", () => {
@@ -429,6 +477,14 @@ notify: { disk_low: false }
         trackRetentionDays: 365,
         sampleRetentionDays: 30,
         spoolMaxMb: 256,
+        audio: {
+          enabled: true,
+          thresholds: { bark: 0.35, howl: 0.3, whine: 0.3, growl: 0.3 },
+          kinds: ["bark", "howl", "whine", "growl"],
+          gateDbfs: -50,
+          attributionWindowS: 5,
+          protectBarkFootage: false,
+        },
       },
     });
     // Each call returns fresh arrays.

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { analyticsStateSchema, detectionClassSchema } from "./analytics.js";
+import { barkKindSchema } from "./audio.js";
 import { cameraStateSchema, recorderStateSchema } from "./cameras.js";
 import { cameraIdSchema, dbIdSchema, defineRoutes, msSchema } from "./common.js";
 import { ptzPositionSchema } from "./ptz.js";
@@ -59,6 +60,17 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("track.ended"), cameraId: cameraIdSchema, trackId: dbIdSchema }),
   z.object({ type: z.literal("track.thumbnail"), trackId: dbIdSchema }),
+  /** A bark episode opened (episodeId: database id). */
+  z.object({
+    type: z.literal("bark.started"),
+    cameraId: cameraIdSchema,
+    episodeId: dbIdSchema,
+    kind: barkKindSchema,
+    startMs: msSchema,
+  }),
+  z.object({ type: z.literal("bark.ended"), cameraId: cameraIdSchema, episodeId: dbIdSchema }),
+  /** Attribution, duplicate or review of an episode changed. */
+  z.object({ type: z.literal("bark.updated"), episodeId: dbIdSchema }),
 ]);
 
 export type ServerEvent = z.infer<typeof serverEventSchema>;

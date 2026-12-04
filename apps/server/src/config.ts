@@ -3,6 +3,7 @@ import {
   type CameraConfig,
   loadCameraConfig,
   loadServerConfig,
+  mergeAudioSettings,
   resolveCameraConfigPath,
   resolveServerConfigPath,
   type ServerConfig,
@@ -54,11 +55,14 @@ const LEAVES = {
   "analytics.trackRetentionDays": settingsSchema.shape.analytics.shape.trackRetentionDays,
   "analytics.sampleRetentionDays": settingsSchema.shape.analytics.shape.sampleRetentionDays,
   "analytics.spoolMaxMb": settingsSchema.shape.analytics.shape.spoolMaxMb,
+  // One row for the whole audio object: a patch is merged into the current value first.
+  "analytics.audio": settingsSchema.shape.analytics.shape.audio,
 } as const;
 
 type LeafKey = keyof typeof LEAVES;
 
-function flatten(patch: SettingsPatch): [LeafKey, unknown][] {
+/** `current` is the effective settings the patch applies to (partial audio patches merge). */
+function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] {
   const out: [LeafKey, unknown][] = [];
   if (patch.retentionDays !== undefined) out.push(["retentionDays", patch.retentionDays]);
   if (patch.minFreeGib !== undefined) out.push(["minFreeGib", patch.minFreeGib]);
@@ -68,8 +72,12 @@ function flatten(patch: SettingsPatch): [LeafKey, unknown][] {
   if (n?.diskLow !== undefined) out.push(["notify.diskLow", n.diskLow]);
   if (n?.recorderDegraded !== undefined) out.push(["notify.recorderDegraded", n.recorderDegraded]);
   // The patch schema is strict, so every analytics key names a leaf.
-  for (const [key, value] of Object.entries(patch.analytics ?? {})) {
+  const { audio, ...analytics } = patch.analytics ?? {};
+  for (const [key, value] of Object.entries(analytics)) {
     if (value !== undefined) out.push([`analytics.${key}` as LeafKey, value]);
+  }
+  if (audio !== undefined) {
+    out.push(["analytics.audio", mergeAudioSettings(current.analytics.audio, audio)]);
   }
   return out;
 }
@@ -128,8 +136,9 @@ export class SettingsStore {
   patch(patch: SettingsPatch): Settings {
     const now = this.#clock.now();
     const { db } = this.#handle;
+    const leaves = flatten(patch, this.get());
     db.transaction((tx) => {
-      for (const [key, value] of flatten(patch)) {
+      for (const [key, value] of leaves) {
         const json = JSON.stringify(LEAVES[key].parse(value));
         tx.insert(settingsTable)
           .values({ key, value: json, updatedMs: now })

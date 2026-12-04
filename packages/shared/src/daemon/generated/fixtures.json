@@ -2,6 +2,12 @@
   "daemon": [
     {
       "body": {
+        "audioModel": {
+          "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "headVersion": 2,
+          "name": "yamnet",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
         "bootId": "01930000-0000-7000-8000-000000000002",
         "cameras": [
           {
@@ -23,7 +29,7 @@
           "name": "rfdetr-n",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
-        "protocolVersion": 2,
+        "protocolVersion": 3,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000064",
@@ -151,6 +157,20 @@
       "body": {
         "cameras": [
           {
+            "audio": {
+              "chunksDropped": 1,
+              "chunksIn": 900,
+              "floorDbfs": -58.0,
+              "inferMsP50": 9.5,
+              "inferMsP95": 14.25,
+              "lastChunkMs": 1764000000000,
+              "levelDbfsP50": -52.5,
+              "openEpisode": "01930000-0000-7000-8000-000000000009",
+              "restarts": 0,
+              "state": "listening",
+              "windows": 1800,
+              "windowsGated": 1500
+            },
             "cameraId": "garden",
             "decodeRestarts": 1,
             "fpsIn": 10.0,
@@ -173,6 +193,7 @@
             "state": "analysing"
           },
           {
+            "audio": null,
             "cameraId": "porch",
             "decodeRestarts": 4,
             "fpsIn": 0.0,
@@ -185,6 +206,20 @@
             "state": "stream_error"
           },
           {
+            "audio": {
+              "chunksDropped": 0,
+              "chunksIn": 0,
+              "floorDbfs": null,
+              "inferMsP50": null,
+              "inferMsP95": null,
+              "lastChunkMs": null,
+              "levelDbfsP50": null,
+              "openEpisode": null,
+              "restarts": 0,
+              "state": "no_model",
+              "windows": 0,
+              "windowsGated": 0
+            },
             "cameraId": "drive",
             "decodeRestarts": 0,
             "fpsIn": 10.0,
@@ -233,6 +268,93 @@
       "id": "01930000-0000-7000-8000-00000000006a",
       "seq": null,
       "tsMs": 1764000000006
+    },
+    {
+      "body": {
+        "atMs": 1764000000000,
+        "cameraId": "garden",
+        "reason": "no_stream",
+        "state": "off",
+        "type": "audio.state"
+      },
+      "id": "01930000-0000-7000-8000-00000000006b",
+      "seq": 5,
+      "tsMs": 1764000000007
+    },
+    {
+      "body": {
+        "cameraId": "garden",
+        "continuationOf": null,
+        "episodeId": "01930000-0000-7000-8000-00000000000a",
+        "kind": "bark",
+        "startMs": 1764000001000,
+        "type": "bark.start"
+      },
+      "id": "01930000-0000-7000-8000-00000000006c",
+      "seq": 6,
+      "tsMs": 1764000000008
+    },
+    {
+      "body": {
+        "barkCount": 5,
+        "cameraId": "garden",
+        "clipEndMs": 1764000010000,
+        "clipStartMs": 1764000000000,
+        "confidence": 0.75,
+        "continuationOf": "01930000-0000-7000-8000-00000000000b",
+        "endMs": 1764000009000,
+        "endReason": "max_duration",
+        "episodeId": "01930000-0000-7000-8000-00000000000a",
+        "headVersion": 2,
+        "kind": "bark",
+        "meanScore": 0.5,
+        "peakDbfs": -18.5,
+        "peakMs": 1764000003000,
+        "peakScore": 0.875,
+        "peaks": {
+          "bark": 0.875,
+          "dog": 0.9375,
+          "growl": 0.25,
+          "howl": 0.0625,
+          "whine": 0.125
+        },
+        "positiveWindows": 3,
+        "scores": {
+          "bark": [
+            10,
+            200,
+            255,
+            120
+          ],
+          "firstMs": 1764000001000,
+          "growl": [
+            0,
+            0,
+            40,
+            0
+          ],
+          "hopMs": 480,
+          "howl": [
+            0,
+            1,
+            2,
+            0
+          ],
+          "whine": [
+            5,
+            5,
+            5,
+            5
+          ]
+        },
+        "startMs": 1764000001000,
+        "tagger": "yamnet",
+        "type": "bark.end",
+        "windows": 4
+      },
+      "id": "01930000-0000-7000-8000-00000000006d",
+      "seq": 7,
+      "tsMs": 1764000000009
     }
   ],
   "node": [
@@ -243,9 +365,31 @@
     {
       "cameras": [
         {
+          "audioInputUrl": "rtsp://127.0.0.1:8554/garden_sub?audio",
           "cameraId": "garden",
           "detection": {
             "activeFps": 10.0,
+            "audio": {
+              "closeQuietMs": 4000,
+              "enabled": false,
+              "gateDbfs": -50.0,
+              "kinds": [
+                "bark",
+                "howl",
+                "whine",
+                "growl"
+              ],
+              "maxEpisodeMs": 1800000,
+              "mergeGapMs": 5000,
+              "openOf": 5,
+              "openWindows": 3,
+              "thresholds": {
+                "bark": 0.3499999940395355,
+                "growl": 0.30000001192092896,
+                "howl": 0.30000001192092896,
+                "whine": 0.30000001192092896
+              }
+            },
             "classes": [
               "dog",
               "cat",
@@ -273,6 +417,7 @@
           }
         },
         {
+          "audioInputUrl": null,
           "cameraId": "porch",
           "detection": null,
           "enabled": false,
@@ -289,6 +434,27 @@
       "rev": 2,
       "settings": {
         "activeFps": 10.0,
+        "audio": {
+          "closeQuietMs": 4000,
+          "enabled": true,
+          "gateDbfs": -50.0,
+          "kinds": [
+            "bark",
+            "howl",
+            "whine",
+            "growl"
+          ],
+          "maxEpisodeMs": 1800000,
+          "mergeGapMs": 5000,
+          "openOf": 5,
+          "openWindows": 3,
+          "thresholds": {
+            "bark": 0.3499999940395355,
+            "growl": 0.30000001192092896,
+            "howl": 0.30000001192092896,
+            "whine": 0.30000001192092896
+          }
+        },
         "classes": [
           "dog",
           "cat",
@@ -373,5 +539,5 @@
       "type": "resume"
     }
   ],
-  "protocolVersion": 2
+  "protocolVersion": 3
 }

@@ -24,6 +24,9 @@ const DAEMON_TYPES = [
   "camera.state",
   "health",
   "paused",
+  "audio.state",
+  "bark.start",
+  "bark.end",
 ];
 const NODE_TYPES = ["ack", "config", "pose", "pause", "resume"];
 
@@ -66,12 +69,15 @@ describe("daemon protocol", () => {
     }
   });
 
-  it("spools track and camera state messages only", () => {
+  it("spools everything but hello, health and paused", () => {
     expect(DAEMON_TYPES.filter((type) => isSpooled({ type: type as never }))).toEqual([
       "track.start",
       "track.update",
       "track.end",
       "camera.state",
+      "audio.state",
+      "bark.start",
+      "bark.end",
     ]);
     for (const e of fixtures.daemon) {
       expect(e.seq !== null).toBe(isSpooled(e.body));
@@ -103,6 +109,31 @@ describe("daemon protocol", () => {
     const hits = envelope("track.end");
     if (hits.body.type === "track.end") hits.body.stats.hits.tile = -1;
     bad.push(hits);
+    const audioState = envelope("health");
+    const audio = audioState.body.type === "health" ? audioState.body.cameras[0]?.audio : null;
+    if (audio) (audio as { state: string }).state = "muted";
+    bad.push(audioState);
+    const barkKind = envelope("bark.start");
+    if (barkKind.body.type === "bark.start") (barkKind.body as { kind: string }).kind = "meow";
+    bad.push(barkKind);
+    const unevenScores = envelope("bark.end");
+    if (unevenScores.body.type === "bark.end") unevenScores.body.scores.howl.pop();
+    bad.push(unevenScores);
+    const wideScore = envelope("bark.end");
+    if (wideScore.body.type === "bark.end") wideScore.body.scores.bark[0] = 256;
+    bad.push(wideScore);
+    const longScores = envelope("bark.end");
+    if (longScores.body.type === "bark.end") {
+      for (const kind of ["bark", "howl", "whine", "growl"] as const)
+        longScores.body.scores[kind] = new Array<number>(1201).fill(0);
+    }
+    bad.push(longScores);
+    const backwards = envelope("bark.end");
+    if (backwards.body.type === "bark.end") backwards.body.endMs = backwards.body.startMs - 1;
+    bad.push(backwards);
+    const loudScore = envelope("bark.end");
+    if (loudScore.body.type === "bark.end") loudScore.body.peakScore = 1.5;
+    bad.push(loudScore);
     for (const value of bad) {
       expect(daemonEnvelopeSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
     }
@@ -112,6 +143,7 @@ describe("daemon protocol", () => {
   it("rejects invalid node messages", () => {
     const config = node("config");
     const settings = config["settings"] as Record<string, unknown>;
+    const audioSettings = settings["audio"] as Record<string, unknown>;
     const zones = config["zones"] as Record<string, unknown>[];
     const cameras = config["cameras"] as Record<string, unknown>[];
     const twoPoints = [
@@ -134,6 +166,20 @@ describe("daemon protocol", () => {
       { ...config, settings: { ...settings, cropFps: 10 } },
       { ...config, cameras: [{ ...cameras[0], mainInputUrl: "http://127.0.0.1/garden_main" }] },
       { ...config, cameras: [{ ...cameras[1], mainInputUrl: undefined }] },
+      { ...config, settings: { ...settings, audio: { ...audioSettings, gateDbfs: 5 } } },
+      {
+        ...config,
+        settings: {
+          ...settings,
+          audio: {
+            ...audioSettings,
+            thresholds: { ...(audioSettings["thresholds"] as object), bark: 1.5 },
+          },
+        },
+      },
+      { ...config, settings: { ...settings, audio: { ...audioSettings, kinds: [] } } },
+      { ...config, cameras: [{ ...cameras[0], audioInputUrl: "http://127.0.0.1/garden?audio" }] },
+      { ...config, cameras: [{ ...cameras[1], audioInputUrl: undefined }] },
       { ...config, zones: [{ ...zones[0], polygon: twoPoints }] },
       { ...config, zones: [{ ...zones[0], polygon: outside }] },
     ];

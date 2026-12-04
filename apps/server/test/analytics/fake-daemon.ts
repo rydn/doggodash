@@ -17,6 +17,11 @@ import {
 import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import {
+  type AudioHealth,
+  type AudioModelInfo,
+  type AudioState,
+  type BarkEnd,
+  type BarkKind,
   type CameraState,
   type DaemonEnvelope,
   type DaemonMessage,
@@ -45,6 +50,8 @@ export interface FakeDaemonOptions {
   pauseReplyMs?: number | null;
   /** Answer pings (default true). */
   autoPong?: boolean;
+  /** The hello's audio tagger (default null). */
+  audioModel?: AudioModelInfo | null;
 }
 
 type NodeMessageOf<T extends NodeMessage["type"]> = Extract<NodeMessage, { type: T }>;
@@ -75,6 +82,8 @@ export class FakeDaemon {
   cameras: { cameraId: string; state: CameraState }[];
   ep: EpStatus;
   pauseReplyMs: number | null;
+  /** The hello's audio tagger (null: audio off or not loaded). */
+  audioModel: AudioModelInfo | null;
   bootId: string = randomUUID();
   /** false: like a dead process, every connection is reset. */
   running = true;
@@ -100,6 +109,7 @@ export class FakeDaemon {
     this.cameras = (options.cameras ?? []).map((c) => ({ ...c }));
     this.ep = options.ep ?? { active: "cpu", coreml: "off", error: null };
     this.pauseReplyMs = options.pauseReplyMs === undefined ? 0 : options.pauseReplyMs;
+    this.audioModel = options.audioModel ?? null;
     this.wss = new WebSocketServer({ noServer: true, autoPong: options.autoPong ?? true });
     this.server = createServer((req, res) => {
       if (!this.running) {
@@ -185,6 +195,7 @@ export class FakeDaemon {
       model: { name: "rfdetr-n", sha256: "a".repeat(64), input: { width: 384, height: 384 } },
       ep: { ...this.ep },
       cameras: this.cameras.map((c) => ({ ...c })),
+      audioModel: this.audioModel ? { ...this.audioModel } : null,
     };
   }
 
@@ -375,9 +386,111 @@ export function mainHealth(overrides: Partial<MainHealth> = {}): MainHealth {
   };
 }
 
-/** `main` per camera defaults to null (no main stream pass to report). */
+/** A tagger as the hello reports it. */
+export function audioModelInfo(overrides: Partial<AudioModelInfo> = {}): AudioModelInfo {
+  return {
+    name: "tone",
+    sha256: "c".repeat(64),
+    headVersion: null,
+    headSha256: null,
+    ...overrides,
+  };
+}
+
+export function audioState(
+  cameraId: string,
+  state: AudioState,
+  reason: string | null = null,
+  atMs = Date.now(),
+): DaemonMessage {
+  return { type: "audio.state", cameraId, state, reason, atMs };
+}
+
+export function barkStart(
+  episodeId: string,
+  cameraId: string,
+  startMs: number,
+  overrides: { kind?: BarkKind; continuationOf?: string | null } = {},
+): DaemonMessage {
+  return {
+    type: "bark.start",
+    episodeId,
+    cameraId,
+    startMs,
+    kind: overrides.kind ?? "bark",
+    continuationOf: overrides.continuationOf ?? null,
+  };
+}
+
+/** A closed episode of 4 windows (hop 480 ms) from startMs to endMs. */
+export function barkEnd(
+  episodeId: string,
+  cameraId: string,
+  startMs: number,
+  endMs: number,
+  overrides: Partial<Omit<BarkEnd, "episodeId" | "cameraId" | "startMs" | "endMs">> = {},
+): DaemonMessage {
+  return {
+    type: "bark.end",
+    episodeId,
+    cameraId,
+    startMs,
+    endMs,
+    kind: "bark",
+    endReason: "quiet",
+    continuationOf: null,
+    barkCount: 3,
+    windows: 4,
+    positiveWindows: 3,
+    peakScore: 0.9,
+    peakMs: startMs + 500,
+    meanScore: 0.7,
+    confidence: 0.8,
+    peaks: { bark: 0.9, howl: 0.1, whine: 0.05, growl: 0.02, dog: 0.95 },
+    peakDbfs: -12,
+    clipStartMs: Math.max(0, startMs - 3000),
+    clipEndMs: endMs + 2000,
+    scores: {
+      hopMs: 480,
+      firstMs: startMs,
+      bark: [200, 230, 220, 40],
+      howl: [10, 20, 10, 0],
+      whine: [5, 5, 5, 5],
+      growl: [0, 0, 0, 0],
+    },
+    tagger: "tone",
+    headVersion: null,
+    ...overrides,
+  };
+}
+
+/** A camera's audio pipeline as health reports it (default: listening, nothing open). */
+export function audioHealth(overrides: Partial<AudioHealth> = {}): AudioHealth {
+  return {
+    state: "listening",
+    chunksIn: 500,
+    chunksDropped: 2,
+    restarts: 1,
+    windows: 400,
+    windowsGated: 300,
+    inferMsP50: 4,
+    inferMsP95: 9,
+    levelDbfsP50: -55,
+    floorDbfs: -62,
+    lastChunkMs: Date.now(),
+    openEpisode: null,
+    ...overrides,
+  };
+}
+
+/** `main` and `audio` per camera default to null (nothing to report). */
 export function health(
-  cameras: readonly { cameraId: string; state: CameraState; main?: MainHealth | null }[],
+  cameras: readonly {
+    cameraId: string;
+    state: CameraState;
+    main?: MainHealth | null;
+    audio?: AudioHealth | null;
+  }[],
   ep: EpStatus = { active: "cpu", coreml: "off", error: null },
 ): DaemonMessage {
   return {
@@ -393,6 +506,7 @@ export function health(
       inferMsP95: 40,
       lastFrameMs: Date.now(),
       main: c.main ?? null,
+      audio: c.audio ?? null,
     })),
     ep,
     rssBytes: 250_000_000,

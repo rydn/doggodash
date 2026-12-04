@@ -48,7 +48,11 @@ describe("migrations", () => {
     expect(user.map((t) => t.name).sort()).toEqual(
       [
         "analytics_coverage",
+        "audio_coverage",
+        "audio_label_spans",
+        "audio_labels",
         "audit_log",
+        "bark_episodes",
         "camera_pose_log",
         "camera_presets",
         "camera_streams",

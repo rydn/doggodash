@@ -4,6 +4,9 @@
 /** The query of one track list (filters only; the cursor is the infinite query's page param). */
 export type TrackListKeyQuery = Readonly<Record<string, string | number | undefined>>;
 
+/** The query of one bark episode list (filters only, like TrackListKeyQuery). */
+export type EpisodeListKeyQuery = Readonly<Record<string, string | number | undefined>>;
+
 export const queryKeys = {
   analytics: {
     all: () => ["analytics"] as const,
@@ -16,6 +19,21 @@ export const queryKeys = {
     track: (trackId: number) => ["analytics", "tracks", "one", trackId] as const,
     /** Timeline markers and coverage of one camera (any span). */
     markers: (cameraId: string) => ["analytics", "markers", cameraId] as const,
+  },
+  /** Bark detection (phase 3). bark.* SSE events invalidate episodes() and markers(cameraId). */
+  audio: {
+    all: () => ["audio"] as const,
+    /** Every episode list and episode detail. */
+    episodes: () => ["audio", "episodes"] as const,
+    episodeList: (query: EpisodeListKeyQuery) => ["audio", "episodes", "list", query] as const,
+    episode: (episodeId: number) => ["audio", "episodes", "one", episodeId] as const,
+    /** The labelling page's episode detail (pages/audio-label/queries.ts). */
+    labelEpisode: (episodeId: number) => ["audio", "episode", episodeId] as const,
+    /** Every camera's bark lane (episodes, labels, coverage); extend with [from, to]. */
+    markersAll: () => ["audio", "markers"] as const,
+    markers: (cameraId: string) => ["audio", "markers", cameraId] as const,
+    /** Label lists, label spans and the evaluation (they change together with a label). */
+    labels: () => ["audio", "labels"] as const,
   },
   auth: {
     state: () => ["auth", "state"] as const,

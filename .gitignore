@@ -29,3 +29,6 @@ recordings/
 # Python bytecode (offline test scripts)
 __pycache__/
 *.pyc
+
+# Trained on the user's own labelled audio; never committed
+models/bark-head*.json

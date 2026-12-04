@@ -78,6 +78,7 @@ export function analyticsStatusFixture(overrides: Partial<AnalyticsStatus> = {})
     rssBytes: 412_000_000,
     spool: { bytes: 2_000_000, oldestMs: ANALYTICS_T0, droppedUpdates: 0 },
     lastHealthMs: ANALYTICS_T0,
+    audioModel: { name: "yamnet", sha256: "cd".repeat(32), headVersion: 2 },
     cameras: [
       {
         cameraId: "fake-1",
@@ -106,6 +107,16 @@ export function analyticsStatusFixture(overrides: Partial<AnalyticsStatus> = {})
           },
         },
         coverageToday: 0.874,
+        audio: {
+          state: "listening",
+          levelDbfs: -42.4,
+          floorDbfs: -61,
+          gateOpenRatio: 0.12,
+          inferMsP95: 18.2,
+          chunksDropped: 0,
+          restarts: 1,
+          openEpisodeId: null,
+        },
       },
       {
         cameraId: "fake-2",

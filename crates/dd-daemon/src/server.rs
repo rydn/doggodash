@@ -25,11 +25,13 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use crate::audio::{AudioCommand, AudioHandle};
 use crate::auth::Auth;
 use crate::health::HealthState;
 use crate::pipeline::{Command, PipelineHandle};
 use crate::protocol::{
-    DaemonEnvelope, DaemonFrame, DaemonMessage, Hello, ModelInfo, NodeMessage, PROTOCOL_VERSION,
+    AudioModelInfo, DaemonEnvelope, DaemonFrame, DaemonMessage, Hello, ModelInfo, NodeMessage,
+    PROTOCOL_VERSION,
 };
 use crate::spool::{Spool, SpoolLimits};
 
@@ -68,6 +70,10 @@ pub struct Hub {
     pub model: ModelInfo,
     /// `track.update`s the pipeline dropped (hub channel full).
     pub pipeline_dropped: Arc<AtomicU64>,
+    /// The audio pipeline, `None` when the daemon has no audio config.
+    pub audio: Option<AudioHandle>,
+    /// `Hello.audioModel`: `None` without audio config or when the tagger failed to load.
+    pub audio_model: Option<AudioModelInfo>,
     conn: Option<(u64, mpsc::Sender<Utf8Bytes>)>,
 }
 
@@ -85,7 +91,23 @@ impl Hub {
             health,
             model,
             pipeline_dropped,
+            audio: None,
+            audio_model: None,
             conn: None,
+        }
+    }
+
+    /// Forwards config, pause and resume to the audio pipeline too, and announces its model.
+    #[must_use]
+    pub fn with_audio(mut self, audio: AudioHandle, model: Option<AudioModelInfo>) -> Self {
+        self.audio = Some(audio);
+        self.audio_model = model;
+        self
+    }
+
+    fn audio(&self, command: impl FnOnce() -> AudioCommand) {
+        if let Some(audio) = &self.audio {
+            audio.send(command());
         }
     }
 
@@ -180,11 +202,19 @@ impl Hub {
                     update.settings.spool_max_mb,
                     update.settings.spool_max_age_days,
                 ));
+                self.audio(|| AudioCommand::Config(update.clone()));
                 self.pipeline.send(Command::Config(update));
             }
             NodeMessage::Pose(pose) => self.pipeline.send(Command::Pose(pose)),
-            NodeMessage::Pause(pause) => self.pipeline.send(Command::Pause(pause)),
-            NodeMessage::Resume(resume) => self.pipeline.send(Command::Resume(resume)),
+            NodeMessage::Pause(pause) => {
+                // Audio stops on its own thread; the vision `paused` reply does not wait for it.
+                self.audio(|| AudioCommand::Pause(pause.camera_id.clone()));
+                self.pipeline.send(Command::Pause(pause));
+            }
+            NodeMessage::Resume(resume) => {
+                self.audio(|| AudioCommand::Resume(resume.camera_id.clone()));
+                self.pipeline.send(Command::Resume(resume));
+            }
         }
     }
 
@@ -201,6 +231,7 @@ impl Hub {
             model: self.model.clone(),
             ep: self.health.ep(),
             cameras: self.health.camera_states(),
+            audio_model: self.audio_model.clone(),
         });
         if !self.send_live(vec![live(hello)]).await {
             return;

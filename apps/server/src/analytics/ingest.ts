@@ -2,7 +2,8 @@
 // transaction; each envelope id goes into events_in first (INSERT OR IGNORE) and a replayed
 // envelope that is already there is skipped, so the daemon's at-least-once delivery stores
 // everything exactly once. Track updates and ends for an unknown track are skipped (events_in
-// still records them). Node then acks the frame's highest seq.
+// still records them). Audio messages (audio.state, bark.start, bark.end) are stored by
+// audio/ingest.ts in the same transaction. Node then acks the frame's highest seq.
 import {
   cameraPoseLog,
   cameraPresets,
@@ -16,6 +17,7 @@ import {
 } from "@doggodash/db";
 import type { ServerEvent } from "@doggodash/shared";
 import type {
+  AudioStateChange,
   CameraStateChange,
   DaemonEnvelope,
   Sample,
@@ -25,13 +27,24 @@ import type {
   ZoneEvent,
 } from "@doggodash/shared/daemon";
 import { and, desc, eq, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import {
+  type AudioIngestContext,
+  ingestAudio,
+  onDogTrack,
+  UNKNOWN_TAGGER,
+} from "../audio/ingest.js";
 import type { Logger } from "../log.js";
 import type { Clock } from "../scheduler.js";
+
+/** What audio ingest needs per frame: the attribution window and the hello's tagger name. */
+export type AudioIngestSettings = Pick<AudioIngestContext, "attributionWindowMs" | "tagger">;
 
 export interface IngestDeps {
   db: DbHandle;
   log: Logger;
   clock: Clock;
+  /** Read once per frame (default: a 5 s attribution window, tagger "unknown"). */
+  audio?: () => AudioIngestSettings;
 }
 
 export interface IngestOutcome {
@@ -44,10 +57,12 @@ export interface IngestOutcome {
   duplicates: number;
   /** Envelopes that could not be stored even on their own, skipped for good (logged). */
   failed: number;
-  /** track.started / track.updated / track.ended, to emit now that they are committed. */
+  /** track.* and bark.* events, to emit now that they are committed. */
   events: ServerEvent[];
   /** New camera.state bodies in order (committed), for coverage and status. */
   cameraStates: CameraStateChange[];
+  /** New audio.state bodies in order (committed), for audio coverage and status. */
+  audioStates: AudioStateChange[];
 }
 
 /** The frame could not be stored at all (e.g. the database is gone): do not ack it. */
@@ -76,7 +91,14 @@ interface Accumulator {
   duplicates: number;
   events: ServerEvent[];
   cameraStates: CameraStateChange[];
+  audioStates: AudioStateChange[];
 }
+
+/** Without the audio dependency: design-5's default attribution window. */
+const DEFAULT_AUDIO_INGEST: AudioIngestSettings = {
+  attributionWindowMs: 5000,
+  tagger: UNKNOWN_TAGGER,
+};
 
 type Tx = Parameters<Parameters<DbHandle["db"]["transaction"]>[0]>[0];
 
@@ -142,10 +164,11 @@ export function createIngest(deps: IngestDeps): Ingest {
       .get();
   }
 
-  function startTrack(tx: Tx, body: TrackStart, bootId: string, acc: Accumulator): void {
+  /** True when the track was stored. */
+  function startTrack(tx: Tx, body: TrackStart, bootId: string, acc: Accumulator): boolean {
     if (!cameraKnown(tx, body.cameraId)) {
       log.warn({ cameraId: body.cameraId }, "track.start for an unknown camera skipped");
-      return;
+      return false;
     }
     const first = body.first;
     const [x, y, w, h] = first.box;
@@ -175,7 +198,7 @@ export function createIngest(deps: IngestDeps): Ingest {
       .get();
     if (!row) {
       log.debug({ trackId: body.trackId }, "track.start for a stored track skipped");
-      return;
+      return false;
     }
     tx.insert(trackSamples).values(sampleRow(row.id, first)).run();
     acc.events.push({
@@ -185,6 +208,7 @@ export function createIngest(deps: IngestDeps): Ingest {
       class: body.class,
       startMs: body.startMs,
     });
+    return true;
   }
 
   function applyZoneEvent(tx: Tx, trackId: number, event: ZoneEvent): void {
@@ -273,14 +297,15 @@ export function createIngest(deps: IngestDeps): Ingest {
     for (const event of body.zones) applyZoneEvent(tx, track.id, event);
   }
 
-  function endTrack(tx: Tx, body: TrackEnd, acc: Accumulator): void {
+  /** The ended track's start, or null when nothing changed. */
+  function endTrack(tx: Tx, body: TrackEnd, acc: Accumulator): number | null {
     const track = trackByUuid(tx, body.trackId);
     if (!track) {
       log.debug({ trackId: body.trackId }, "track.end for an unknown track skipped");
-      return;
+      return null;
     }
     // A real end replaces Node's daemon_restart close-out; any other end is final.
-    if (track.endMs !== null && track.endReason !== "daemon_restart") return;
+    if (track.endMs !== null && track.endReason !== "daemon_restart") return null;
     const endMs = Math.max(body.endMs, track.startMs);
     const [x, y, w, h] = body.best.box;
     tx.update(tracks)
@@ -307,9 +332,16 @@ export function createIngest(deps: IngestDeps): Ingest {
     if (track.endMs === null) {
       acc.events.push({ type: "track.ended", cameraId: track.cameraId, trackId: track.id });
     }
+    return track.startMs;
   }
 
-  function applyOne(tx: Tx, envelope: DaemonEnvelope, bootId: string, acc: Accumulator): void {
+  function applyOne(
+    tx: Tx,
+    envelope: DaemonEnvelope,
+    audio: AudioIngestContext,
+    acc: Accumulator,
+  ): void {
+    const bootId = audio.bootId;
     const seq = envelope.seq;
     if (seq === null) return;
     const stored = tx
@@ -331,25 +363,36 @@ export function createIngest(deps: IngestDeps): Ingest {
     const body = envelope.body;
     switch (body.type) {
       case "track.start":
-        startTrack(tx, body, bootId, acc);
+        // A dog seen now may claim recent barks that had no visible dog.
+        if (startTrack(tx, body, bootId, acc)) onDogTrack(tx, body, audio, acc);
         break;
       case "track.update":
         updateTrack(tx, body, acc);
         break;
-      case "track.end":
-        endTrack(tx, body, acc);
+      case "track.end": {
+        const startMs = endTrack(tx, body, acc);
+        if (startMs !== null) onDogTrack(tx, { class: body.class, startMs }, audio, acc);
         break;
+      }
       case "camera.state": {
         const { type: _type, ...change } = body;
         acc.cameraStates.push(change);
         break;
       }
       default:
-        break; // hello, health and paused are never spooled
+        // audio.state, bark.start and bark.end; hello, health and paused are never spooled.
+        ingestAudio(tx, body, audio, acc);
+        break;
     }
   }
 
-  const fresh = (): Accumulator => ({ applied: 0, duplicates: 0, events: [], cameraStates: [] });
+  const fresh = (): Accumulator => ({
+    applied: 0,
+    duplicates: 0,
+    events: [],
+    cameraStates: [],
+    audioStates: [],
+  });
 
   return {
     ingest(envelopes, bootId) {
@@ -362,14 +405,21 @@ export function createIngest(deps: IngestDeps): Ingest {
           failed: 0,
           events: [],
           cameraStates: [],
+          audioStates: [],
         };
       }
       const upToSeq = spooled.reduce((m, e) => Math.max(m, e.seq ?? 0), 0);
+      const audio: AudioIngestContext = {
+        ...(deps.audio?.() ?? DEFAULT_AUDIO_INGEST),
+        bootId,
+        nowMs: deps.clock.now(),
+        log,
+      };
       let acc = fresh();
       let failed = 0;
       try {
         db.transaction((tx) => {
-          for (const envelope of spooled) applyOne(tx, envelope, bootId, acc);
+          for (const envelope of spooled) applyOne(tx, envelope, audio, acc);
         });
       } catch (frameErr) {
         log.warn(
@@ -380,7 +430,7 @@ export function createIngest(deps: IngestDeps): Ingest {
         for (const envelope of spooled) {
           const one = fresh();
           try {
-            db.transaction((tx) => applyOne(tx, envelope, bootId, one));
+            db.transaction((tx) => applyOne(tx, envelope, audio, one));
           } catch (err) {
             failed++;
             log.error(
@@ -393,6 +443,7 @@ export function createIngest(deps: IngestDeps): Ingest {
           acc.duplicates += one.duplicates;
           acc.events.push(...one.events);
           acc.cameraStates.push(...one.cameraStates);
+          acc.audioStates.push(...one.audioStates);
         }
         if (failed === spooled.length) {
           throw new IngestError("no message of the frame could be stored", { cause: frameErr });

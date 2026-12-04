@@ -1,5 +1,6 @@
-// Events: tracks the analyser stored, newest first, with filters (camera, class, days, zone,
-// minimum length), thumbnails, infinite scroll, a detail drawer and "play" into the timeline.
+// Events: two tabs kept in the URL (?tab=barks). Tracks: what the analyser saw, newest first,
+// with filters (camera, class, days, zone, minimum length), thumbnails, infinite scroll, a detail
+// drawer and "play" into the timeline. Barks: the bark episodes (barks/BarkList.tsx).
 import {
   type CameraSummary,
   DETECTION_CLASSES,
@@ -8,23 +9,29 @@ import {
 } from "@doggodash/shared/api";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useId, useMemo } from "react";
 import { errorMessage } from "../../api/client.js";
 import { camerasQuery } from "../../api/queries.js";
 import { formatDuration } from "../storage/format.js";
-import { localDayKey } from "../timeline/timeline-math.js";
+import { BarkList } from "./barks/BarkList.js";
 import { EventDrawer } from "./EventDrawer.js";
 import styles from "./Events.module.css";
 import {
+  clearedEventsSearch,
+  EVENTS_TABS,
   type EventsSearch,
   type EventsSearchPatch,
+  eventsTab,
+  isFiltered,
   MIN_DURATION_OPTIONS,
   minDurationLabel,
   patchEventsSearch,
+  switchEventsTab,
   trackFilterQuery,
   zoneOptions,
 } from "./filters.js";
 import { CLASS_COLORS, CLASS_LABELS, formatEventTime, trackDurationMs } from "./labels.js";
+import { CameraDayFilters, LoadMore } from "./list-parts.js";
 import { tracksQuery, zonesQuery } from "./queries.js";
 
 export interface EventsPageProps {
@@ -54,6 +61,68 @@ function byOrder(a: CameraSummary, b: CameraSummary): number {
 
 export function EventsPage({ search, onSearchChange }: EventsPageProps) {
   const cameras = useQuery(camerasQuery());
+  const cameraList = useMemo(() => [...(cameras.data ?? [])].sort(byOrder), [cameras.data]);
+  const cameraName = useCallback(
+    (id: string) => cameras.data?.find((c) => c.id === id)?.name ?? id,
+    [cameras.data],
+  );
+  const tab = eventsTab(search);
+  const tabsId = useId();
+
+  return (
+    <div className={styles["page"]}>
+      <header className={styles["header"]}>
+        <h1>Events</h1>
+        <div className={styles["tabs"]} role="tablist" aria-label="Event kinds">
+          {EVENTS_TABS.map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              id={`${tabsId}-${t}`}
+              aria-selected={tab === t}
+              aria-controls={`${tabsId}-panel`}
+              onClick={() => {
+                if (t !== tab) onSearchChange(switchEventsTab(search, t));
+              }}
+            >
+              {t === "barks" ? "Barks" : "Tracks"}
+            </button>
+          ))}
+        </div>
+      </header>
+      <div
+        role="tabpanel"
+        id={`${tabsId}-panel`}
+        aria-labelledby={`${tabsId}-${tab}`}
+        className={styles["page"]}
+      >
+        {tab === "barks" ? (
+          <BarkList
+            search={search}
+            onSearchChange={onSearchChange}
+            cameras={cameraList}
+            cameraName={cameraName}
+          />
+        ) : (
+          <TrackEvents
+            search={search}
+            onSearchChange={onSearchChange}
+            cameras={cameraList}
+            cameraName={cameraName}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface TabProps extends EventsPageProps {
+  cameras: readonly CameraSummary[];
+  cameraName(cameraId: string): string;
+}
+
+function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) {
   const filter = trackFilterQuery(search);
   const tracks = useInfiniteQuery({
     ...tracksQuery(filter.ok ? filter.query : {}),
@@ -65,35 +134,13 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
   });
 
   const set = (patch: EventsSearchPatch) => onSearchChange(patchEventsSearch(search, patch));
-  const cameraList = useMemo(() => [...(cameras.data ?? [])].sort(byOrder), [cameras.data]);
-  const cameraName = useCallback(
-    (id: string) => cameras.data?.find((c) => c.id === id)?.name ?? id,
-    [cameras.data],
-  );
   const list = useMemo(() => flattenPages(tracks.data?.pages ?? []), [tracks.data]);
   const zoneChoices = zoneOptions(zones.data ?? []);
   const minDurations: number[] = [...MIN_DURATION_OPTIONS];
   if (search.minDuration !== undefined && !minDurations.includes(search.minDuration)) {
     minDurations.push(search.minDuration);
   }
-  const today = localDayKey(Date.now());
-  const filtered = Object.keys(search).some((k) => k !== "track");
-
-  // Infinite scroll: load the next page when the end of the list comes near.
-  const sentinel = useRef<HTMLDivElement>(null);
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = tracks;
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !hasNextPage || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting) && !isFetchingNextPage) void fetchNextPage();
-      },
-      { rootMargin: "400px" },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  const filtered = isFiltered(search, "tracks");
 
   const closeDrawer = useCallback(
     () => onSearchChange(patchEventsSearch(search, { track: undefined })),
@@ -101,35 +148,9 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
   );
 
   return (
-    <div className={styles["page"]}>
-      <header className={styles["header"]}>
-        <h1>Events</h1>
-        {tracks.isSuccess && (
-          <span className={styles["muted"]}>
-            {list.length}
-            {hasNextPage ? "+" : ""} event{list.length === 1 ? "" : "s"}
-          </span>
-        )}
-      </header>
-
+    <>
       <section className={styles["filters"]} aria-label="Event filters">
-        <label>
-          Camera
-          <select
-            value={search.camera ?? ""}
-            onChange={(e) => set({ camera: e.target.value || undefined })}
-          >
-            <option value="">All cameras</option>
-            {cameraList.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-            {search.camera !== undefined && !cameraList.some((c) => c.id === search.camera) && (
-              <option value={search.camera}>{search.camera}</option>
-            )}
-          </select>
-        </label>
+        <CameraDayFilters search={search} set={set} cameras={cameras} />
         <label>
           Class
           <select
@@ -147,24 +168,6 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
               </option>
             ))}
           </select>
-        </label>
-        <label>
-          From
-          <input
-            type="date"
-            value={search.from ?? ""}
-            max={today}
-            onChange={(e) => set({ from: e.target.value || undefined })}
-          />
-        </label>
-        <label>
-          To
-          <input
-            type="date"
-            value={search.to ?? ""}
-            max={today}
-            onChange={(e) => set({ to: e.target.value || undefined })}
-          />
         </label>
         <label>
           Zone
@@ -199,11 +202,21 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
             ))}
           </select>
         </label>
-        <button type="button" onClick={() => onSearchChange({})} disabled={!filtered}>
+        <button
+          type="button"
+          onClick={() => onSearchChange(clearedEventsSearch(search))}
+          disabled={!filtered}
+        >
           Clear filters
         </button>
       </section>
 
+      {tracks.isSuccess && (
+        <p className={styles["muted"]}>
+          {list.length}
+          {tracks.hasNextPage ? "+" : ""} event{list.length === 1 ? "" : "s"}
+        </p>
+      )}
       {!filter.ok && <p className={styles["muted"]}>{filter.reason}</p>}
       {filter.ok && tracks.isPending && <p className={styles["muted"]}>Loading events…</p>}
       {tracks.isError && !tracks.isFetchNextPageError && (
@@ -233,18 +246,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
         </ul>
       )}
 
-      <div ref={sentinel} className={styles["more"]}>
-        {hasNextPage && (
-          <button type="button" onClick={() => void fetchNextPage()} disabled={isFetchingNextPage}>
-            {isFetchingNextPage ? "Loading…" : "Load more"}
-          </button>
-        )}
-        {tracks.isFetchNextPageError && (
-          <p role="alert" className={styles["error"]}>
-            {errorMessage(tracks.error)}
-          </p>
-        )}
-      </div>
+      <LoadMore pager={tracks} />
 
       {search.track !== undefined && (
         <EventDrawer
@@ -254,7 +256,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
           onClose={closeDrawer}
         />
       )}
-    </div>
+    </>
   );
 }
 

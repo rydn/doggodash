@@ -2,6 +2,7 @@
 // Shape matches the measured Tapo C530WS: H.264 Main, ~20 fps, a keyframe every 2.5 s,
 // G.711 A-law 8 kHz mono audio, a 2880x1620 main stream and a 640x360 sub stream.
 
+import type { AudioScene } from "./audio-scenes.js";
 import { type DogWalkLayout, type DogWalkScene, dogWalkLayout } from "./scenes.js";
 
 /** Loopback ports. None of them clash with a production go2rtc (1984/8554/8555) or the dev server. */
@@ -48,6 +49,8 @@ export interface FakeCameraSpec {
   pattern: "testsrc2" | "testsrc";
   /** Sine tone of the audio track, so the two cameras sound different. */
   toneHz: number;
+  /** "tone" (default): the sine above. "barks": marker bursts on a schedule (audio-scenes.ts). */
+  audio: AudioScene;
   onvifPort: number;
   /** The dog-walk scene (scenes.ts): this photo walks across both streams. Absent: test picture only. */
   dogImage?: string;
@@ -74,6 +77,8 @@ export interface CameraOptions {
   ports?: FakePorts;
   /** The dog-walk scene on `dogWalk.cameras` (default: fake-1 only). */
   dogWalk?: DogWalkOptions;
+  /** Audio scene of every camera (default "tone"). */
+  audio?: AudioScene;
 }
 
 export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
@@ -88,6 +93,7 @@ export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
   const dogLayout = options.dogWalk ? dogWalkLayout(options.dogWalk) : undefined;
   return defs.map((d, i) => ({
     ...d,
+    audio: options.audio ?? "tone",
     onvifPort: ports.onvifBase + i,
     ...(options.dogWalk && dogLayout && dogCameras.includes(d.id)
       ? { dogImage: options.dogWalk.image, dogLayout }

@@ -1,7 +1,13 @@
 // Events page filters: kept in the URL search (so "back" from the timeline restores them),
 // parsed leniently (a bad value is dropped, never an error page) and turned into the query of
-// GET /api/analytics/tracks. Pure, no DOM.
+// GET /api/analytics/tracks or, on the Barks tab, GET /api/audio/episodes. Pure, no DOM.
 import {
+  type BarkAttribution,
+  type BarkKind,
+  type BarkReview,
+  barkAttributionSchema,
+  barkKindSchema,
+  barkReviewSchema,
   cameraIdSchema,
   type DetectionClass,
   detectionClassSchema,
@@ -9,7 +15,13 @@ import {
 } from "@doggodash/shared/api";
 import { localDayBounds, localDayKey } from "../timeline/timeline-math.js";
 
+/** The tabs of the events page; tracks is the default and never written to the URL. */
+export const EVENTS_TABS = ["tracks", "barks"] as const;
+export type EventsTab = (typeof EVENTS_TABS)[number];
+
 export interface EventsSearch {
+  /** Only "barks" is kept (tracks is the default). */
+  tab?: "barks";
   camera?: string;
   class?: DetectionClass;
   /** First local day shown (YYYY-MM-DD), inclusive. */
@@ -22,7 +34,16 @@ export interface EventsSearch {
   minDuration?: number;
   /** The track whose detail drawer is open. */
   track?: number;
+  /** Barks tab: episode kind, attribution and review filters. */
+  kind?: BarkKind;
+  attribution?: BarkAttribution;
+  review?: BarkReview;
+  /** The bark episode whose detail drawer is open. */
+  episode?: number;
 }
+
+/** Keys that open a drawer rather than filter the list. */
+const DRAWER_KEYS = ["track", "episode"] as const;
 
 export type EventsSearchPatch = { [K in keyof EventsSearch]?: EventsSearch[K] | undefined };
 
@@ -51,6 +72,7 @@ function isDayKey(value: string): boolean {
 /** The route's validateSearch: keeps the valid filters, drops everything else. */
 export function parseEventsSearch(search: Record<string, unknown>): EventsSearch {
   const out: EventsSearch = {};
+  if (search["tab"] === "barks") out.tab = "barks";
   const camera = text(search["camera"]);
   if (camera !== undefined && cameraIdSchema.safeParse(camera).success) out.camera = camera;
   const cls = detectionClassSchema.safeParse(search["class"]);
@@ -65,20 +87,64 @@ export function parseEventsSearch(search: Record<string, unknown>): EventsSearch
   if (minDuration !== undefined) out.minDuration = minDuration;
   const track = positiveInt(search["track"]);
   if (track !== undefined) out.track = track;
+  const kind = barkKindSchema.safeParse(search["kind"]);
+  if (kind.success) out.kind = kind.data;
+  const attribution = barkAttributionSchema.safeParse(search["attribution"]);
+  if (attribution.success) out.attribution = attribution.data;
+  const review = barkReviewSchema.safeParse(search["review"]);
+  if (review.success) out.review = review.data;
+  const episode = positiveInt(search["episode"]);
+  if (episode !== undefined) out.episode = episode;
   return out;
 }
 
 /**
  * Apply a filter change: undefined clears a filter, another camera clears the zone, and any
- * change that does not name `track` closes the detail drawer.
+ * change that does not name `track` (or `episode`) closes that detail drawer.
  */
 export function patchEventsSearch(search: EventsSearch, patch: EventsSearchPatch): EventsSearch {
   const next: Record<string, unknown> = { ...search, ...patch };
   if ("camera" in patch && patch.camera !== search.camera && !("zone" in patch)) {
     delete next["zone"];
   }
-  if (!("track" in patch)) delete next["track"];
+  for (const key of DRAWER_KEYS) if (!(key in patch)) delete next[key];
   return parseEventsSearch(next);
+}
+
+/** The tab the search shows. */
+export function eventsTab(search: EventsSearch): EventsTab {
+  return search.tab ?? "tracks";
+}
+
+/** Switch tabs: the filters stay (those of the other tab are ignored), drawers close. */
+export function switchEventsTab(search: EventsSearch, tab: EventsTab): EventsSearch {
+  return patchEventsSearch(search, { tab: tab === "barks" ? "barks" : undefined });
+}
+
+/** Whether the tab's list is filtered (drawers do not count). */
+export function isFiltered(search: EventsSearch, tab: EventsTab): boolean {
+  const keys: readonly (keyof EventsSearch)[] =
+    tab === "barks"
+      ? ["camera", "from", "to", "kind", "attribution", "review"]
+      : ["camera", "class", "from", "to", "zone", "minDuration"];
+  return keys.some((k) => search[k] !== undefined);
+}
+
+/** Clear the tab's filters (the tab itself stays). */
+export function clearedEventsSearch(search: EventsSearch): EventsSearch {
+  return search.tab ? { tab: search.tab } : {};
+}
+
+/** The local-day range of the filters as [from, to) ms, or why it selects nothing. */
+function dayRange(
+  search: EventsSearch,
+): { ok: true; from?: number; to?: number } | { ok: false; reason: string } {
+  const from = search.from !== undefined ? localDayBounds(search.from).startMs : undefined;
+  const to = search.to !== undefined ? localDayBounds(search.to).endMs : undefined;
+  if (from !== undefined && to !== undefined && to <= from) {
+    return { ok: false, reason: "The end date is before the start date." };
+  }
+  return { ok: true, ...(from !== undefined && { from }), ...(to !== undefined && { to }) };
 }
 
 /** The filters of GET /api/analytics/tracks (no cursor or limit). */
@@ -98,13 +164,38 @@ export function trackFilterQuery(
   const query: TrackFilterQuery = {};
   if (search.camera !== undefined) query.cameraId = search.camera;
   if (search.class !== undefined) query.class = search.class;
-  if (search.from !== undefined) query.from = localDayBounds(search.from).startMs;
-  if (search.to !== undefined) query.to = localDayBounds(search.to).endMs;
-  if (query.from !== undefined && query.to !== undefined && query.to <= query.from) {
-    return { ok: false, reason: "The end date is before the start date." };
-  }
+  const days = dayRange(search);
+  if (!days.ok) return days;
+  if (days.from !== undefined) query.from = days.from;
+  if (days.to !== undefined) query.to = days.to;
   if (search.zone !== undefined && search.camera !== undefined) query.zoneId = search.zone;
   if (search.minDuration !== undefined) query.minDurationMs = search.minDuration * 1000;
+  return { ok: true, query };
+}
+
+/** The filters of GET /api/audio/episodes (no cursor or limit). */
+export type EpisodeFilterQuery = {
+  cameraId?: string;
+  from?: number;
+  to?: number;
+  kind?: BarkKind;
+  attribution?: BarkAttribution;
+  review?: BarkReview;
+};
+
+/** The episode list query of the filters (Barks tab), or why they select nothing. */
+export function episodeFilterQuery(
+  search: EventsSearch,
+): { ok: true; query: EpisodeFilterQuery } | { ok: false; reason: string } {
+  const query: EpisodeFilterQuery = {};
+  if (search.camera !== undefined) query.cameraId = search.camera;
+  const days = dayRange(search);
+  if (!days.ok) return days;
+  if (days.from !== undefined) query.from = days.from;
+  if (days.to !== undefined) query.to = days.to;
+  if (search.kind !== undefined) query.kind = search.kind;
+  if (search.attribution !== undefined) query.attribution = search.attribution;
+  if (search.review !== undefined) query.review = search.review;
   return { ok: true, query };
 }
 

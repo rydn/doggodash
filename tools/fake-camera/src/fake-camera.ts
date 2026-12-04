@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { AudioScene } from "./audio-scenes.js";
 import {
   cameraOfStream,
   DEFAULT_PORTS,
@@ -49,6 +50,8 @@ export interface FakeCameraOptions {
    * (fixtures.ts), on fake-1 unless `cameras`; `heightFraction` resizes the dog.
    */
   dogWalk?: DogWalkOptions;
+  /** Audio scene of every camera: "tone" (default) or "barks" (audio-scenes.ts). */
+  audio?: AudioScene;
   log?: (line: string) => void;
 }
 
@@ -133,6 +136,7 @@ export async function startFakeCamera(options: FakeCameraOptions = {}): Promise<
     light: options.light ?? false,
     ports,
     ...(options.dogWalk ? { dogWalk: options.dogWalk } : {}),
+    ...(options.audio ? { audio: options.audio } : {}),
   });
   const go2rtcBin =
     options.go2rtcBin ??

@@ -11,8 +11,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::protocol::{
-    ActiveEp, CameraHealth, CameraState, CameraStatus, CoremlState, EpStatus, Health, MainHealth,
-    MainState, SpoolHealth,
+    ActiveEp, AudioHealth, CameraHealth, CameraState, CameraStatus, CoremlState, EpStatus, Health,
+    MainHealth, MainState, SpoolHealth,
 };
 
 /// Inference times kept per camera for the percentiles.
@@ -100,6 +100,9 @@ struct Inner {
     previous_main: HashMap<String, [u64; 4]>,
     previous_ms: Option<u64>,
     last: Option<Health>,
+    /// Audio health per camera, as the `dd-audio` thread last published it. Empty when the
+    /// daemon has no audio config, so every camera reports `audio: null`.
+    audio: HashMap<String, AudioHealth>,
 }
 
 /// Shared between the pipeline (writer), the hub (reports) and the HTTP health route.
@@ -135,6 +138,7 @@ impl HealthState {
                 previous_main: HashMap::new(),
                 previous_ms: None,
                 last: None,
+                audio: HashMap::new(),
             })),
             boot_id,
             started_ms,
@@ -160,6 +164,16 @@ impl HealthState {
     /// Replaces the camera list (config order).
     pub fn set_cameras(&self, cameras: Vec<CameraSnapshot>) {
         self.lock().cameras = cameras;
+    }
+
+    /// Replaces the audio health of every camera (from the `dd-audio` thread).
+    pub fn set_audio(&self, audio: HashMap<String, AudioHealth>) {
+        self.lock().audio = audio;
+    }
+
+    /// One camera's audio health, `None` without audio config (or before the first publish).
+    pub fn audio(&self, camera_id: &str) -> Option<AudioHealth> {
+        self.lock().audio.get(camera_id).cloned()
     }
 
     pub fn camera_states(&self) -> Vec<CameraStatus> {
@@ -231,6 +245,7 @@ impl HealthState {
                     infer_ms_p95: percentile(&sorted, 0.95),
                     last_frame_ms: c.last_frame_ms,
                     main,
+                    audio: inner.audio.get(&c.camera_id).cloned(),
                 }
             })
             .collect();
@@ -373,6 +388,41 @@ mod tests {
         assert_eq!(http.health.as_ref().map(|x| x.cameras.len()), Some(1));
         assert_eq!(h.camera_states()[0].state, CameraState::Analysing);
         assert_eq!(c.main, None);
+        assert_eq!(c.audio, None, "no audio config: audio null");
+    }
+
+    #[test]
+    fn report_includes_the_published_audio_health() {
+        use crate::protocol::AudioState;
+        let h = HealthState::new(ep(), Uuid::now_v7(), 0);
+        h.set_cameras(vec![
+            CameraSnapshot::new("garden", CameraState::Analysing),
+            CameraSnapshot::new("porch", CameraState::Analysing),
+        ]);
+        let audio = AudioHealth {
+            state: AudioState::Listening,
+            chunks_in: 10,
+            chunks_dropped: 0,
+            restarts: 0,
+            windows: 2,
+            windows_gated: 1,
+            infer_ms_p50: Some(1.0),
+            infer_ms_p95: Some(2.0),
+            level_dbfs_p50: Some(-40.0),
+            floor_dbfs: Some(-60.0),
+            last_chunk_ms: Some(5),
+            open_episode: None,
+        };
+        h.set_audio(HashMap::from([("garden".to_owned(), audio.clone())]));
+        let spool = SpoolHealth {
+            bytes: 0,
+            oldest_ms: None,
+            dropped_updates: 0,
+        };
+        let r = h.report(spool, 1_000);
+        assert_eq!(r.cameras[0].audio.as_ref(), Some(&audio));
+        assert_eq!(r.cameras[1].audio, None);
+        assert_eq!(h.audio("garden"), Some(audio));
     }
 
     #[test]

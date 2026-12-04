@@ -7,6 +7,7 @@ import {
   type CameraPatch,
   type CameraSummary,
   cameraRoutes,
+  mergeAnalyticsSettings,
   type Settings,
   type SettingsPatch,
   type SystemStatus,
@@ -320,8 +321,11 @@ export function registerSystemRoutes(app: FastifyInstance, services: Services): 
     const before = services.settings.get();
     const patch: SettingsPatch = request.body;
     if (patch.analytics) {
-      // Cross-field rules (track >= event retention) apply to the merged result.
-      const merged = analyticsSettingsSchema.safeParse({ ...before.analytics, ...patch.analytics });
+      // Cross-field rules (track >= event retention) apply to the merged result; a partial
+      // audio patch merges into the current audio settings.
+      const merged = analyticsSettingsSchema.safeParse(
+        mergeAnalyticsSettings(before.analytics, patch.analytics),
+      );
       if (!merged.success) {
         const issue = merged.error.issues[0];
         throw new HttpError(

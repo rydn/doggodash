@@ -7,15 +7,19 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, mkdirSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { cameraPoseLog, detectionSettings, zones as zonesTable } from "@doggodash/db";
+import { barkEpisodes, cameraPoseLog, detectionSettings, zones as zonesTable } from "@doggodash/db";
 import {
   type AnalyticsState,
   type AnalyticsStatus,
+  type AudioCameraHealth,
   type DetectionOverrides,
   detectionOverridesSchema,
   type ProcessStatus,
 } from "@doggodash/shared";
 import {
+  type AudioHealth,
+  type AudioModelInfo,
+  type AudioState,
   type CameraPose,
   type CameraState,
   type ConfigUpdate,
@@ -26,7 +30,9 @@ import {
   type ModelInfo,
   PROTOCOL_VERSION,
 } from "@doggodash/shared/daemon";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { AudioCoverageTracker, audioCoverageStateOf } from "../audio/coverage.js";
+import { closeStaleEpisodes, UNKNOWN_TAGGER } from "../audio/ingest.js";
 import { enabledCameras, type Go2rtcService } from "../go2rtc/index.js";
 import type { PtzService } from "../ptz/index.js";
 import type { RecorderService } from "../recorder/index.js";
@@ -42,6 +48,10 @@ import {
   DAEMON_DOWN_AFTER_MS,
 } from "./coverage.js";
 import {
+  AUDIO_GATE_HOLD_MS,
+  AUDIO_INPUT_QUERY,
+  type AudioEpisodeParams,
+  AudioStreamGate,
   buildDaemonConfigFile,
   buildRuntimeConfig,
   DAEMON_CONFIG_FILE,
@@ -58,6 +68,9 @@ import { createIngest, type IngestOutcome } from "./ingest.js";
 
 export { CoverageTracker, coverageStateOf } from "./coverage.js";
 export {
+  AUDIO_EPISODE_DEFAULTS,
+  AUDIO_GATE_HOLD_MS,
+  type AudioEpisodeParams,
   DAEMON_CONFIG_FILE,
   DAEMON_TOKEN_ENV,
   type DaemonConfigFile,
@@ -95,6 +108,10 @@ export interface AnalyticsOptions {
   daemonDownAfterMs?: number;
   /** Recording on main this long opens the main stream gate (default MAIN_GATE_HOLD_MS). */
   mainGateHoldMs?: number;
+  /** Recording a stream this long opens its audio (default AUDIO_GATE_HOLD_MS). */
+  audioGateHoldMs?: number;
+  /** How episodes open and close (default AUDIO_EPISODE_DEFAULTS). */
+  audioEpisode?: AudioEpisodeParams;
   watchdogIntervalMs?: number;
   backoff?: Partial<BackoffOptions>;
   client?: Pick<
@@ -138,6 +155,28 @@ interface CameraDaemonState {
   state: CameraState;
   reason: string | null;
   sinceMs: number;
+}
+
+interface CameraAudioState {
+  state: AudioState;
+  reason: string | null;
+}
+
+/** The status API's view of a camera's audio health. */
+function audioStatusOf(health: AudioHealth, openEpisodeId: number | null): AudioCameraHealth {
+  return {
+    state: health.state,
+    levelDbfs: health.levelDbfsP50,
+    floorDbfs: health.floorDbfs,
+    gateOpenRatio:
+      health.windows > 0
+        ? Math.min(1, Math.max(0, (health.windows - health.windowsGated) / health.windows))
+        : null,
+    inferMsP95: health.inferMsP95,
+    chunksDropped: health.chunksDropped,
+    restarts: health.restarts,
+    openEpisodeId,
+  };
 }
 
 interface PauseWaiter {
@@ -188,7 +227,17 @@ export function createAnalytics(
   const authorization = `Bearer ${token}`;
 
   const coverage = new CoverageTracker(deps.db, log);
-  const ingest = createIngest({ db: deps.db, log, clock: deps.clock });
+  const audioCoverage = new AudioCoverageTracker(deps.db, log);
+  const attributionWindowMs = () => deps.settings.get().analytics.audio.attributionWindowS * 1000;
+  const ingest = createIngest({
+    db: deps.db,
+    log,
+    clock: deps.clock,
+    audio: () => ({
+      attributionWindowMs: attributionWindowMs(),
+      tagger: hello?.audioModel?.name ?? UNKNOWN_TAGGER,
+    }),
+  });
 
   let started = false;
   let launched = false;
@@ -204,6 +253,9 @@ export function createAnalytics(
 
   let hello: Hello | null = null;
   let model: ModelInfo | null = null;
+  /** The audio tagger of the last hello (null: audio off or not loaded). */
+  let audioModel: AudioModelInfo | null = null;
+  const audioStates = new Map<string, CameraAudioState>();
   let connectedSinceMs: number | null = null;
   let disconnectedSinceMs: number | null = null;
   let spawnedAtMs: number | null = null;
@@ -224,6 +276,7 @@ export function createAnalytics(
   const paused = new Set<string>();
   const waiters = new Map<string, PauseWaiter>();
   const mainGate = new MainStreamGate(options.mainGateHoldMs ?? MAIN_GATE_HOLD_MS);
+  const audioGate = new AudioStreamGate(options.audioGateHoldMs ?? AUDIO_GATE_HOLD_MS);
 
   // ---- state ----------------------------------------------------------------------------------
 
@@ -289,14 +342,39 @@ export function createAnalytics(
       : null;
   }
 
-  /** True when a camera's main stream gate opened or closed since the last runtime config. */
-  function mainGateChanged(nowMs: number): boolean {
+  /**
+   * The camera's audio URL (`?audio` on the stream the recorder has steadily held for the
+   * hold time, design-5), else null (updates the gate). Never the sub stream while only the
+   * daemon's video reader holds it; a degrade or restart clears it at once.
+   */
+  function audioInputUrl(cameraId: string, nowMs: number): string | null {
+    const stream = audioGate.update(cameraId, deps.recorder.state(cameraId), nowMs);
+    return stream === null ? null : `${deps.go2rtc.rtspUrl(cameraId, stream)}${AUDIO_INPUT_QUERY}`;
+  }
+
+  /** Feed both stream gates the camera's recorder state now. */
+  function updateGates(cameraId: string, nowMs: number): void {
+    const recorder = deps.recorder.state(cameraId);
+    mainGate.update(cameraId, recorder, nowMs);
+    audioGate.update(cameraId, recorder, nowMs);
+  }
+
+  /** True when a camera's main stream or audio gate changed since the last runtime config. */
+  function gatesChanged(nowMs: number): boolean {
     let changed = false;
     for (const cameraId of cameraIds) {
-      const sent = runtime?.cameras.find((cam) => cam.cameraId === cameraId)?.mainInputUrl ?? null;
-      if (mainInputUrl(cameraId, nowMs) !== sent) changed = true;
+      const sent = runtime?.cameras.find((cam) => cam.cameraId === cameraId);
+      if (mainInputUrl(cameraId, nowMs) !== (sent?.mainInputUrl ?? null)) changed = true;
+      if (audioInputUrl(cameraId, nowMs) !== (sent?.audioInputUrl ?? null)) changed = true;
     }
     return changed;
+  }
+
+  /** Listening is on for the camera in the runtime config last sent. */
+  function audioOn(cameraId: string): boolean {
+    const cam = runtime?.cameras.find((c) => c.cameraId === cameraId);
+    if (!cam || !runtime) return false;
+    return cam.enabled && (cam.detection ?? runtime.settings).audio.enabled;
   }
 
   function buildRuntime(): ConfigUpdate {
@@ -327,6 +405,7 @@ export function createAnalytics(
           cameraId,
           inputUrl: `${deps.go2rtc.rtspUrl(cameraId, "sub")}${SUB_INPUT_QUERY}`,
           mainInputUrl: mainInputUrl(cameraId, now),
+          audioInputUrl: audioInputUrl(cameraId, now),
           cameraEnabled: enabled.has(cameraId),
           detectionEnabled: row?.enabled ?? true,
           overrides: row ? parseOverrides(cameraId, row.overrides) : null,
@@ -335,6 +414,7 @@ export function createAnalytics(
         };
       }),
       zones: zoneRows,
+      ...(options.audioEpisode ? { audioEpisode: options.audioEpisode } : {}),
     });
     for (const warning of warnings) warnOnce(warning);
     return config;
@@ -432,6 +512,20 @@ export function createAnalytics(
     coverage.set(cameraId, coverageStateOf(cameraState), atMs, nowMs);
   }
 
+  function applyAudioState(
+    cameraId: string,
+    audioState: AudioState,
+    reason: string | null,
+    atMs: number,
+    nowMs: number,
+  ): void {
+    if (!known.has(cameraId)) return;
+    audioStates.set(cameraId, { state: audioState, reason });
+    // Health carries no reason: an off camera is disabled unless it should be listening.
+    const offReason = () => (audioOn(cameraId) ? "no_stream" : "disabled");
+    audioCoverage.set(cameraId, audioCoverageStateOf(audioState, reason, offReason), atMs, nowMs);
+  }
+
   /**
    * Close open tracks the connected boot cannot own (design-3 s12). Runs on live messages only,
    * which the daemon sends after its replay, so a replayed real end comes first.
@@ -445,6 +539,19 @@ export function createAnalytics(
         deps.events.emit(event);
       }
     });
+    safely("could not close bark episodes of a previous daemon run", () => {
+      // An old boot listened at most until this boot was spawned (or connected).
+      const boundMs = spawnedAtMs ?? connectedSinceMs ?? nowMs;
+      const events = closeStaleEpisodes(
+        deps.db,
+        bootId,
+        spawnedAtMs ?? 0,
+        boundMs,
+        attributionWindowMs(),
+      );
+      if (events.length > 0) log.info({ events: events.length }, "closed stale bark episodes");
+      for (const event of events) deps.events.emit(event);
+    });
   }
 
   function onHealth(health: Health, nowMs: number): void {
@@ -453,6 +560,9 @@ export function createAnalytics(
     for (const cam of health.cameras) {
       if (cameraStates.get(cam.cameraId)?.state !== cam.state) {
         applyCameraState(cam.cameraId, cam.state, null, nowMs, nowMs);
+      }
+      if (cam.audio && audioStates.get(cam.cameraId)?.state !== cam.audio.state) {
+        applyAudioState(cam.cameraId, cam.audio.state, null, nowMs, nowMs);
       }
     }
     evaluateEp(health.ep);
@@ -463,6 +573,7 @@ export function createAnalytics(
     const now = deps.clock.now();
     hello = daemonHello;
     model = daemonHello.model;
+    audioModel = daemonHello.audioModel;
     connectedSinceMs = now;
     disconnectedSinceMs = null;
     lastHealth = null;
@@ -487,6 +598,10 @@ export function createAnalytics(
         cameraStates.delete(cameraId);
         coverage.set(cameraId, null, now, now);
       }
+      // The hello carries no audio states: unknown until the boot's audio.state messages (it
+      // sends one per change, also on start) or its health say more.
+      audioStates.delete(cameraId);
+      audioCoverage.set(cameraId, null, now, now);
     }
     evaluateEp(daemonHello.ep);
     applyConfig("always");
@@ -505,6 +620,9 @@ export function createAnalytics(
     const now = deps.clock.now();
     for (const change of outcome.cameraStates) {
       applyCameraState(change.cameraId, change.state, change.reason, change.sinceMs, now);
+    }
+    for (const change of outcome.audioStates) {
+      applyAudioState(change.cameraId, change.state, change.reason, change.atMs, now);
     }
     for (const event of outcome.events) deps.events.emit(event);
     for (const { body } of envelopes) {
@@ -534,6 +652,7 @@ export function createAnalytics(
       const now = deps.clock.now();
       disconnectedSinceMs = now;
       coverage.extend(now);
+      audioCoverage.extend(now);
       lastExtendMs = now;
     }
     if (state === "running" || epError) {
@@ -642,9 +761,9 @@ export function createAnalytics(
   function tick(): void {
     if (!started) return;
     const now = deps.clock.now();
-    // Checked on every tick (also before the launch, so the hold is already running): a gate
+    // Checked on every tick (also before the launch, so the holds are already running): a gate
     // opens here; a recorder.state event closes it at once.
-    const gateChanged = mainGateChanged(now);
+    const gateChanged = gatesChanged(now);
     if (!launched) {
       launchIfReady();
       return;
@@ -652,6 +771,7 @@ export function createAnalytics(
     if (client?.ready) {
       if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
         coverage.extend(now);
+        audioCoverage.extend(now);
         lastExtendMs = now;
       }
       if (now - lastCloseOutMs >= CLOSE_OUT_INTERVAL_MS) closeOut(now);
@@ -660,9 +780,16 @@ export function createAnalytics(
       if (downSince !== null && now - downSince >= daemonDownAfterMs) {
         for (const cam of runtime?.cameras ?? []) {
           coverage.set(cam.cameraId, cam.enabled ? "daemon_down" : "disabled", downSince, now);
+          audioCoverage.set(
+            cam.cameraId,
+            audioOn(cam.cameraId) ? "daemon_down" : "disabled",
+            downSince,
+            now,
+          );
         }
         if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
           coverage.extend(now);
+          audioCoverage.extend(now);
           lastExtendMs = now;
         }
         if (state === "starting") setState("disconnected", "dd-daemon is not reachable");
@@ -690,6 +817,9 @@ export function createAnalytics(
     // The host's local midnight, like the web app's day filters.
     const dayStart = new Date(now).setHours(0, 0, 0, 0);
     const switches = detectionEnabled();
+    const openEpisodes = openEpisodeIds(
+      ready ? (lastHealth?.cameras.flatMap((c) => c.audio?.openEpisode ?? []) ?? []) : [],
+    );
     return {
       state: started ? state : "disabled",
       detail: started ? detail : "not started",
@@ -732,9 +862,40 @@ export function createAnalytics(
               }
             : null,
           coverageToday: coverage.fraction(cameraId, dayStart, now, ready ? now : undefined),
+          audio: health?.audio
+            ? audioStatusOf(
+                health.audio,
+                health.audio.openEpisode === null
+                  ? null
+                  : (openEpisodes.get(health.audio.openEpisode) ?? null),
+              )
+            : null,
         };
       }),
+      audioModel: audioModel
+        ? {
+            name: audioModel.name,
+            sha256: audioModel.sha256,
+            headVersion:
+              audioModel.headVersion !== null && audioModel.headVersion >= 1
+                ? audioModel.headVersion
+                : null,
+          }
+        : null,
     };
+  }
+
+  /** Database ids of the daemon's open episodes (by uuid; not stored yet: left out). */
+  function openEpisodeIds(uuids: string[]): Map<string, number> {
+    if (uuids.length === 0) return new Map();
+    return new Map(
+      deps.db.db
+        .select({ uuid: barkEpisodes.uuid, id: barkEpisodes.id })
+        .from(barkEpisodes)
+        .where(inArray(barkEpisodes.uuid, uuids))
+        .all()
+        .map((row) => [row.uuid, row.id]),
+    );
   }
 
   function status(): ComponentStatus {
@@ -774,18 +935,13 @@ export function createAnalytics(
         }),
         deps.settings.onChange(() => safely("could not apply settings", () => applyConfig())),
         // Enabling or disabling a camera restarts its recorder (system.updateCamera), and the
-        // recorder's state gates the main stream pass (a degraded recorder closes it at once).
+        // recorder's state gates the main stream pass and the audio (a degraded recorder closes
+        // the main gate and clears the audio URL at once).
         deps.events.on("recorder.state", (event) =>
           safely("could not apply a camera change", () => {
             // The gate follows every flap, also before the daemon launches (applyConfig returns
             // then): a recorder restarted since the last tick must restart the hold.
-            if (cameraIds.includes(event.cameraId)) {
-              mainGate.update(
-                event.cameraId,
-                deps.recorder.state(event.cameraId),
-                deps.clock.now(),
-              );
-            }
+            if (cameraIds.includes(event.cameraId)) updateGates(event.cameraId, deps.clock.now());
             applyConfig();
           }),
         ),
@@ -806,6 +962,7 @@ export function createAnalytics(
         await supervisor.stop();
         await client?.stop();
         coverage.closeAll(deps.clock.now());
+        audioCoverage.closeAll(deps.clock.now());
       }
       launched = false;
       client = null;

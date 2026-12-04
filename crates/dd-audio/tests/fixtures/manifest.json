@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "generator": "tools/audio-reference/make_fixtures.py",
+  "params": {
+    "sampleRate": 16000,
+    "frameLen": 400,
+    "hop": 160,
+    "fftLen": 512,
+    "melBands": 64,
+    "melMinHz": 125.0,
+    "melMaxHz": 7500.0,
+    "logOffset": 0.001,
+    "patchFrames": 96,
+    "patchHop": 48,
+    "window": "hann-periodic",
+    "spectrum": "magnitude",
+    "patchSamples": 15600,
+    "patchHopSamples": 7680,
+    "centreOffsetMs": 487
+  },
+  "tolerances": {
+    "logMelAbs": 0.0002,
+    "referenceLogMelAbs": 1e-5,
+    "scoresAbs": 0.002
+  },
+  "files": {
+    "silence": {
+      "description": "digital silence",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": false,
+      "sha256": "0c92bddb4e96f3ea9ec9f0f64a668255a6c15527ac09f6f119cafde60c7c4a39",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "white": {
+      "description": "white noise, -30 dBFS",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": false,
+      "sha256": "bf06258f4400bcb37777db62746f449d8cc0de234cf4a3777c1e9f3e332e4072",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "pink": {
+      "description": "pink noise, -40 dBFS",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": false,
+      "sha256": "f48cd8f0dfecfd43619635d59171894ba8568fd6dc67e089bc2994be259aa992",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "sine440": {
+      "description": "440 Hz sine, -20 dBFS",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": false,
+      "sha256": "dc056608f17394b9642574539cde07caa9257d66d751629f9399110ec20b15dc",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "sine1000": {
+      "description": "1 kHz sine, -6 dBFS",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": false,
+      "sha256": "9b4b221dcf10abe1c08cc465b367ce4ffd54be64105bf372878aca88309bf737",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "chirp": {
+      "description": "linear chirp 100 -> 7000 Hz, -12 dBFS",
+      "seconds": 2.0,
+      "samples": 32000,
+      "bandLimited": false,
+      "sha256": "a56358720db1db0bf224fa160f55b364bd756b3b3b9728c74beca00615effc6c",
+      "frames": 198,
+      "patches": 3,
+      "patchStartMs": [0, 480, 960],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "bark_like": {
+      "description": "one bark-like burst at 300 ms",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": false,
+      "sha256": "df68cd905bec0180f44b9674eb8c6a42ac7440d1001dcf51f09fe5fbe7ddb44a",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": 1,
+      "onsetMs": [300]
+    },
+    "bark_bout": {
+      "description": "5 barks 400 ms apart, 3 s quiet, 3 barks",
+      "seconds": 8.0,
+      "samples": 128000,
+      "bandLimited": false,
+      "sha256": "e5952252d7df608c4bb171b185355e6ce399d14b77847c359c80912aafcdcc5e",
+      "frames": 798,
+      "patches": 15,
+      "patchStartMs": [
+        0, 480, 960, 1440, 1920, 2400, 2880, 3360, 3840, 4320, 4800, 5280, 5760, 6240, 6720
+      ],
+      "onsets": 8,
+      "onsetMs": [300, 700, 1100, 1500, 1900, 5300, 5700, 6100]
+    },
+    "howl_like": {
+      "description": "1.5 s howl-like call from 250 ms",
+      "seconds": 2.0,
+      "samples": 32000,
+      "bandLimited": false,
+      "sha256": "051f9a1563febcdae08ad541731382e764de4cc03913d20039fe2ed3a47dcb51",
+      "frames": 198,
+      "patches": 3,
+      "patchStartMs": [0, 480, 960],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "whine_like": {
+      "description": "0.8 s whine-like call from 350 ms",
+      "seconds": 1.5,
+      "samples": 24000,
+      "bandLimited": false,
+      "sha256": "fc896dbb825936b65dc1699bfd1a134bce028993d0986afbbb8c073aec1d769a",
+      "frames": 148,
+      "patches": 2,
+      "patchStartMs": [0, 480],
+      "onsets": null,
+      "onsetMs": null
+    },
+    "marker_bursts": {
+      "description": "4 x 150 ms 1 kHz + 2 kHz bursts, 600 ms apart",
+      "seconds": 2.5,
+      "samples": 40000,
+      "bandLimited": false,
+      "sha256": "497cba598d1540dbd3af12a4b3c7259ca47c27321ac4404785b65b03cab48adf",
+      "frames": 248,
+      "patches": 4,
+      "patchStartMs": [0, 480, 960, 1440],
+      "onsets": 4,
+      "onsetMs": [300, 900, 1500, 2100]
+    },
+    "bark_like_8k": {
+      "description": "bark_like, band-limited (8 kHz, upsampled x2)",
+      "seconds": 1.0,
+      "samples": 16000,
+      "bandLimited": true,
+      "sha256": "b50de06b6df7b534762c290eacb92e6531a25fccbdd5f27a50acbfe1bb02d909",
+      "frames": 98,
+      "patches": 1,
+      "patchStartMs": [0],
+      "onsets": 1,
+      "onsetMs": [300]
+    },
+    "marker_bursts_8k": {
+      "description": "marker_bursts, band-limited (8 kHz, upsampled x2)",
+      "seconds": 2.5,
+      "samples": 40000,
+      "bandLimited": true,
+      "sha256": "f553e9b80e1fc14ba9e1c6fa82bb750bbc608b62c7a7834ba2d20e64b91d0e8b",
+      "frames": 248,
+      "patches": 4,
+      "patchStartMs": [0, 480, 960, 1440],
+      "onsets": 4,
+      "onsetMs": [300, 900, 1500, 2100]
+    }
+  }
+}

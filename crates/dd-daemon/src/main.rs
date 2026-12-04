@@ -7,9 +7,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use dd_audio::model::{HeadConfig, Tagger, ToneTagger, YamnetConfig, YamnetTagger};
+use dd_daemon::audio::{AudioOptions, TaggerSlot, rtsp_audio_input};
 use dd_daemon::auth::MIN_TOKEN_LEN;
-use dd_daemon::config::DaemonConfig;
-use dd_daemon::lifecycle::{Daemon, DaemonParts, wait_for_stop};
+use dd_daemon::config::{AudioDaemonConfig, DaemonConfig, TaggerConfig};
+use dd_daemon::lifecycle::{AudioParts, Daemon, DaemonParts, wait_for_stop};
 use dd_daemon::pipeline::{DetectorSlot, PipelineOptions, rtsp_input, rtsp_main_input};
 use dd_daemon::protocol::{ModelInfo, ModelInput};
 use dd_vision::detector::Detector;
@@ -59,6 +61,7 @@ fn main() -> ExitCode {
         "dd-daemon starting"
     );
     let detector = load_detector(&config);
+    let tagger = config.audio.as_ref().map(load_tagger);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -70,10 +73,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(run(config, token, detector))
+    runtime.block_on(run(config, token, detector, tagger))
 }
 
-async fn run(config: DaemonConfig, token: String, detector: DetectorSlot) -> ExitCode {
+async fn run(
+    config: DaemonConfig,
+    token: String,
+    detector: DetectorSlot,
+    tagger: Option<TaggerSlot>,
+) -> ExitCode {
     let parts = DaemonParts {
         port: config.listen.port,
         token,
@@ -93,6 +101,10 @@ async fn run(config: DaemonConfig, token: String, detector: DetectorSlot) -> Exi
                 rtsp_main_input(config.ffmpeg.clone(), config.main_hwaccel),
                 config.main_on_cpu,
             ),
+        audio: tagger.map(|tagger| AudioParts {
+            tagger,
+            options: AudioOptions::new(rtsp_audio_input(config.ffmpeg.clone())),
+        }),
     };
     let daemon = match Daemon::start(parts).await {
         Ok(d) => d,
@@ -128,4 +140,36 @@ fn load_detector(config: &DaemonConfig) -> DetectorSlot {
             Err(e.to_string())
         }
     }
+}
+
+/// Loads the audio tagger (CPU session through dd-vision's ort environment; `YAMNet` is refused
+/// unless its sha256 matches). A failure is reported (`audio.state no_model`, `audioModel`
+/// null) and the daemon keeps running without audio.
+fn load_tagger(audio: &AudioDaemonConfig) -> TaggerSlot {
+    if let Err(e) = audio.validate() {
+        tracing::error!(error = %e, "invalid audio config, audio off");
+        return Err(e);
+    }
+    let tagger: Result<Box<dyn Tagger>, String> = match &audio.tagger {
+        TaggerConfig::Yamnet { path, sha256 } => YamnetTagger::load(&YamnetConfig {
+            path: path.clone(),
+            sha256: sha256.clone(),
+            head: audio.head.as_ref().map(|h| HeadConfig {
+                path: h.path.clone(),
+                sha256: h.sha256.clone(),
+            }),
+            intra_threads: audio.intra_threads(),
+        })
+        .map(|t| Box::new(t) as Box<dyn Tagger>)
+        .map_err(|e| e.to_string()),
+        TaggerConfig::Tone { marker_hz } => Ok(Box::new(ToneTagger::new(*marker_hz))),
+    };
+    match &tagger {
+        Ok(t) => {
+            let info = t.info();
+            tracing::info!(tagger = %info.name, head = ?info.head.as_ref().map(|h| h.version), "audio tagger loaded");
+        }
+        Err(e) => tracing::error!(error = %e, "audio tagger unavailable, cameras report no_model"),
+    }
+    tagger
 }

@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import {
   analyticsCoverage,
+  audioCoverage,
+  barkEpisodes,
   cameraPoseLog,
   cameraPresets,
   detectionSettings,
@@ -16,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AnalyticsOptions,
   type AnalyticsService,
+  AUDIO_EPISODE_DEFAULTS,
   createAnalytics,
   type DaemonConfigFile,
   PAUSE_FOR_TALK_MAX_MS,
@@ -27,6 +30,11 @@ import type { Services } from "../../src/services.js";
 import { readPidFile } from "../../src/supervisor/pidfiles.js";
 import { tempDir, testServices } from "../helpers.js";
 import {
+  audioHealth,
+  audioModelInfo,
+  audioState,
+  barkEnd,
+  barkStart,
   cameraState,
   FakeDaemon,
   type FakeDaemonOptions,
@@ -694,5 +702,189 @@ describe("analytics config, poses and talk-back", () => {
     h.daemon.disconnect();
     await pause;
     expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});
+
+describe("analytics audio", () => {
+  function audioRows(h: Harness, cameraId: string) {
+    return h.services.db.db
+      .select({ state: audioCoverage.state })
+      .from(audioCoverage)
+      .where(eq(audioCoverage.cameraId, cameraId))
+      .orderBy(asc(audioCoverage.id))
+      .all()
+      .map((r) => r.state);
+  }
+  const episodeRow = (h: Harness, uuid: string) =>
+    h.services.db.db.select().from(barkEpisodes).where(eq(barkEpisodes.uuid, uuid)).get();
+
+  it("listens on the stream the recorder held for the hold time, never at once after a degrade", async () => {
+    const h = await harness({ analytics: { audioGateHoldMs: 200 } });
+    await running(h);
+    const main1 = "rtsp://127.0.0.1:28554/fake-1_main?audio";
+    const sub1 = "rtsp://127.0.0.1:28554/fake-1_sub?audio";
+    const last = () => h.daemon.messages("config").at(-1);
+    const audioUrls = () => last()?.cameras.map((c) => c.audioInputUrl);
+    await waitFor(() => audioUrls() !== undefined, 3000, "first config");
+    expect(audioUrls()).toEqual([null, null]);
+    // The config file names the tagger (default: YAMNet under data_dir).
+    expect(h.readConfig().audio).toEqual({
+      tagger: {
+        kind: "yamnet",
+        path: join(h.dir, "models", "yamnet.onnx"),
+        sha256: h.services.config.analytics.audio_model_sha256,
+      },
+      head: null,
+    });
+
+    const t0 = Date.now();
+    h.recorder.set("fake-1", "recording", "main");
+    await waitFor(() => audioUrls()?.[0] === main1, 3000, "audio on main");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
+    // Degraded: cleared by the recorder.state event itself; sub only after its own hold.
+    const t1 = Date.now();
+    h.recorder.set("fake-1", "degraded", "sub");
+    expect(h.readConfig().runtime.cameras[0]?.audioInputUrl).toBeNull();
+    await waitFor(() => audioUrls()?.[0] === null, 3000, "audio cleared");
+    await waitFor(() => audioUrls()?.[0] === sub1, 3000, "audio on sub");
+    expect(Date.now() - t1).toBeGreaterThanOrEqual(190);
+    h.recorder.set("fake-1", "stopped", null);
+    await waitFor(() => audioUrls()?.[0] === null, 3000, "audio off");
+  });
+
+  it("sends partial audio settings changes as a new config revision", async () => {
+    const h = await harness({
+      analytics: { audioEpisode: { ...AUDIO_EPISODE_DEFAULTS, closeQuietMs: 1500 } },
+    });
+    await running(h);
+    const rev = () => h.daemon.messages("config").at(-1)?.rev ?? 0;
+    const first = rev();
+    expect(h.daemon.messages("config").at(-1)?.settings.audio.closeQuietMs).toBe(1500);
+    h.services.settings.patch({ analytics: { audio: { thresholds: { howl: 0.6 } } } });
+    await waitFor(() => rev() === first + 1, 3000, "audio revision");
+    expect(h.daemon.messages("config").at(-1)?.settings.audio).toMatchObject({
+      enabled: true,
+      thresholds: { bark: 0.35, howl: 0.6, whine: 0.3, growl: 0.3 },
+      closeQuietMs: 1500,
+    });
+    h.services.db.db
+      .insert(detectionSettings)
+      .values({
+        cameraId: "fake-2",
+        enabled: true,
+        overrides: '{"audioEnabled":false}',
+        updatedMs: Date.now(),
+      })
+      .run();
+    h.analytics.reloadConfig();
+    await waitFor(() => rev() === first + 2, 3000, "override revision");
+    expect(h.daemon.messages("config").at(-1)?.cameras[1]?.detection?.audio.enabled).toBe(false);
+  });
+
+  it("stores bark episodes, records audio coverage and reports audio health", async () => {
+    const h = await harness({
+      daemon: { audioModel: audioModelInfo({ name: "yamnet", headVersion: 2 }) },
+      analytics: { backoff: { initialMs: 10_000, maxMs: 10_000 } },
+    });
+    await running(h);
+    const status0 = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(status0.audioModel).toEqual({ name: "yamnet", sha256: "c".repeat(64), headVersion: 2 });
+
+    const now = Date.now();
+    const ep = randomUUID();
+    h.daemon.send(
+      audioState("fake-1", "starting", null, now - 2000),
+      audioState("fake-1", "listening", null, now - 1000),
+      audioState("fake-2", "off", "disabled", now - 1000),
+      barkStart(ep, "fake-1", now - 500),
+    );
+    await waitFor(() => episodeRow(h, ep), 3000, "open episode");
+    const row = episodeRow(h, ep);
+    expect(row).toMatchObject({ tagger: "yamnet", attribution: "pending", endMs: null });
+    expect(h.events).toContainEqual({
+      type: "bark.started",
+      cameraId: "fake-1",
+      episodeId: row?.id,
+      kind: "bark",
+      startMs: now - 500,
+    });
+    expect(audioRows(h, "fake-1")).toEqual(["no_stream", "listening"]);
+    expect(audioRows(h, "fake-2")).toEqual(["disabled"]);
+
+    h.daemon.send(
+      health([
+        { cameraId: "fake-1", state: "analysing", audio: audioHealth({ openEpisode: ep }) },
+        { cameraId: "fake-2", state: "analysing", audio: audioHealth({ state: "off" }) },
+      ]),
+    );
+    await waitFor(() => h.analytics.daemonHealth(), 3000, "health");
+    const status = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
+    expect(status.cameras[0]?.audio).toEqual({
+      state: "listening",
+      levelDbfs: -55,
+      floorDbfs: -62,
+      gateOpenRatio: 0.25,
+      inferMsP95: 9,
+      chunksDropped: 2,
+      restarts: 1,
+      openEpisodeId: row?.id,
+    });
+    expect(status.cameras[1]?.audio).toMatchObject({ state: "off", openEpisodeId: null });
+
+    const [end] = h.daemon.send(barkEnd(ep, "fake-1", now - 500, now + 1500));
+    await waitFor(() => h.daemon.ackedSeq === end?.seq, 3000, "ack");
+    expect(episodeRow(h, ep)).toMatchObject({ endReason: "quiet", attribution: "unattributed" });
+    expect(h.events).toContainEqual({ type: "bark.ended", cameraId: "fake-1", episodeId: row?.id });
+    h.daemon.send(
+      health([
+        { cameraId: "fake-1", state: "analysing", audio: audioHealth() },
+        { cameraId: "fake-2", state: "analysing", audio: null },
+      ]),
+    );
+    await waitFor(
+      () => h.analytics.analyticsStatus().cameras[0]?.audio?.openEpisodeId === null,
+      3000,
+      "episode closed in health",
+    );
+    expect(h.analytics.analyticsStatus().cameras[1]?.audio).toBeNull();
+
+    h.spawn.last()?.crash();
+    await waitFor(() => audioRows(h, "fake-1").at(-1) === "daemon_down", 3000, "daemon_down");
+    // fake-2 has audio switched on in the config, so it is down too.
+    await waitFor(() => audioRows(h, "fake-2").at(-1) === "daemon_down", 3000, "fake-2 down");
+    expect(analyticsStatusSchema.parse(h.analytics.analyticsStatus()).cameras[0]?.audio).toBeNull();
+  });
+
+  it("closes bark episodes of a previous daemon run once the new one is live", async () => {
+    const h = await harness();
+    const t0 = Date.now() - 60_000;
+    h.services.db.db
+      .insert(audioCoverage)
+      .values({ cameraId: "fake-2", startMs: t0 - 10_000, endMs: t0 + 3000, state: "listening" })
+      .run();
+    const stale = h.services.db.db
+      .insert(barkEpisodes)
+      .values({
+        uuid: randomUUID(),
+        cameraId: "fake-2",
+        bootId: "old-boot",
+        startMs: t0,
+        kind: "bark",
+        tagger: "yamnet",
+        createdMs: t0,
+      })
+      .returning({ id: barkEpisodes.id })
+      .get();
+    await running(h);
+    h.daemon.send(health(BOTH));
+    const closed = () =>
+      h.services.db.db.select().from(barkEpisodes).where(eq(barkEpisodes.id, stale.id)).get();
+    await waitFor(() => closed()?.endReason === "daemon_restart", 3000, "close-out");
+    expect(closed()).toMatchObject({ endMs: t0 + 3000, attribution: "unattributed" });
+    expect(h.events).toContainEqual({
+      type: "bark.ended",
+      cameraId: "fake-2",
+      episodeId: stale.id,
+    });
   });
 });

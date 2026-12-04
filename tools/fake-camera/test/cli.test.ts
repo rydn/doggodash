@@ -24,6 +24,13 @@ describe("fake-camera CLI arguments", () => {
     expect(printed(errors)).toMatch(/unknown --scene cat-walk \(known: dog-walk, dog-walk-small\)/);
   });
 
+  it("lists --audio in the help and refuses an unknown one, naming the known ones", async () => {
+    expect(await main(["--help"])).toBe(0);
+    expect(printed(logs)).toMatch(/--audio NAME/);
+    expect(await main(["--audio", "howl"])).toBe(2);
+    expect(printed(errors)).toMatch(/unknown --audio howl \(known: tone, barks\)/);
+  });
+
   it("refuses --dog-height without a scene", async () => {
     expect(await main(["--dog-height", "0.12"])).toBe(2);
     expect(printed(errors)).toMatch(/--dog-height needs --scene/);
