@@ -126,8 +126,9 @@ pub struct AudioStats {
 }
 
 /// Wall-clock chunk timestamps: anchor + `samples / 16000`, where the anchor is the minimum of
-/// `arrival - nominal end of chunk` over the last [`ANCHOR_WINDOW_SECS`]. A chunk is never
-/// stamped ahead of its arrival, and input that outruns real time beyond a [`BURST_SECS`]
+/// `arrival - nominal end of chunk` over the last [`ANCHOR_WINDOW_SECS`]. Stamps are strictly
+/// increasing within a run, and a chunk is not stamped ahead of its arrival (except by 1 ms per
+/// chunk of a burst, to keep the order); input that outruns real time beyond a [`BURST_SECS`]
 /// burst (go2rtc filling a timestamp jump) is dropped.
 #[derive(Debug, Clone)]
 pub struct AudioClock {
@@ -193,15 +194,17 @@ impl AudioClock {
         }
         let anchor = self.offsets.iter().copied().min().unwrap_or(arrival_ms);
         let mut ts = anchor.saturating_add(start_nominal);
-        if let Some(last) = self.last_ts
-            && ts <= last
-        {
-            ts = last + 1;
-        }
         // The chunk ends at `ts + duration`; never later than its arrival.
         let duration = i64::try_from(n).unwrap_or(0) * 1000 / i64::from(AUDIO_RATE);
         if ts + duration > arrival_ms.saturating_add(1) {
             ts = arrival_ms - duration;
+        }
+        // Strictly increasing wins over the arrival bound: in a burst (chunks arriving in the
+        // same ms) each chunk is 1 ms after the previous one, so it ends at most that far ahead.
+        if let Some(last) = self.last_ts
+            && ts <= last
+        {
+            ts = last + 1;
         }
         self.credit -= cost;
         self.last_ts = Some(ts);
@@ -588,16 +591,22 @@ mod tests {
     fn clock_start_burst_is_absorbed_then_anchored_low() {
         let mut c = AudioClock::new();
         let t0 = 5_000_000;
+        let mut prev = i64::MIN;
         // 1 s of audio arrives at once (ffmpeg start-up), then real time.
         for i in 0..10 {
             let ts = c.stamp(CHUNK_SAMPLES, t0).unwrap();
-            assert!(ts + CHUNK_MS <= t0 + 1);
+            // Strictly increasing wins over the arrival bound: 1 ms ahead per burst chunk.
+            assert!(ts > prev, "chunk {i}: {ts} after {prev}");
+            assert!(ts + CHUNK_MS <= t0 + i, "chunk {i}: {ts}");
             assert!(i == 0 || ts > t0 - 1100);
+            prev = ts;
         }
         for i in 1..=20 {
             let arrival = t0 + 1000 + i * CHUNK_MS;
             let ts = c.stamp(CHUNK_SAMPLES, arrival).unwrap();
+            assert!(ts > prev, "chunk {i}: {ts} after {prev}");
             assert!(ts + CHUNK_MS <= arrival + 1);
+            prev = ts;
         }
     }
 

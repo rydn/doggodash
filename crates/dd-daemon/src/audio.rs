@@ -140,12 +140,16 @@ impl AudioPipeline {
         let (tx, rx) = mpsc::channel();
         let handle = AudioHandle { tx };
         let worker_handle = handle.clone();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("dd-audio".into())
             .spawn(move || {
                 let mut worker = Worker::new(tagger, options, outbox, health, worker_handle);
-                worker.run(runtime, &rx);
+                worker.run(runtime, &rx, &ready_tx);
             })?;
+        // Returns after the first publish (milliseconds: readers start on their own threads),
+        // so the health that follows the first hello already has every camera's audio.
+        let _ = ready_rx.recv();
         Ok(Self {
             handle,
             thread: Some(thread),
@@ -340,9 +344,10 @@ impl Worker {
         }
     }
 
-    fn run(&mut self, runtime: ConfigUpdate, rx: &Receiver<AudioCommand>) {
+    fn run(&mut self, runtime: ConfigUpdate, rx: &Receiver<AudioCommand>, ready: &SyncSender<()>) {
         self.apply_config(runtime);
         self.publish();
+        let _ = ready.send(());
         let mut next_publish = Instant::now() + PUBLISH_EVERY;
         loop {
             if let Ok(chunk) = self.chunk_rx.recv_timeout(POLL) {

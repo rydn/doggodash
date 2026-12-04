@@ -190,6 +190,9 @@ ${options.yaml ?? ""}`,
 async function running(h: Harness): Promise<void> {
   await h.analytics.start();
   await waitFor(() => h.analytics.analyticsStatus().state === "running", 3000, "running");
+  // The hello turns the state to running before the full config goes out on the socket, so
+  // the fake daemon may not have it yet: tests read it (and its rev) right after this.
+  await waitFor(() => h.daemon.messages("config").length > 0, 3000, "first config");
 }
 
 function coverageRows(h: Harness, cameraId: string) {

@@ -31,6 +31,18 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec node -e "new (require('better-sqlite3'))(':memory:').close()"
         working-directory: packages/db
+      # The audio waveform and export tests synthesise recordings with ffmpeg (libx264 + aac);
+      # the clip, thumbnail and recorder flush tests skip without it.
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - run: ffmpeg -hide_banner -version
       # Public repo: no LAN addresses, MACs or firmware builds in committed files.
       - run: pnpm check-private
       - run: pnpm lint:ts
@@ -83,7 +95,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes no major tags since v8: pin a full release.
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.11.1"
           enable-cache: true
