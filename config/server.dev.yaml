@@ -1,0 +1,33 @@
+# DoggoDash development server config, used by `pnpm dev` together with config/cameras.dev.yaml
+# (the synthetic cameras of tools/fake-camera on 127.0.0.1). Everything it writes lives under
+# <repo>/.dev-data (gitignored); paths are relative to this file. Not secret.
+version: 1
+data_dir: ../.dev-data
+recordings:
+  dir: ../.dev-data/recordings
+  segment_seconds: 60
+  retention_days: 2
+  # A dev machine rarely has 100 GiB free: keep the free-space guard from deleting everything.
+  min_free_gib: 2
+  min_free_percent: 1
+http:
+  host: 127.0.0.1
+  port: 8080 # Vite (127.0.0.1:5173) proxies /api here
+  allowed_clients: [loopback]
+  public_origins: ["http://127.0.0.1:5173", "http://localhost:5173"]
+go2rtc:
+  # go2rtc is installed into .dev-data/bin by deploy/install-go2rtc.sh (the default binary path).
+  # Non-default ports, so a dev go2rtc does not collide with one already running on this Mac.
+  api_port: 21984
+  rtsp_port: 28554
+  # Loopback only in dev; the player falls back to MSE if WebRTC cannot connect.
+  webrtc_listen: "127.0.0.1:28555"
+  webrtc_candidates: ["127.0.0.1:28555"]
+ffmpeg:
+  ffmpeg: ffmpeg # from PATH
+  ffprobe: ffprobe
+health:
+  offline_after_s: 20
+  online_after_s: 10
+  notify_after_s: 30
+log_level: debug

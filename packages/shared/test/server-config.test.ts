@@ -1,0 +1,317 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  loadServerConfig,
+  parseCameraConfig,
+  parseServerConfig,
+  resolveServerConfigPath,
+  SERVER_CONFIG_ENV,
+  ServerConfigError,
+  serverDataPaths,
+  settingsFromServerConfig,
+} from "../src/index.js";
+
+const CONFIG_DIR = fileURLToPath(new URL("../../../config/", import.meta.url));
+const read = (name: string) => readFileSync(join(CONFIG_DIR, name), "utf8");
+const BASE = "/srv/doggodash/config";
+const HOME = "/Users/someone";
+const parse = (text: string) => parseServerConfig(text, { baseDir: BASE, homeDir: HOME });
+const MINIMAL = "version: 1\nrecordings:\n  dir: /Volumes/Footage/rec\n";
+
+function errorOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    return String(err);
+  }
+  throw new Error("expected an error");
+}
+
+describe("parseServerConfig", () => {
+  it("accepts the committed example", () => {
+    const config = parse(read("server.example.yaml"));
+    expect(config.data_dir).toBe(`${HOME}/Library/Application Support/DoggoDash`);
+    expect(config.recordings.require_mount).toBe("/Volumes/DoggoDash");
+    expect(config.go2rtc.webrtc_listen).toBe(":8555");
+    expect(config.go2rtc.webrtc_candidates).toEqual([]);
+    expect(config.notify.ntfy_url).toBeNull();
+  });
+
+  it("example values equal the defaults", () => {
+    const example = parse(read("server.example.yaml"));
+    const minimal = parse(
+      "version: 1\nrecordings:\n  dir: /Volumes/DoggoDash/recordings\n" +
+        "  require_mount: /Volumes/DoggoDash\n",
+    );
+    expect(minimal).toEqual(example);
+  });
+
+  it("accepts the committed dev config, everything under <repo>/.dev-data", () => {
+    const config = parseServerConfig(read("server.dev.yaml"), { baseDir: CONFIG_DIR });
+    const devData = fileURLToPath(new URL("../../../.dev-data", import.meta.url));
+    expect(config.data_dir).toBe(devData);
+    expect(config.recordings.dir).toBe(join(devData, "recordings"));
+    expect(config.go2rtc.binary).toBe(join(devData, "bin", "go2rtc"));
+    expect(config.http.host).toBe("127.0.0.1");
+    expect(config.ffmpeg).toEqual({ ffmpeg: "ffmpeg", ffprobe: "ffprobe" });
+  });
+
+  it("the committed dev cameras parse and point at the fake camera on loopback", () => {
+    const cams = parseCameraConfig(read("cameras.dev.yaml")).cameras;
+    expect(cams.map((c) => c.id)).toEqual(["fake-1", "fake-2"]);
+    expect(cams.every((c) => c.host === "127.0.0.1" && c.rtsp.port === 18554)).toBe(true);
+    expect(cams.map((c) => c.onvif.port)).toEqual([12020, 12021]);
+  });
+
+  it("applies defaults", () => {
+    const config = parse(MINIMAL);
+    expect(config).toMatchObject({
+      data_dir: `${HOME}/Library/Application Support/DoggoDash`,
+      recordings: {
+        dir: "/Volumes/Footage/rec",
+        require_mount: null,
+        segment_seconds: 60,
+        retention_days: 14,
+        event_retention_days: 90,
+        min_free_gib: 100,
+        min_free_percent: 10,
+        guard_min_age_hours: 24,
+        audio: { bitrate_kbps: 64, sample_rate: 16000 },
+      },
+      http: {
+        host: "0.0.0.0",
+        port: 8080,
+        allowed_clients: ["loopback", "private", "tailscale"],
+        trust_proxy_loopback: true,
+        public_origins: [],
+      },
+      go2rtc: {
+        binary: `${HOME}/Library/Application Support/DoggoDash/bin/go2rtc`,
+        api_port: 1984,
+        rtsp_port: 8554,
+        webrtc_listen: ":8555",
+        webrtc_candidates: [],
+      },
+      ffmpeg: { ffmpeg: "/opt/homebrew/bin/ffmpeg", ffprobe: "/opt/homebrew/bin/ffprobe" },
+      health: { offline_after_s: 60, online_after_s: 30, notify_after_s: 120 },
+      notify: {
+        ntfy_url: null,
+        ntfy_topic: null,
+        camera_offline: true,
+        disk_low: true,
+        recorder_degraded: true,
+      },
+      log_level: "info",
+    });
+  });
+
+  it("does not share default arrays between parses", () => {
+    const a = parse(MINIMAL);
+    a.http.allowed_clients.pop();
+    a.go2rtc.webrtc_candidates.push("192.0.2.1:8555");
+    const b = parse(MINIMAL);
+    expect(b.http.allowed_clients).toHaveLength(3);
+    expect(b.go2rtc.webrtc_candidates).toEqual([]);
+  });
+
+  it("expands ~ and resolves relative paths against the config directory", () => {
+    const config = parse(`version: 1
+data_dir: ~/dd
+recordings: { dir: ../footage/rec, require_mount: ../footage }
+go2rtc: { binary: ./bin/go2rtc }
+ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
+`);
+    expect(config.data_dir).toBe(`${HOME}/dd`);
+    expect(config.recordings.dir).toBe("/srv/doggodash/footage/rec");
+    expect(config.recordings.require_mount).toBe("/srv/doggodash/footage");
+    expect(config.go2rtc.binary).toBe(`${BASE}/bin/go2rtc`);
+    expect(config.ffmpeg.ffmpeg).toBe(`${HOME}/bin/ffmpeg`);
+    expect(config.ffmpeg.ffprobe).toBe("ffprobe"); // bare name: PATH lookup
+    expect(parse("version: 1\ndata_dir: '~'\nrecordings: { dir: r }\n").data_dir).toBe(HOME);
+  });
+
+  it("defaults the go2rtc binary to <data_dir>/bin/go2rtc", () => {
+    const config = parse("version: 1\ndata_dir: /data/dd\nrecordings: { dir: /data/rec }\n");
+    expect(config.go2rtc.binary).toBe("/data/dd/bin/go2rtc");
+  });
+
+  it("rejects ~user paths", () => {
+    expect(() => parse("version: 1\nrecordings: { dir: ~other/rec }\n")).toThrow(
+      /recordings\.dir: only ~ and ~\/ are expanded/,
+    );
+  });
+
+  it("requires recordings.dir and version 1", () => {
+    expect(() => parse("version: 1\n")).toThrow(/recordings/);
+    expect(() => parse("version: 2\nrecordings: { dir: r }\n")).toThrow(/version/);
+    expect(() => parse("")).toThrow(ServerConfigError);
+  });
+
+  it("rejects unknown keys at every level", () => {
+    expect(() => parse(`${MINIMAL}extra: true\n`)).toThrow(/Unrecognized key/);
+    expect(() => parse(`${MINIMAL}  typo_days: 3\n`)).toThrow(/recordings: Unrecognized key/);
+    expect(() => parse(`${MINIMAL}http: { prot: 80 }\n`)).toThrow(/http: Unrecognized key/);
+    expect(() => parse(`${MINIMAL}go2rtc: { webrtc_port: 8555 }\n`)).toThrow(/go2rtc/);
+    expect(() => parse(`${MINIMAL}notify: { ntfy_token: x }\n`)).toThrow(/notify/);
+  });
+
+  it.each([
+    ["recordings: { dir: r, segment_seconds: 1 }", "recordings.segment_seconds"],
+    ["recordings: { dir: r, retention_days: 0 }", "recordings.retention_days"],
+    ["recordings: { dir: r, retention_days: 366 }", "recordings.retention_days"],
+    ["recordings: { dir: r, min_free_percent: 95 }", "recordings.min_free_percent"],
+    ["recordings: { dir: r, min_free_percent: 51 }", "recordings.min_free_percent"],
+    ["recordings: { dir: r, min_free_gib: 1000000 }", "recordings.min_free_gib"],
+    ["recordings: { dir: r, guard_min_age_hours: -1 }", "recordings.guard_min_age_hours"],
+    ["recordings: { dir: r, audio: { sample_rate: 12345 } }", "recordings.audio.sample_rate"],
+    ["recordings: { dir: r }\nhttp: { port: 70000 }", "http.port"],
+    ["recordings: { dir: r }\nhttp: { host: example.org }", "http.host"],
+    ["recordings: { dir: r }\nhttp: { allowed_clients: [] }", "http.allowed_clients"],
+    ["recordings: { dir: r }\nhttp: { allowed_clients: [anywhere] }", "http.allowed_clients.0"],
+    ["recordings: { dir: r }\nhttp: { allowed_clients: [private, private] }", "allowed_clients"],
+    ['recordings: { dir: r }\nhttp: { public_origins: ["https://h.example/"] }', "public_origins"],
+    ['recordings: { dir: r }\ngo2rtc: { webrtc_listen: "8555" }', "go2rtc.webrtc_listen"],
+    ['recordings: { dir: r }\ngo2rtc: { webrtc_listen: "host.lan:8555" }', "webrtc_listen"],
+    ['recordings: { dir: r }\ngo2rtc: { webrtc_candidates: [":8555"] }', "webrtc_candidates.0"],
+    ['recordings: { dir: r }\ngo2rtc: { webrtc_candidates: ["stun:8555"] }', "webrtc_candidates"],
+    ["recordings: { dir: r }\nhealth: { offline_after_s: 0 }", "health.offline_after_s"],
+    ["recordings: { dir: r }\nlog_level: loud", "log_level"],
+  ])("rejects %s", (body, path) => {
+    expect(errorOf(() => parse(`version: 1\n${body}\n`))).toContain(path);
+  });
+
+  it("accepts IPv4, IPv6 and hostname listen addresses and candidates where allowed", () => {
+    const config = parse(`version: 1
+recordings: { dir: r }
+http: { host: "::" }
+go2rtc:
+  webrtc_listen: "[::1]:9555"
+  webrtc_candidates: ["192.0.2.20:8555", "[2001:db8::1]:8555", "mac.example.ts.net:8555"]
+`);
+    expect(config.http.host).toBe("::");
+    expect(config.go2rtc.webrtc_candidates).toHaveLength(3);
+    expect(
+      parse(`${MINIMAL}go2rtc: { webrtc_listen: "0.0.0.0:8555" }\n`).go2rtc.webrtc_listen,
+    ).toBe("0.0.0.0:8555");
+  });
+
+  it("rejects clashing ports", () => {
+    const message = errorOf(() =>
+      parse(`${MINIMAL}http: { port: 1984 }\ngo2rtc: { webrtc_listen: ":8554" }\n`),
+    );
+    expect(message).toContain("go2rtc.api_port: port clashes with http.port");
+    expect(message).toContain("go2rtc.webrtc_listen: port clashes with go2rtc.rtsp_port");
+  });
+
+  it("requires ntfy_url and ntfy_topic together, without credentials in the URL", () => {
+    expect(() => parse(`${MINIMAL}notify: { ntfy_topic: dd }\n`)).toThrow(
+      /notify: ntfy_url and ntfy_topic must be set together/,
+    );
+    const ok = parse(`${MINIMAL}notify: { ntfy_url: "http://127.0.0.1:2586", ntfy_topic: dd }\n`);
+    expect(ok.notify.ntfy_url).toBe("http://127.0.0.1:2586");
+    expect(() =>
+      parse(`${MINIMAL}notify: { ntfy_url: "https://u:p@ntfy.example", ntfy_topic: dd }\n`),
+    ).toThrow(/notify\.ntfy_url/);
+  });
+
+  it("requires recordings.dir inside require_mount", () => {
+    expect(() =>
+      parse("version: 1\nrecordings: { dir: /Volumes/A/rec, require_mount: /Volumes/AB }\n"),
+    ).toThrow(/recordings\.dir: must be inside recordings\.require_mount/);
+    const same = parse("version: 1\nrecordings: { dir: /Volumes/A, require_mount: /Volumes/A }\n");
+    expect(same.recordings.dir).toBe("/Volumes/A");
+  });
+
+  it("never echoes values in errors", () => {
+    const secret = "s3cretValue";
+    const cases = [
+      `recordings: { dir: r }\nnotify: { ntfy_url: "ftp://${secret}", ntfy_topic: dd }`,
+      `recordings: { dir: r }\nnotify: { ntfy_url: "http://x", ntfy_topic: "${secret}!" }`,
+      `recordings: { dir: r }\nlog_level: ${secret}`,
+      `recordings: { dir: r }\nhttp: { port: ${secret}, host: ${secret} }`,
+      `recordings: { dir: r }\nhttp: { public_origins: ["http://${secret}/x"] }`,
+      `recordings: { dir: r }\ngo2rtc: { webrtc_candidates: ["${secret}"] }`,
+      `recordings: { dir: "~${secret}" }`,
+    ];
+    for (const body of cases) {
+      const message = errorOf(() => parse(`version: 1\n${body}\n`));
+      expect(message).toMatch(/is invalid/);
+      expect(message).not.toContain(secret);
+    }
+  });
+
+  it("reports YAML syntax errors without quoting the source", () => {
+    const message = errorOf(() => parse('version: 1\nnotify:\n  ntfy_url: "http://s3cr3t\n'));
+    expect(message).toMatch(/invalid YAML/);
+    expect(message).not.toContain("s3cr3t");
+  });
+});
+
+describe("loadServerConfig", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "doggodash-server-config-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    delete process.env[SERVER_CONFIG_ENV];
+  });
+
+  it("resolves relative paths against the file's directory", () => {
+    mkdirSync(join(dir, "conf"));
+    const file = join(dir, "conf", "server.yaml");
+    writeFileSync(file, "version: 1\ndata_dir: ../data\nrecordings: { dir: ../rec }\n");
+    const config = loadServerConfig(file);
+    expect(config.data_dir).toBe(join(dir, "data"));
+    expect(config.recordings.dir).toBe(join(dir, "rec"));
+  });
+
+  it("uses the environment override", () => {
+    const file = join(dir, "server.yaml");
+    writeFileSync(file, "version: 1\nrecordings: { dir: rec }\n");
+    process.env[SERVER_CONFIG_ENV] = file;
+    expect(resolveServerConfigPath()).toBe(file);
+    expect(resolveServerConfigPath("/explicit.yaml")).toBe("/explicit.yaml");
+    expect(loadServerConfig().recordings.dir).toBe(join(dir, "rec"));
+  });
+
+  it("points to the example when the file is missing", () => {
+    expect(() => loadServerConfig(join(dir, "nope.yaml"))).toThrow(/server\.example\.yaml/);
+  });
+
+  it("names the file in validation errors", () => {
+    const file = join(dir, "server.yaml");
+    writeFileSync(file, "version: 1\n");
+    expect(() => loadServerConfig(file)).toThrow(`${file} is invalid`);
+  });
+});
+
+describe("derived values", () => {
+  it("lays out the data dir", () => {
+    const paths = serverDataPaths(parse("version: 1\ndata_dir: /d\nrecordings: { dir: /r }\n"));
+    expect(paths).toEqual({
+      dataDir: "/d",
+      dbFile: "/d/db/doggodash.sqlite",
+      backupsDir: "/d/backups",
+      runDir: "/d/run",
+      exportsDir: "/d/exports",
+      binDir: "/d/bin",
+    });
+  });
+
+  it("maps the yaml to runtime settings", () => {
+    const config = parse(`version: 1
+recordings: { dir: r, retention_days: 30, min_free_gib: 50, min_free_percent: 5 }
+notify: { disk_low: false }
+`);
+    expect(settingsFromServerConfig(config)).toEqual({
+      retentionDays: 30,
+      minFreeGib: 50,
+      minFreePercent: 5,
+      notify: { cameraOffline: true, diskLow: false, recorderDegraded: true },
+    });
+  });
+});

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Self-hosted ntfy for DoggoDash alerts. Rendered by deploy/install.sh --ntfy; the
+  placeholders are filled there and the result never goes back into the repo.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.doggodash.ntfy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NTFY@</string>
+    <string>serve</string>
+    <string>--config</string>
+    <string>@NTFY_CONFIG@</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@DATA_DIR@/ntfy</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/ntfy.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/ntfy.log</string>
+</dict>
+</plist>

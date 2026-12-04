@@ -1,0 +1,63 @@
+import { z } from "zod";
+import { cameraStateSchema, recorderStateSchema } from "./cameras.js";
+import { cameraIdSchema, dbIdSchema, defineRoutes, msSchema } from "./common.js";
+import { ptzPositionSchema } from "./ptz.js";
+import { timelineSegmentSchema } from "./recordings.js";
+import { notificationSchema } from "./system.js";
+
+/** The SSE stream sends a comment line at this interval to keep proxies from closing it. */
+export const SSE_KEEPALIVE_MS = 25_000;
+
+/** Everything pushed over GET /api/events; the web app invalidates queries on each event. */
+export const serverEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("camera.status"),
+    cameraId: cameraIdSchema,
+    state: cameraStateSchema,
+    sinceMs: msSchema,
+  }),
+  z.object({
+    type: z.literal("recorder.state"),
+    cameraId: cameraIdSchema,
+    recorder: recorderStateSchema,
+  }),
+  z.object({
+    type: z.literal("segment.indexed"),
+    cameraId: cameraIdSchema,
+    segment: timelineSegmentSchema,
+  }),
+  z.object({ type: z.literal("ptz.moving"), cameraId: cameraIdSchema }),
+  z.object({
+    type: z.literal("ptz.stopped"),
+    cameraId: cameraIdSchema,
+    position: ptzPositionSchema.nullable(),
+    /** Set when the camera stopped on a preset. */
+    presetId: dbIdSchema.nullable(),
+  }),
+  z.object({ type: z.literal("storage.updated") }),
+  z.object({ type: z.literal("notification.created"), notification: notificationSchema }),
+]);
+
+export type ServerEvent = z.infer<typeof serverEventSchema>;
+export type ServerEventType = ServerEvent["type"];
+
+/** One SSE frame: the default "message" event carrying the JSON event. */
+export function encodeServerEvent(event: ServerEvent): string {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
+/** Parse the data of one SSE message; null for anything that is not a known event. */
+export function parseServerEvent(data: string): ServerEvent | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const result = serverEventSchema.safeParse(value);
+  return result.success ? result.data : null;
+}
+
+export const eventRoutes = defineRoutes({
+  stream: { method: "GET", path: "/api/events", contentType: "text/event-stream" },
+});

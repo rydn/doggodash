@@ -38,7 +38,7 @@ swarms:
           Post the design under the blackboard key "design": files to change, the approach, the risks.
       coder:
         description: Implements one task at a time with the smallest diff that works.
-        count: 6 # at most two coders at once
+        count: 8 # at most two coders at once
         prompt: |
           Read the "design" note first: em_swarm {action:"read", key:"design"}.
           Before editing a file run em_history {action:"file", path} and respect its fix record.
@@ -51,7 +51,7 @@ swarms:
           Run the tests and report exact failures. Never weaken a test to make it pass.
       reviewer:
         description: Adversarial reviewer that tries to break the change before it ships.
-        count: 3
+        count: 1
         disallowed_tools: [Edit, Write, NotebookEdit]
         memory_tags: [constraint, preference]
         prompt: |

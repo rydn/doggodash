@@ -1,0 +1,55 @@
+// Recording queries. Keys live under ["recordings", cameraId] so the SSE segment.indexed event
+// (src/api/events.ts) refreshes them.
+import { apiRoutes, type ClipStatus } from "@doggodash/shared/api";
+import { queryOptions } from "@tanstack/react-query";
+import { apiRequest } from "../../api/client.js";
+import { queryKeys } from "../../api/keys.js";
+import { DAY_MS, type Span } from "./timeline-math.js";
+
+/** How far back the day picker looks for recorded days. */
+export const DAYS_LOOKBACK = 60;
+
+export const timelineKeys = {
+  days: (cameraId: string) => [...queryKeys.recordings.camera(cameraId), "days"] as const,
+  timeline: (cameraId: string, span: Span) =>
+    [...queryKeys.recordings.camera(cameraId), "timeline", span.startMs, span.endMs] as const,
+  clip: (cameraId: string, clipId: string) =>
+    [...queryKeys.recordings.camera(cameraId), "clip", clipId] as const,
+};
+
+export const recordingDaysQuery = (cameraId: string) =>
+  queryOptions({
+    queryKey: timelineKeys.days(cameraId),
+    queryFn: ({ signal }) => {
+      const to = Date.now() + DAY_MS;
+      return apiRequest(apiRoutes.recordings.days, {
+        params: { cameraId },
+        query: { from: to - DAYS_LOOKBACK * DAY_MS, to },
+        signal,
+      });
+    },
+    staleTime: 5 * 60_000,
+  });
+
+export const timelineQuery = (cameraId: string, span: Span) =>
+  queryOptions({
+    queryKey: timelineKeys.timeline(cameraId, span),
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.recordings.timeline, {
+        params: { cameraId },
+        query: { from: span.startMs, to: span.endMs },
+        signal,
+      }),
+  });
+
+function clipDone(status: ClipStatus | undefined): boolean {
+  return status?.state === "done" || status?.state === "failed";
+}
+
+export const clipStatusQuery = (cameraId: string, clipId: string) =>
+  queryOptions({
+    queryKey: timelineKeys.clip(cameraId, clipId),
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.recordings.clipStatus, { params: { clipId }, signal }),
+    refetchInterval: (query) => (clipDone(query.state.data) ? false : 1000),
+  });

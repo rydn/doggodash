@@ -1,0 +1,25 @@
+# ntfy server config for DoggoDash, rendered by deploy/install.sh --ntfy into the data dir.
+# Reference: https://docs.ntfy.sh/config/
+#
+# ntfy listens on loopback only. Phones reach it over Tailscale through
+#   tailscale serve --bg --https=<base-url port> http://127.0.0.1:@NTFY_PORT@
+# which also provides HTTPS. Binding the Tailscale address directly would fail at boot
+# whenever ntfy starts before tailscaled has brought the interface up.
+base-url: "@NTFY_BASE_URL@"
+listen-http: "127.0.0.1:@NTFY_PORT@"
+behind-proxy: true
+
+# Nobody can read or publish without an account: one user for the phones, one token for the
+# server (see deploy/README.md).
+auth-file: "@DATA_DIR@/ntfy/user.db"
+auth-default-access: "deny-all"
+enable-signup: false
+
+# Keep messages for phones that were offline for a while.
+cache-file: "@DATA_DIR@/ntfy/cache.db"
+cache-duration: "24h"
+
+# attachment-cache-dir, web-push-* and upstream-base-url are left unset: no attachments, no web
+# push, no relay through ntfy.sh. Nothing leaves the tailnet.
+
+log-level: "warn"

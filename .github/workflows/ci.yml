@@ -21,13 +21,16 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: pnpm
+      # better-sqlite3 loads its bundled N-API prebuild (source build only on other platforms).
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec node -e "new (require('better-sqlite3'))(':memory:').close()"
+        working-directory: packages/db
       # Public repo: no LAN addresses, MACs or firmware builds in committed files.
       - run: pnpm check-private
       - run: pnpm lint:ts
@@ -43,7 +46,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # rust-toolchain.toml pins the toolchain; this installs it.
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
@@ -55,5 +58,5 @@ jobs:
     name: cargo-deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2

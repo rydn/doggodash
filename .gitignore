@@ -2,6 +2,10 @@
 node_modules/
 target/
 **/out/
+dist/
+
+# Local dev data (database, recordings, go2rtc binary) from config/server.dev.yaml
+.dev-data/
 
 # Local secrets (camera credentials); the committed template is config/cameras.example.yaml
 config/*.local.yaml

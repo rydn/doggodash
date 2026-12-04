@@ -1,0 +1,369 @@
+import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse as parseYaml, YAMLParseError } from "yaml";
+import { z } from "zod";
+import type { Settings } from "./api/system.js";
+
+/** Default location of the local (gitignored) server config, relative to the repo root. */
+export const DEFAULT_SERVER_CONFIG_PATH = fileURLToPath(
+  new URL("../../../config/server.local.yaml", import.meta.url),
+);
+
+/** The committed template that the missing-file error points to. */
+export const EXAMPLE_SERVER_CONFIG_PATH = "config/server.example.yaml";
+
+/** Environment variable that overrides the config path. */
+export const SERVER_CONFIG_ENV = "DOGGODASH_SERVER_CONFIG";
+
+/** The optional ntfy access token comes from the environment, never from the yaml. */
+export const NTFY_TOKEN_ENV = "DOGGODASH_NTFY_TOKEN";
+
+/** Names allowed in http.allowed_clients (no literal CIDRs). */
+export const ALLOWED_CLIENTS = ["loopback", "private", "tailscale"] as const;
+export type AllowedClient = (typeof ALLOWED_CLIENTS)[number];
+
+/**
+ * The ipaddr.js range() names each http.allowed_clients entry admits (IPv4-mapped IPv6 is
+ * unwrapped first). Tailscale uses 100.64.0.0/10 (carrierGradeNat) and an fd7a: ULA.
+ */
+export const ALLOWED_CLIENT_RANGES: Readonly<Record<AllowedClient, readonly string[]>> = {
+  loopback: ["loopback"],
+  private: ["private", "uniqueLocal"],
+  tailscale: ["carrierGradeNat", "uniqueLocal"],
+};
+
+const AUDIO_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000];
+const HOSTNAME =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+/** "host:port", "[v6]:port" or ":port"; null when malformed. Hosts are not validated here. */
+function splitHostPort(value: string): { host: string; port: number } | null {
+  const m = /^(?:\[([0-9A-Fa-f:.]+)\]|([^\s:[\]]*)):(\d{1,5})$/.exec(value);
+  if (!m) return null;
+  const portNumber = Number(m[3]);
+  if (portNumber < 1 || portNumber > 65535) return null;
+  if (m[1] !== undefined) return isIP(m[1]) === 6 ? { host: m[1], port: portNumber } : null;
+  return { host: m[2] ?? "", port: portNumber };
+}
+
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
+function isHttpUrlWithoutCredentials(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const http = url.protocol === "http:" || url.protocol === "https:";
+    return http && url.username === "" && url.password === "";
+  } catch {
+    return false;
+  }
+}
+
+// Every message below is fixed text: config errors never echo the offending value.
+const port = z.number().int().min(1).max(65535);
+const seconds = z.number().int().min(1).max(86_400);
+
+const pathValue = z
+  .string()
+  .min(1)
+  .refine((v) => !v.includes("\0"), "must not contain a NUL character")
+  .refine(
+    (v) => !v.startsWith("~") || v === "~" || v.startsWith("~/"),
+    "only ~ and ~/ are expanded",
+  );
+
+/** An executable: a bare name (looked up in PATH) or a path like any other. */
+const executable = pathValue;
+
+const listenAddress = z.string().refine((v) => {
+  const hp = splitHostPort(v);
+  return hp !== null && (hp.host === "" || isIP(hp.host) !== 0);
+}, 'must be ":port", "<ipv4>:port" or "[<ipv6>]:port"');
+
+// go2rtc resolves a "stun:<port>" candidate through public STUN servers: not allowed (no WAN).
+const candidate = z.string().refine((v) => {
+  const hp = splitHostPort(v);
+  if (hp === null || hp.host === "" || hp.host.toLowerCase() === "stun") return false;
+  return isIP(hp.host) !== 0 || HOSTNAME.test(hp.host);
+}, 'must be "<address>:port" (IPv6 in brackets, no stun:)');
+
+export const serverConfigSchema = z
+  .strictObject({
+    version: z.literal(1),
+    /** db/, backups/, run/, exports/, bin/ live here (see serverDataPaths). */
+    data_dir: pathValue.default("~/Library/Application Support/DoggoDash"),
+    recordings: z.strictObject({
+      dir: pathValue,
+      /** Recorders refuse to start unless this path is a mounted volume. */
+      require_mount: pathValue.nullable().default(null),
+      segment_seconds: z.number().int().min(5).max(600).default(60),
+      retention_days: z.number().int().min(1).max(365).default(14),
+      /** Unused until phase 2. */
+      event_retention_days: z.number().int().min(1).max(3650).default(90),
+      min_free_gib: z.number().min(0).max(100_000).default(100),
+      min_free_percent: z.number().min(0).max(50).default(10),
+      /** The free-space guard never deletes footage newer than this; it stops and notifies. */
+      guard_min_age_hours: z.number().int().min(0).max(720).default(24),
+      audio: z
+        .strictObject({
+          bitrate_kbps: z.number().int().min(16).max(320).default(64),
+          sample_rate: z
+            .number()
+            .int()
+            .refine(
+              (v) => AUDIO_SAMPLE_RATES.includes(v),
+              `must be one of ${AUDIO_SAMPLE_RATES.join(", ")}`,
+            )
+            .default(16000),
+        })
+        .prefault({}),
+    }),
+    http: z
+      .strictObject({
+        host: z
+          .string()
+          .refine((v) => v === "localhost" || isIP(v) !== 0, "must be an IP address or localhost")
+          .default("0.0.0.0"),
+        port: port.default(8080),
+        allowed_clients: z
+          .array(z.enum(ALLOWED_CLIENTS))
+          .min(1)
+          .refine((v) => new Set(v).size === v.length, "must not repeat entries")
+          .default(() => [...ALLOWED_CLIENTS]),
+        /** Honour X-Forwarded-For/-Proto from 127.0.0.1/::1 (tailscale serve, Caddy). */
+        trust_proxy_loopback: z.boolean().default(true),
+        /** Extra allowed Origins besides the request host. */
+        public_origins: z
+          .array(z.string().refine(isOrigin, "must be an origin like https://host[:port]"))
+          .default(() => []),
+      })
+      .prefault({}),
+    go2rtc: z
+      .strictObject({
+        /** Defaults to <data_dir>/bin/go2rtc. */
+        binary: executable.optional(),
+        /** API and RTSP always listen on 127.0.0.1. */
+        api_port: port.default(1984),
+        rtsp_port: port.default(8554),
+        /** WebRTC media (TCP+UDP). All interfaces by default so browsers can reach it. */
+        webrtc_listen: listenAddress.default(":8555"),
+        /** Addresses browsers can reach the WebRTC listener on, e.g. LAN and Tailscale IPs. */
+        webrtc_candidates: z.array(candidate).default(() => []),
+      })
+      .prefault({}),
+    ffmpeg: z
+      .strictObject({
+        ffmpeg: executable.default("/opt/homebrew/bin/ffmpeg"),
+        ffprobe: executable.default("/opt/homebrew/bin/ffprobe"),
+      })
+      .prefault({}),
+    health: z
+      .strictObject({
+        offline_after_s: seconds.default(60),
+        online_after_s: seconds.default(30),
+        notify_after_s: seconds.default(120),
+      })
+      .prefault({}),
+    notify: z
+      .strictObject({
+        ntfy_url: z
+          .string()
+          .refine(isHttpUrlWithoutCredentials, "must be an http(s) URL without credentials")
+          .nullable()
+          .default(null),
+        ntfy_topic: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{1,64}$/, "must be 1-64 letters, digits, _ or -")
+          .nullable()
+          .default(null),
+        camera_offline: z.boolean().default(true),
+        disk_low: z.boolean().default(true),
+        recorder_degraded: z.boolean().default(true),
+      })
+      .prefault({}),
+    log_level: z
+      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+      .default("info"),
+  })
+  .superRefine((config, ctx) => {
+    const ports: [path: (string | number)[], name: string, value: number | undefined][] = [
+      [["http", "port"], "http.port", config.http.port],
+      [["go2rtc", "api_port"], "go2rtc.api_port", config.go2rtc.api_port],
+      [["go2rtc", "rtsp_port"], "go2rtc.rtsp_port", config.go2rtc.rtsp_port],
+      [
+        ["go2rtc", "webrtc_listen"],
+        "go2rtc.webrtc_listen",
+        splitHostPort(config.go2rtc.webrtc_listen)?.port,
+      ],
+    ];
+    ports.forEach(([path, , value], i) => {
+      const clash = ports.slice(0, i).find(([, , other]) => other === value);
+      if (clash && value !== undefined) {
+        ctx.addIssue({ code: "custom", path, message: `port clashes with ${clash[1]}` });
+      }
+    });
+    if ((config.notify.ntfy_url === null) !== (config.notify.ntfy_topic === null)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["notify"],
+        message: "ntfy_url and ntfy_topic must be set together",
+      });
+    }
+  });
+
+type RawServerConfig = z.output<typeof serverConfigSchema>;
+
+/** Validated server config with every path absolute (~ expanded) and go2rtc.binary filled in. */
+export type ServerConfig = RawServerConfig & {
+  go2rtc: RawServerConfig["go2rtc"] & { binary: string };
+};
+
+export class ServerConfigError extends Error {
+  override name = "ServerConfigError";
+}
+
+export interface ParseServerConfigOptions {
+  /** Relative paths are resolved against this directory (the config file's directory). */
+  baseDir: string;
+  /** Name used in error messages. */
+  source?: string;
+  /** Home directory for ~ (default: os.homedir()). */
+  homeDir?: string;
+}
+
+function expandPath(value: string, baseDir: string, home: string): string {
+  if (value === "~") return home;
+  if (value.startsWith("~/")) return join(home, value.slice(2));
+  return resolve(baseDir, value);
+}
+
+function isInside(child: string, parent: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/** Resolve the config path: explicit argument, then $DOGGODASH_SERVER_CONFIG, then the default. */
+export function resolveServerConfigPath(path?: string): string {
+  return path ?? process.env[SERVER_CONFIG_ENV] ?? DEFAULT_SERVER_CONFIG_PATH;
+}
+
+/** Parse and validate config text. Error messages never echo values. */
+export function parseServerConfig(text: string, options: ParseServerConfigOptions): ServerConfig {
+  const source = options.source ?? "server config";
+  let raw: unknown;
+  try {
+    raw = parseYaml(text);
+  } catch (err) {
+    // YAML errors quote the offending source line: report the position only.
+    if (err instanceof YAMLParseError) {
+      const at = err.linePos?.[0];
+      const where = at ? ` at line ${at.line}, column ${at.col}` : "";
+      throw new ServerConfigError(`${source}: invalid YAML${where} (${err.code})`);
+    }
+    throw new ServerConfigError(`${source}: invalid YAML`);
+  }
+  const result = serverConfigSchema.safeParse(raw);
+  if (!result.success) {
+    const issues = result.error.issues
+      .map((issue) => `  - ${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      .join("\n");
+    throw new ServerConfigError(`${source} is invalid:\n${issues}`);
+  }
+
+  const config = result.data;
+  const home = options.homeDir ?? homedir();
+  const path = (value: string) => expandPath(value, options.baseDir, home);
+  // A bare executable name stays as is and is looked up in PATH; write ./name for a local file.
+  const exe = (value: string) =>
+    value.includes("/") || value.startsWith("~") ? path(value) : value;
+
+  const dataDir = path(config.data_dir);
+  const recordingsDir = path(config.recordings.dir);
+  const mount =
+    config.recordings.require_mount === null ? null : path(config.recordings.require_mount);
+  if (mount !== null && !isInside(recordingsDir, mount)) {
+    throw new ServerConfigError(
+      `${source} is invalid:\n  - recordings.dir: must be inside recordings.require_mount`,
+    );
+  }
+  return {
+    ...config,
+    data_dir: dataDir,
+    recordings: { ...config.recordings, dir: recordingsDir, require_mount: mount },
+    go2rtc: {
+      ...config.go2rtc,
+      binary:
+        config.go2rtc.binary === undefined
+          ? join(dataDir, "bin", "go2rtc")
+          : exe(config.go2rtc.binary),
+    },
+    ffmpeg: { ffmpeg: exe(config.ffmpeg.ffmpeg), ffprobe: exe(config.ffmpeg.ffprobe) },
+  };
+}
+
+/** Load the server config; relative paths in it are relative to the file. */
+export function loadServerConfig(path?: string): ServerConfig {
+  const file = resolve(resolveServerConfigPath(path));
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ServerConfigError(
+        `server config not found at ${file}. Copy ${EXAMPLE_SERVER_CONFIG_PATH} to ` +
+          `config/server.local.yaml (or set ${SERVER_CONFIG_ENV}) and adjust it.`,
+      );
+    }
+    throw err;
+  }
+  return parseServerConfig(text, { baseDir: dirname(file), source: file });
+}
+
+export interface ServerDataPaths {
+  dataDir: string;
+  dbFile: string;
+  backupsDir: string;
+  /** Pidfiles, the generated go2rtc.yaml, the setup token. */
+  runDir: string;
+  exportsDir: string;
+  binDir: string;
+}
+
+/**
+ * Fixed layout under data_dir. Logs are not here: launchd's plist points DOGGODASH_LOG_FILE at
+ * ~/Library/Logs/DoggoDash (newsyslog cannot rotate paths with a space).
+ */
+export function serverDataPaths(config: ServerConfig): ServerDataPaths {
+  const dataDir = config.data_dir;
+  return {
+    dataDir,
+    dbFile: join(dataDir, "db", "doggodash.sqlite"),
+    backupsDir: join(dataDir, "backups"),
+    runDir: join(dataDir, "run"),
+    exportsDir: join(dataDir, "exports"),
+    binDir: join(dataDir, "bin"),
+  };
+}
+
+/** The yaml layer of the runtime settings (settings rows override it). */
+export function settingsFromServerConfig(config: ServerConfig): Settings {
+  return {
+    retentionDays: config.recordings.retention_days,
+    minFreeGib: config.recordings.min_free_gib,
+    minFreePercent: config.recordings.min_free_percent,
+    notify: {
+      cameraOffline: config.notify.camera_offline,
+      diskLow: config.notify.disk_low,
+      recorderDegraded: config.notify.recorder_degraded,
+    },
+  };
+}

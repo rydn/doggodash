@@ -1,0 +1,88 @@
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.camera h3 {
+  margin: 12px 0 6px;
+  font-size: 0.95rem;
+}
+
+.strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.strip svg {
+  flex: 1;
+  height: 14px;
+  border-radius: 3px;
+}
+
+.kind {
+  width: 3em;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.state {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  background: var(--surface-2);
+}
+
+.state[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.state[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.state[data-tone="bad"] {
+  color: var(--danger);
+}
+
+.log {
+  max-height: 240px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.notifications {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9rem;
+}
+
+.notifications li {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}

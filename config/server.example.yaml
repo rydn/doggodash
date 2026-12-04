@@ -1,0 +1,67 @@
+# DoggoDash server config template.
+#
+# Copy to config/server.local.yaml (gitignored) and adjust:
+#   cp config/server.example.yaml config/server.local.yaml
+# Another path can be given with the DOGGODASH_SERVER_CONFIG environment variable.
+# This file holds no secrets: camera credentials stay in config/cameras.local.yaml and the
+# optional ntfy access token comes from the DOGGODASH_NTFY_TOKEN environment variable.
+# ~ is your home directory; other relative paths are relative to this file. Executables given
+# as a bare name are looked up in PATH (launchd's PATH is minimal: prefer absolute paths).
+# The loader (packages/shared) rejects unknown keys. Everything except version and
+# recordings.dir has a default (the value shown here unless a comment says otherwise).
+version: 1
+data_dir: ~/Library/Application Support/DoggoDash # db/, backups/, run/, exports/, bin/
+recordings:
+  dir: /Volumes/DoggoDash/recordings
+  # Recorders stay stopped unless this is a mounted volume, so footage never fills the
+  # internal disk when the external one is missing. recordings.dir must be inside it.
+  require_mount: /Volumes/DoggoDash # default: null (no check)
+  segment_seconds: 60
+  retention_days: 14 # 1-365; can be overridden in Settings
+  event_retention_days: 90 # unused until phase 2
+  # Free-space guard: below max(min_free_gib, min_free_percent of the volume) the oldest
+  # footage is deleted regardless of retention_days, but never footage newer than
+  # guard_min_age_hours: past that the guard stops and sends a disk_low notification. A threshold
+  # larger than the volume is ignored with a warning. min_free_gib 0-100000, min_free_percent 0-50.
+  # The first two can be overridden in Settings.
+  min_free_gib: 100
+  min_free_percent: 10
+  guard_min_age_hours: 24 # 0-720
+  audio:
+    bitrate_kbps: 64 # AAC
+    sample_rate: 16000
+http:
+  host: 0.0.0.0
+  port: 8080
+  # Who may connect, by range name (no literal CIDRs): loopback, private (RFC 1918 and IPv6
+  # ULA), tailscale (100.64.0.0/10 and its IPv6 ULA).
+  allowed_clients: [loopback, private, tailscale]
+  trust_proxy_loopback: true # honour X-Forwarded-* from tailscale serve / Caddy on this host
+  public_origins: [] # extra allowed Origins, e.g. https://<mac-name>.<tailnet>.ts.net
+go2rtc:
+  # binary: ~/Library/Application Support/DoggoDash/bin/go2rtc # default: <data_dir>/bin/go2rtc
+  api_port: 1984 # always bound to 127.0.0.1
+  rtsp_port: 8554 # always bound to 127.0.0.1
+  # WebRTC media (TCP+UDP). All interfaces by default so browsers on the LAN and the tailnet
+  # can reach it; signalling only goes through the authenticated server. Allow it in the
+  # macOS firewall for go2rtc only.
+  webrtc_listen: ":8555"
+  # Addresses browsers can reach the listener on, e.g. ["192.0.2.20:8555", "<tailscale-ip>:8555"].
+  webrtc_candidates: []
+ffmpeg:
+  ffmpeg: /opt/homebrew/bin/ffmpeg
+  ffprobe: /opt/homebrew/bin/ffprobe
+health:
+  offline_after_s: 60
+  online_after_s: 30
+  notify_after_s: 120 # a state must persist this long before a notification goes out
+notify:
+  # ntfy server and topic, set both or neither (e.g. http://127.0.0.1:2586 and doggodash).
+  # Without them notifications are only shown in the UI.
+  ntfy_url: null
+  ntfy_topic: null
+  # Which notifications go out (can be overridden in Settings).
+  camera_offline: true
+  disk_low: true
+  recorder_degraded: true
+log_level: info # fatal, error, warn, info, debug, trace or silent

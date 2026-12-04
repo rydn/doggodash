@@ -1,0 +1,31 @@
+# Development cameras: the two synthetic cameras of tools/fake-camera (`pnpm fake-camera`), a
+# second go2rtc on 127.0.0.1:18554 with RTSP user dev / password dev, plus fake ONVIF servers
+# on 127.0.0.1:12020 and 127.0.0.1:12021. Not secret, safe to commit. Never put a real camera
+# here: real cameras belong in config/cameras.local.yaml (gitignored).
+#
+# The camera loader refuses a file other users can read and git checks this one out as 0644:
+# run `chmod 600 config/cameras.dev.yaml` once (scripts/dev.mjs is expected to do it too).
+version: 1
+cameras:
+  - id: fake-1
+    name: Fake 1
+    host: 127.0.0.1
+    rtsp:
+      port: 18554
+      username: dev
+      password: dev
+      main_path: fake-1-main
+      sub_path: fake-1-sub
+    onvif:
+      port: 12020
+  - id: fake-2
+    name: Fake 2
+    host: 127.0.0.1
+    rtsp:
+      port: 18554
+      username: dev
+      password: dev
+      main_path: fake-2-main
+      sub_path: fake-2-sub
+    onvif:
+      port: 12021

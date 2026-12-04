@@ -1,0 +1,31 @@
+// API contracts shared by apps/server and apps/web. Browser safe: zod only, no node: imports.
+import { authRoutes } from "./auth.js";
+import { cameraRoutes } from "./cameras.js";
+import { eventRoutes } from "./events.js";
+import { liveRoutes } from "./live.js";
+import { ptzRoutes } from "./ptz.js";
+import { recordingRoutes } from "./recordings.js";
+import { storageRoutes } from "./storage.js";
+import { systemRoutes } from "./system.js";
+
+export * from "./auth.js";
+export * from "./cameras.js";
+export * from "./common.js";
+export * from "./events.js";
+export * from "./live.js";
+export * from "./ptz.js";
+export * from "./recordings.js";
+export * from "./storage.js";
+export * from "./system.js";
+
+/** Every API route by area. Routes without `public: true` require a session. */
+export const apiRoutes = {
+  auth: authRoutes,
+  cameras: cameraRoutes,
+  live: liveRoutes,
+  recordings: recordingRoutes,
+  ptz: ptzRoutes,
+  storage: storageRoutes,
+  system: systemRoutes,
+  events: eventRoutes,
+} as const;

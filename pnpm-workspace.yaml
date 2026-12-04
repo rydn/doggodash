@@ -7,3 +7,13 @@ packages:
 # pnpm downloads and uses this Node for `pnpm run` / `pnpm node`, even when the
 # machine has a different Node on PATH (the dev Mac has 25, which is EOL).
 useNodeVersion: 26.13.1
+
+# pnpm 10 skips dependency build scripts unless listed. better-sqlite3 13.2.0 ships N-API
+# prebuilds for darwin/linux/win32 (arm64, x64) inside the npm tarball, so its implicit
+# node-gyp step is a no-op there; on any other platform it compiles SQLite from source.
+onlyBuiltDependencies:
+  - better-sqlite3
+# esbuild (vite, tsx, drizzle-kit) resolves its platform binary via optional dependencies;
+# its postinstall only re-checks that binary.
+ignoredBuiltDependencies:
+  - esbuild

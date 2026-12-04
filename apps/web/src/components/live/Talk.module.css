@@ -1,0 +1,29 @@
+.talk {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.talk button {
+  touch-action: none;
+  user-select: none;
+  padding: 10px 16px;
+}
+
+.talk button.active {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.reason {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.8rem;
+}

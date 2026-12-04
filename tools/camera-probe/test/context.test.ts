@@ -40,7 +40,7 @@ describe("buildContext", () => {
     const url = ctx.targets[0]?.url("sub") ?? "";
     expect(url).toBe("rtsp://viewer:s3cret%20p%40ss@192.0.2.10:554/stream2");
     expect(ctx.scrub.text(commandLine("ffprobe", ["-i", url]))).toBe(
-      "ffprobe -i rtsp://viewer:***@192.0.2.10:554/stream2",
+      "ffprobe -i rtsp://***:***@192.0.2.10:554/stream2",
     );
   });
 
@@ -89,7 +89,7 @@ describe("scrubbing", () => {
       scrub.text(
         "[rtsp @ 0x1] method DESCRIBE failed: 401 rtsp://viewer:s3cret%20p%40ss@192.0.2.10/stream1",
       ),
-    ).toBe("[rtsp @ 0x1] method DESCRIBE failed: 401 rtsp://viewer:***@192.0.2.10/stream1");
+    ).toBe("[rtsp @ 0x1] method DESCRIBE failed: 401 rtsp://***:***@192.0.2.10/stream1");
   });
 
   it("scrubs fixtures: secrets, hosts (longest first) and device identifiers", () => {

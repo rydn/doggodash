@@ -1,0 +1,206 @@
+import type { DbHandle } from "@doggodash/db";
+import type { CameraConfig, ServerConfig, ServerDataPaths } from "@doggodash/shared";
+import { type AuthService, createAuth } from "./auth/index.js";
+import { type BackupService, createBackup } from "./backup/index.js";
+import type { SettingsStore } from "./config.js";
+import { createGo2rtc, type Go2rtcService } from "./go2rtc/index.js";
+import { createHealth, type HealthService } from "./health/index.js";
+import type { EventBus } from "./http/events.js";
+import { createLive, type LiveService } from "./live/index.js";
+import type { Logger } from "./log.js";
+import { createNotify, type NotifyService } from "./notify/index.js";
+import { createPlayback, type PlaybackService } from "./playback/index.js";
+import { createPtz, type PtzService } from "./ptz/index.js";
+import { createRecorder, type RecorderService } from "./recorder/index.js";
+import { createRetention, type RetentionService } from "./retention/index.js";
+import type { Clock, Scheduler } from "./scheduler.js";
+import type { Secrets } from "./secrets.js";
+import { createSystem, type SystemService } from "./system/index.js";
+import { createTalkback, type TalkbackService } from "./talkback/index.js";
+
+/** What every area gets: config, database, logging, timers and the event bus. */
+export interface Core {
+  config: ServerConfig;
+  /** cameras.local.yaml (holds secrets: never log or serialise it). */
+  cameras: CameraConfig;
+  paths: ServerDataPaths;
+  db: DbHandle;
+  log: Logger;
+  secrets: Secrets;
+  events: EventBus;
+  scheduler: Scheduler;
+  settings: SettingsStore;
+  clock: Clock;
+}
+
+export type ComponentState = "stopped" | "starting" | "running" | "degraded" | "error";
+
+export interface ComponentStatus {
+  name: string;
+  state: ComponentState;
+  /** Short, redacted reason (e.g. "recordings volume missing"). */
+  detail: string | null;
+}
+
+/** Lifecycle every area service implements. start() must not throw for runtime trouble (it
+ * reports it through status()); it throws only for programming errors. */
+export interface Component {
+  readonly name: string;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  status(): ComponentStatus;
+}
+
+export interface Areas {
+  notify: NotifyService;
+  auth: AuthService;
+  system: SystemService;
+  go2rtc: Go2rtcService;
+  recorder: RecorderService;
+  health: HealthService;
+  retention: RetentionService;
+  backup: BackupService;
+  playback: PlaybackService;
+  ptz: PtzService;
+  live: LiveService;
+  talkback: TalkbackService;
+}
+
+export type AreaName = keyof Areas;
+
+/** Everything route handlers can reach. */
+export type Services = Core & Areas;
+
+/**
+ * Start order (design-1): go2rtc must be up before the recorders, timers after them; HTTP
+ * listens after all of these.
+ */
+export const START_ORDER: readonly AreaName[] = [
+  "notify",
+  "auth",
+  "system",
+  "go2rtc",
+  "recorder",
+  "health",
+  "retention",
+  "backup",
+  "playback",
+  "ptz",
+  "live",
+  "talkback",
+];
+
+/**
+ * Stop order after HTTP has stopped accepting: client sessions first, then timers, then the
+ * recorders (ffmpeg finalises the open segment, the last one is indexed) and go2rtc last.
+ */
+export const STOP_ORDER: readonly AreaName[] = [
+  "live",
+  "talkback",
+  "ptz",
+  "playback",
+  "system",
+  "health",
+  "retention",
+  "backup",
+  "recorder",
+  "go2rtc",
+  "notify",
+  "auth",
+];
+
+/** Build every area service. Dependencies between areas are explicit and acyclic. */
+export function createAreas(core: Core): Areas {
+  const notify = createNotify(core);
+  const auth = createAuth(core);
+  const go2rtc = createGo2rtc(core);
+  const recorder = createRecorder({ ...core, go2rtc, notify });
+  const health = createHealth({ ...core, go2rtc, recorder, notify });
+  const retention = createRetention({ ...core, recorder, notify });
+  const backup = createBackup({ ...core, notify });
+  const playback = createPlayback(core);
+  const ptz = createPtz(core);
+  const live = createLive({ ...core, go2rtc });
+  const talkback = createTalkback({ ...core, go2rtc, live });
+  const system = createSystem({
+    ...core,
+    go2rtc,
+    recorder,
+    health,
+    ptz,
+    talkback,
+    notify,
+    backup,
+  });
+  return {
+    notify,
+    auth,
+    system,
+    go2rtc,
+    recorder,
+    health,
+    retention,
+    backup,
+    playback,
+    ptz,
+    live,
+    talkback,
+  };
+}
+
+/** Start every area in START_ORDER. A failing area is logged and the rest still start. */
+export async function startAreas(services: Services): Promise<void> {
+  for (const name of START_ORDER) {
+    const area = services[name];
+    try {
+      await area.start();
+    } catch (err) {
+      services.log.error({ err, area: name }, "area failed to start");
+    }
+  }
+}
+
+/** Stop every area in STOP_ORDER, each within `timeoutMs`; errors are logged, never thrown. */
+export async function stopAreas(services: Services, timeoutMs = 10_000): Promise<void> {
+  for (const name of STOP_ORDER) {
+    const area = services[name];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        area.stop(),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`stop timed out after ${timeoutMs} ms`)),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } catch (err) {
+      services.log.error({ err, area: name }, "area failed to stop");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function areaStatuses(services: Services): ComponentStatus[] {
+  return START_ORDER.map((name) => services[name].status());
+}
+
+/**
+ * Lifecycle placeholder for an area that is not implemented yet: start/stop only flip the state.
+ * Area tasks replace it with their real service.
+ */
+export function stubComponent(name: string): Component {
+  let state: ComponentState = "stopped";
+  return {
+    name,
+    async start() {
+      state = "running";
+    },
+    async stop() {
+      state = "stopped";
+    },
+    status: () => ({ name, state, detail: state === "running" ? "not implemented yet" : null }),
+  };
+}

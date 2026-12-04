@@ -1,6 +1,7 @@
 const MASK = "***";
 
-// scheme://user:pass@  ->  scheme://user:***@   (also scheme://token@ -> scheme://***@)
+// scheme://user:pass@  ->  scheme://***:***@   (also scheme://token@ -> scheme://***@). The user is
+// masked too: a camera username is a credential, however short (admin).
 const URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/?#@:]*)(:[^\s/?#@]*)?@/gi;
 // ?password=...  &pwd=...  etc.
 const SECRET_QUERY = /([?&;](?:password|passwd|pwd|pass|secret|token|auth|key)=)[^&;\s#"']*/gi;
@@ -22,8 +23,8 @@ export function redact(text: string, secrets: readonly string[] = []): string {
   for (const secret of [...variants].sort((a, b) => b.length - a.length)) {
     out = out.replaceAll(secret, MASK);
   }
-  out = out.replace(URL_USERINFO, (_m, scheme: string, user: string, pass?: string) =>
-    pass === undefined ? `${scheme}${MASK}@` : `${scheme}${user}:${MASK}@`,
+  out = out.replace(URL_USERINFO, (_m, scheme: string, _user: string, pass?: string) =>
+    pass === undefined ? `${scheme}${MASK}@` : `${scheme}${MASK}:${MASK}@`,
   );
   out = out.replace(SECRET_QUERY, `$1${MASK}`);
   return out;

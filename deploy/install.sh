@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Builds DoggoDash and installs it as LaunchAgents of the current (auto-login) user.
+# Re-running it upgrades in place: the agents are reloaded with the new build.
+#
+# Usage: deploy/install.sh [options]
+#   --data-dir DIR          server data dir; must match data_dir in the server config
+#                           (default: ~/Library/Application Support/DoggoDash)
+#   --log-dir DIR           log files, rotated by newsyslog; no spaces allowed
+#                           (default: ~/Library/Logs/DoggoDash)
+#   --server-config FILE    default: <repo>/config/server.local.yaml
+#   --cameras FILE          default: <repo>/config/cameras.local.yaml
+#   --node PATH             Node 26 binary (default: node on PATH)
+#   --skip-build            install the existing build
+#   --ntfy                  also install the ntfy agent; needs --ntfy-base-url
+#   --ntfy-bin PATH         default: ntfy on PATH
+#   --ntfy-base-url URL     the URL phones use, e.g. https://<mac>.<tailnet>.ts.net:8443
+#   --ntfy-port PORT        loopback port ntfy listens on (default: 2586)
+#   --ntfy-token-file FILE  file holding the server's ntfy access token; passed to the
+#                           server as DOGGODASH_NTFY_TOKEN (the plist is then written 0600)
+#   --newsyslog             install the log rotation file into /etc/newsyslog.d (uses sudo);
+#                           without it the sudo command is printed
+#   --render-only DIR       only render the files into DIR (no checks, build or launchctl)
+set -euo pipefail
+
+DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$DEPLOY_DIR/.." && pwd)"
+# shellcheck source=lib/common.sh
+. "$DEPLOY_DIR/lib/common.sh"
+
+SERVER_LABEL="com.doggodash.server"
+NTFY_LABEL="com.doggodash.ntfy"
+
+data_dir="$HOME/Library/Application Support/DoggoDash"
+log_dir="$HOME/Library/Logs/DoggoDash"
+server_config="$REPO/config/server.local.yaml"
+cameras="$REPO/config/cameras.local.yaml"
+node=""
+skip_build=0
+with_ntfy=0
+ntfy_bin=""
+ntfy_base_url=""
+ntfy_port="2586"
+ntfy_token_file=""
+with_newsyslog=0
+render_only=""
+
+usage() { sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --data-dir) need_arg "$1" $# && data_dir="$2" && shift 2 ;;
+  --log-dir) need_arg "$1" $# && log_dir="$2" && shift 2 ;;
+  --server-config) need_arg "$1" $# && server_config="$2" && shift 2 ;;
+  --cameras) need_arg "$1" $# && cameras="$2" && shift 2 ;;
+  --node) need_arg "$1" $# && node="$2" && shift 2 ;;
+  --skip-build) skip_build=1 && shift ;;
+  --ntfy) with_ntfy=1 && shift ;;
+  --ntfy-bin) need_arg "$1" $# && ntfy_bin="$2" && shift 2 ;;
+  --ntfy-base-url) need_arg "$1" $# && ntfy_base_url="$2" && shift 2 ;;
+  --ntfy-port) need_arg "$1" $# && ntfy_port="$2" && shift 2 ;;
+  --ntfy-token-file) need_arg "$1" $# && ntfy_token_file="$2" && shift 2 ;;
+  --newsyslog) with_newsyslog=1 && shift ;;
+  --render-only) need_arg "$1" $# && render_only="$2" && shift 2 ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *) die "unknown argument: $1 (see --help)" ;;
+  esac
+done
+
+data_dir="$(abs_path "$data_dir")"
+log_dir="$(abs_path "$log_dir")"
+server_config="$(abs_path "$server_config")"
+cameras="$(abs_path "$cameras")"
+for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_config" \
+  "cameras file=$cameras" "repo=$REPO"; do
+  check_path_chars "${pair%%=*}" "${pair#*=}"
+done
+case "$log_dir" in
+*" "*) die "log dir must not contain spaces (newsyslog cannot quote file names)" ;;
+esac
+case "$ntfy_port" in
+'' | *[!0-9]*) die "--ntfy-port must be a number" ;;
+esac
+
+if [ -z "$node" ]; then node="$(command -v node || true)"; fi
+if [ "$with_ntfy" -eq 1 ] && [ -z "$ntfy_bin" ]; then ntfy_bin="$(command -v ntfy || true)"; fi
+if [ -n "$render_only" ]; then
+  # Rendering needs no real binaries; placeholders keep the output well formed.
+  [ -n "$node" ] || node="/usr/local/bin/node"
+  [ -n "$ntfy_bin" ] || ntfy_bin="/usr/local/bin/ntfy"
+  [ -n "$ntfy_base_url" ] || ntfy_base_url="https://doggodash.example.ts.net:8443"
+fi
+[ -n "$node" ] || die "node not found; pass --node"
+node="$(abs_path "$node")"
+check_path_chars "node" "$node"
+if [ "$with_ntfy" -eq 1 ]; then
+  [ -n "$ntfy_bin" ] || die "ntfy not found (brew install ntfy); pass --ntfy-bin"
+  [ -n "$ntfy_base_url" ] || die "--ntfy needs --ntfy-base-url"
+  ntfy_bin="$(abs_path "$ntfy_bin")"
+  check_path_chars "ntfy binary" "$ntfy_bin"
+  check_path_chars "ntfy base url" "$ntfy_base_url"
+fi
+
+# render_all <out-dir>: writes every file for this install into out-dir.
+render_all() {
+  local out="$1"
+  mkdir -p "$out"
+  local token="" entry="" content
+  if [ -n "$ntfy_token_file" ]; then
+    [ -f "$ntfy_token_file" ] || die "ntfy token file not found"
+    token="$(tr -d '[:space:]' <"$ntfy_token_file")"
+    case "$token" in
+    tk_*[!A-Za-z0-9_]*) die "ntfy token file must hold just the tk_... token" ;;
+    tk_?*) ;;
+    *) die "ntfy token file must hold just the tk_... token" ;;
+    esac
+    entry="<key>DOGGODASH_NTFY_TOKEN</key><string>$token</string>"
+  fi
+  # The token goes into the plist only through shell builtins (never argv, so never visible
+  # in ps), and the file is created 0600 from the start (umask 077): no readable window.
+  (
+    umask 077
+    render_template "$DEPLOY_DIR/launchd/$SERVER_LABEL.plist.template" "$out/$SERVER_LABEL.plist" xml \
+      "NODE=$node" "REPO=$REPO" "SERVER_CONFIG=$server_config" "CAMERAS=$cameras" \
+      "LOG_DIR=$log_dir"
+    content="$(cat "$out/$SERVER_LABEL.plist")"
+    printf '%s\n' "${content//'<!--ntfy-token-entry-->'/$entry}" >"$out/$SERVER_LABEL.plist"
+    if [ -n "$token" ]; then chmod 600 "$out/$SERVER_LABEL.plist"; fi
+  ) || exit 1
+  render_template "$DEPLOY_DIR/newsyslog.d/doggodash.conf.template" "$out/doggodash.conf" raw \
+    "LOG_DIR=$log_dir" "OWNER=$(id -un)" "GROUP=$(id -gn)"
+  if [ "$with_ntfy" -eq 1 ]; then
+    render_template "$DEPLOY_DIR/launchd/$NTFY_LABEL.plist.template" "$out/$NTFY_LABEL.plist" xml \
+      "NTFY=$ntfy_bin" "NTFY_CONFIG=$data_dir/ntfy/server.yml" "DATA_DIR=$data_dir" \
+      "LOG_DIR=$log_dir"
+    render_template "$DEPLOY_DIR/ntfy/server.yml.template" "$out/server.yml" raw \
+      "NTFY_BASE_URL=$ntfy_base_url" "NTFY_PORT=$ntfy_port" "DATA_DIR=$data_dir"
+  fi
+  local plist
+  for plist in "$out"/*.plist; do
+    plutil -lint -s "$plist" || die "rendered plist is invalid: $(basename "$plist")"
+  done
+}
+
+if [ -n "$render_only" ]; then
+  render_all "$(abs_path "$render_only")"
+  log "rendered into $render_only"
+  exit 0
+fi
+
+# ---- checks ----
+[ "$(uname -s)" = Darwin ] || die "macOS only"
+[ "$(id -u)" -ne 0 ] || die "run as the DoggoDash user, not root (LaunchAgents live in the user's session)"
+major="$(node_major "$node")"
+[ "$major" = 26 ] || die "Node 26 required, $node reports major '${major:-none}'"
+for f in "$server_config" "$cameras"; do
+  [ -f "$f" ] || die "missing $(basename "$f"); see deploy/README.md"
+  mode="$(stat -f '%Lp' "$f")"
+  [ "$mode" = 600 ] || die "$(basename "$f") must be mode 600 (chmod 600 it); it is $mode"
+done
+if [ ! -x "$data_dir/bin/go2rtc" ]; then
+  log "warning: no go2rtc at $data_dir/bin/go2rtc; run deploy/install-go2rtc.sh unless"
+  log "         go2rtc.binary in the server config points elsewhere"
+fi
+
+# ---- build ----
+if [ "$skip_build" -eq 0 ]; then
+  command -v pnpm >/dev/null || die "pnpm not found (corepack enable)"
+  log "building (pnpm install, web, server)"
+  (
+    cd "$REPO"
+    pnpm install --frozen-lockfile
+    pnpm --filter ./apps/web run build
+    pnpm --filter ./apps/server run build
+  )
+fi
+[ -f "$REPO/apps/server/dist/main.js" ] || die "apps/server/dist/main.js missing; build failed?"
+
+# ---- files ----
+mkdir -p "$data_dir" "$log_dir"
+chmod 700 "$data_dir" "$log_dir"
+rendered="$data_dir/deploy"
+rm -rf "$rendered"
+mkdir -p "$rendered"
+chmod 700 "$rendered"
+render_all "$rendered"
+
+agents="$HOME/Library/LaunchAgents"
+mkdir -p "$agents"
+uid="$(id -u)"
+
+# load_agent <label> <rendered plist>
+load_agent() {
+  local label="$1" src="$2" dst="$agents/$1.plist" mode=644
+  [ "$(stat -f '%Lp' "$src")" = 600 ] && mode=600
+  launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+  (umask 077 && install -m "$mode" "$src" "$dst") || die "cannot install $dst"
+  launchctl enable "gui/$uid/$label"
+  # bootout returns before the old job is fully gone; bootstrap fails until it is.
+  local tries=0
+  until launchctl bootstrap "gui/$uid" "$dst" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 10 ] || die "launchctl bootstrap failed for $label"
+    sleep 1
+  done
+  log "loaded $label"
+}
+
+if [ "$with_ntfy" -eq 1 ]; then
+  mkdir -p "$data_dir/ntfy"
+  chmod 700 "$data_dir/ntfy"
+  install -m 600 "$rendered/server.yml" "$data_dir/ntfy/server.yml"
+  load_agent "$NTFY_LABEL" "$rendered/$NTFY_LABEL.plist"
+fi
+load_agent "$SERVER_LABEL" "$rendered/$SERVER_LABEL.plist"
+
+newsyslog_cmd="sudo install -m 644 -o root -g wheel '$rendered/doggodash.conf' /etc/newsyslog.d/doggodash.conf"
+if [ "$with_newsyslog" -eq 1 ]; then
+  sudo install -m 644 -o root -g wheel "$rendered/doggodash.conf" /etc/newsyslog.d/doggodash.conf
+  log "installed /etc/newsyslog.d/doggodash.conf"
+elif ! cmp -s "$rendered/doggodash.conf" /etc/newsyslog.d/doggodash.conf 2>/dev/null; then
+  log "log rotation is not installed or out of date; run:"
+  log "  $newsyslog_cmd"
+fi
+
+log "done. Status: launchctl print gui/$uid/$SERVER_LABEL | head; logs in $log_dir"

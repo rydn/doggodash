@@ -1,0 +1,11 @@
+# DoggoDash log rotation, rendered by deploy/install.sh and installed (with sudo) as
+# /etc/newsyslog.d/doggodash.conf. 10 MB x 5 per file, no compression (newsyslog cannot delay
+# it, and a file still held open must not be compressed away). B: no "turned over" line, the
+# server log is JSON. N: nothing to signal; the server reopens server.log when the path no
+# longer points at its open file. launchd-held files (*.out.log, ntfy.log) keep writing to the
+# rotated name until the process restarts; they stay small.
+#
+# logfilename                      [owner:group]       mode count size  when flags
+@LOG_DIR@/server.log               @OWNER@:@GROUP@     640  5     10240 *    BN
+@LOG_DIR@/server.out.log           @OWNER@:@GROUP@     640  5     10240 *    BN
+@LOG_DIR@/ntfy.log                 @OWNER@:@GROUP@     640  5     10240 *    BN

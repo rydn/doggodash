@@ -8,6 +8,9 @@
     "node": ">=26.13.0 <27"
   },
   "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "fake-camera": "pnpm --filter @doggodash/fake-camera start",
+    "db:generate": "pnpm --filter @doggodash/db db:generate",
     "format": "biome format --write . && cargo fmt --all",
     "format:check": "biome format . && cargo fmt --all --check",
     "lint:ts": "biome check .",

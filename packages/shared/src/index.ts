@@ -1,3 +1,4 @@
+export * from "./api/index.js";
 export {
   CAMERA_CONFIG_ENV,
   type Camera,
@@ -15,3 +16,22 @@ export {
   type StreamKind,
 } from "./camera-config.js";
 export { redact } from "./redact.js";
+export {
+  ALLOWED_CLIENT_RANGES,
+  ALLOWED_CLIENTS,
+  type AllowedClient,
+  DEFAULT_SERVER_CONFIG_PATH,
+  EXAMPLE_SERVER_CONFIG_PATH,
+  loadServerConfig,
+  NTFY_TOKEN_ENV,
+  type ParseServerConfigOptions,
+  parseServerConfig,
+  resolveServerConfigPath,
+  SERVER_CONFIG_ENV,
+  type ServerConfig,
+  ServerConfigError,
+  type ServerDataPaths,
+  serverConfigSchema,
+  serverDataPaths,
+  settingsFromServerConfig,
+} from "./server-config.js";

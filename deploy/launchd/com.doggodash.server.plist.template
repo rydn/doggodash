@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  DoggoDash server (LaunchAgent of the auto-login user). Rendered by deploy/install.sh; the
+  placeholders are filled there and the result never goes back into the repo.
+  The server supervises go2rtc and the ffmpeg recorders itself, so they have no plists.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.doggodash.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NODE@</string>
+    <string>@REPO@/apps/server/dist/main.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@REPO@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_ENV</key>
+    <string>production</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DOGGODASH_SERVER_CONFIG</key>
+    <string>@SERVER_CONFIG@</string>
+    <key>DOGGODASH_CAMERAS</key>
+    <string>@CAMERAS@</string>
+    <key>DOGGODASH_LOG_FILE</key>
+    <string>@LOG_DIR@/server.log</string>
+    <!--ntfy-token-entry-->
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <!-- Shutdown stops recorders (5 s each to finalise a segment), go2rtc and the database. -->
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <!-- launchd's default soft limit of 256 open files is too low for recorders plus clients. -->
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>4096</integer>
+  </dict>
+  <!-- Output before the logger opens DOGGODASH_LOG_FILE (startup errors, crashes). -->
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/server.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/server.out.log</string>
+</dict>
+</plist>

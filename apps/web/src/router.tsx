@@ -1,0 +1,134 @@
+// Code-based TanStack Router routes. The root route gates every page on the auth state; the
+// "app" layout route wraps the signed-in pages in the shell.
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  Outlet,
+  redirect,
+} from "@tanstack/react-router";
+import { authRedirect } from "./api/auth-gate.js";
+import { errorMessage } from "./api/client.js";
+import { authStateQuery } from "./api/queries.js";
+import { Shell } from "./components/Shell.js";
+import { LoginPage } from "./pages/auth/LoginPage.js";
+import { SetupPage } from "./pages/auth/SetupPage.js";
+import { CameraPage } from "./pages/camera/CameraPage.js";
+import { HealthPage } from "./pages/health/index.js";
+import { LivePage } from "./pages/live/LivePage.js";
+import { SettingsPage } from "./pages/settings/index.js";
+import { StoragePage } from "./pages/storage/index.js";
+import { TimelinePage } from "./pages/timeline/index.js";
+
+export interface RouterContext {
+  queryClient: QueryClient;
+}
+
+const rootRoute = createRootRouteWithContext<RouterContext>()({
+  beforeLoad: async ({ context, location }) => {
+    const state = await context.queryClient.ensureQueryData(authStateQuery());
+    const to = authRedirect(state, location.pathname);
+    if (to) throw redirect({ to });
+  },
+  component: Outlet,
+  errorComponent: ({ error }) => (
+    <main className="page-message" role="alert">
+      <h1>DoggoDash is not reachable</h1>
+      <p>{errorMessage(error)}</p>
+      <button type="button" onClick={() => window.location.reload()}>
+        Retry
+      </button>
+    </main>
+  ),
+});
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login",
+  component: LoginPage,
+});
+
+const setupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/setup",
+  component: SetupPage,
+});
+
+const appRoute = createRoute({ getParentRoute: () => rootRoute, id: "app", component: Shell });
+
+const liveRoute = createRoute({ getParentRoute: () => appRoute, path: "/", component: LivePage });
+
+export const cameraRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/camera/$cameraId",
+  component: function CameraRouteComponent() {
+    const { cameraId } = cameraRoute.useParams();
+    return <CameraPage cameraId={cameraId} />;
+  },
+});
+
+export const timelineRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/timeline/$cameraId",
+  validateSearch: (search: Record<string, unknown>): { t?: number } => {
+    const t = Number(search["t"]);
+    return Number.isSafeInteger(t) && t > 0 ? { t } : {};
+  },
+  component: function TimelineRouteComponent() {
+    const { cameraId } = timelineRoute.useParams();
+    const { t } = timelineRoute.useSearch();
+    return <TimelinePage cameraId={cameraId} t={t} />;
+  },
+});
+
+const storageRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/storage",
+  component: StoragePage,
+});
+
+const healthRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/health",
+  component: HealthPage,
+});
+
+const settingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/settings",
+  component: SettingsPage,
+});
+
+const routeTree = rootRoute.addChildren([
+  loginRoute,
+  setupRoute,
+  appRoute.addChildren([
+    liveRoute,
+    cameraRoute,
+    timelineRoute,
+    storageRoute,
+    healthRoute,
+    settingsRoute,
+  ]),
+]);
+
+export function createAppRouter(queryClient: QueryClient) {
+  return createRouter({
+    routeTree,
+    context: { queryClient },
+    defaultPreload: "intent",
+    defaultNotFoundComponent: () => (
+      <main className="page-message">
+        <h1>Not found</h1>
+        <a href="/">Back to live view</a>
+      </main>
+    ),
+  });
+}
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof createAppRouter>;
+  }
+}

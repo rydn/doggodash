@@ -2,10 +2,17 @@ import { describe, expect, it } from "vitest";
 import { configSecrets, parseCameraConfig, redact, rtspUrl } from "../src/index.js";
 
 describe("redact", () => {
-  it("masks URL userinfo passwords and keeps the user", () => {
+  it("masks URL userinfo user and password, however short", () => {
     expect(redact("open rtsp://admin:hunter2@192.0.2.10:554/stream1 failed")).toBe(
-      "open rtsp://admin:***@192.0.2.10:554/stream1 failed",
+      "open rtsp://***:***@192.0.2.10:554/stream1 failed",
     );
+  });
+
+  it("masks short usernames in userinfo without shredding other text", () => {
+    expect(redact("admin rtsp://admin:pw@h/x and administrator", ["admin"])).toContain(
+      "rtsp://***:***@h/x",
+    );
+    expect(redact("user admin ok rtsp://admin:pw@h/x")).toBe("user admin ok rtsp://***:***@h/x");
   });
 
   it("masks a bare token in userinfo", () => {
@@ -30,9 +37,7 @@ describe("redact", () => {
   });
 
   it("masks an unencoded password containing @ inside a URL whole", () => {
-    expect(redact("rtsp://admin:p@ss@host/stream1", ["p@ss"])).toBe(
-      "rtsp://admin:***@host/stream1",
-    );
+    expect(redact("rtsp://admin:p@ss@host/stream1", ["p@ss"])).toBe("rtsp://***:***@host/stream1");
   });
 
   it("ignores empty secrets", () => {
@@ -61,6 +66,6 @@ cameras:
     const out = redact(stderr, configSecrets(config));
     expect(out).not.toContain("Tr1cky");
     expect(out).not.toContain("Tr1cky%2FPass%3Aword");
-    expect(out).toContain("rtsp://viewer:***@192.0.2.10:554/stream1");
+    expect(out).toContain("rtsp://***:***@192.0.2.10:554/stream1");
   });
 });

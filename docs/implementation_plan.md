@@ -230,6 +230,13 @@ All tables STRICT, timestamps as UTC integer milliseconds. Pragmas: WAL, `synchr
 - Scrub to any minute in the retention window and play it within 2 s.
 - Retention keeps disk usage under budget without manual action.
 
+**Phase 1 results (real cameras, 2026-12-04, `apps/server/test/real/results.md`)**
+- 15.5-minute soak on both cameras: 17 segments each, gap time 0.47% on garden-1 (one 3.5 s gap caused by a deliberate go2rtc restart) and 0.21% on garden-2. Segments are H.264 2880×1620 at 20 fps with AAC 16 kHz audio, 57.5–62.6 s long.
+- Storage: 1.55 and 1.39 Mbit/s, about 16.8 and 15.0 GB per day, so about 445 GB for 14 days of both cameras.
+- Live view works through the authenticated proxy on main and sub streams; at most 2 sessions per camera, all held by go2rtc. go2rtc restarts recover in about 1.3 s.
+- PTZ round trip on garden-1 returned exactly to its preset; camera clocks are within ±0.6 s of the host.
+- Known limits: the MSE fallback plays video without sound because browsers cannot decode G.711 over MSE (WebRTC carries the audio). The free-space guard's default `min_free_gib: 100` deletes footage on a disk with less free space than that, so size the footage disk accordingly or lower the setting. Talk-back is untested until a cloud password hash is configured.
+
 ### Phase 2: Vision analytics foundation (about 3–4 weeks)
 
 Goal: detect and track dogs, people and other animals, store them as events, and link events to recordings.

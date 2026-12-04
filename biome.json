@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!**/target", "!**/out", "!.eminiar", "!.claude"]
+    "includes": ["**", "!**/target", "!**/out", "!.eminiar", "!.claude", "!apps/web/src/vendor"]
   },
   "formatter": {
     "enabled": true,
