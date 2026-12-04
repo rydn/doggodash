@@ -12,6 +12,7 @@ import {
   defaultAnalyticsSettings,
   TILE_FPS,
 } from "./api/analytics.js";
+import { defaultStatsSettings } from "./api/stats.js";
 import type { Settings } from "./api/system.js";
 
 /** Default location of the local (gitignored) server config, relative to the repo root. */
@@ -74,6 +75,17 @@ function isOrigin(value: string): boolean {
   try {
     const url = new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
+/** An IANA time zone this runtime knows (Intl resolves it). */
+function isTimeZone(value: string): boolean {
+  if (value.length === 0) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
   } catch {
     return false;
   }
@@ -277,6 +289,20 @@ export const serverConfigSchema = z
         camera_offline: z.boolean().default(true),
         disk_low: z.boolean().default(true),
         recorder_degraded: z.boolean().default(true),
+        // Statistics alerts (phase 5).
+        anomalies: z.boolean().default(true),
+        long_bark: z.boolean().default(true),
+        unknown_animal: z.boolean().default(true),
+      })
+      .prefault({}),
+    stats: z
+      .strictObject({
+        /** IANA zone of the local stats days; null: the host's zone. */
+        timezone: z
+          .string()
+          .refine(isTimeZone, "must be an IANA time zone like Europe/London")
+          .nullable()
+          .default(null),
       })
       .prefault({}),
     log_level: z
@@ -527,7 +553,11 @@ export function settingsFromServerConfig(config: ServerConfig): Settings {
       cameraOffline: config.notify.camera_offline,
       diskLow: config.notify.disk_low,
       recorderDegraded: config.notify.recorder_degraded,
+      anomalies: config.notify.anomalies,
+      longBark: config.notify.long_bark,
+      unknownAnimal: config.notify.unknown_animal,
     },
     analytics: defaultAnalyticsSettings(config.recordings.event_retention_days),
+    stats: defaultStatsSettings(),
   };
 }

@@ -39,10 +39,13 @@ export const BARK_SCENE = {
   noiseAmp: 0.00173,
   sampleRate: 8000,
   bouts: [
-    // Dog resting in view (8-21 s): 10.0, 10.6 ... 13.0 s.
-    { name: "A", startS: 10, count: 6, gapS: 0.6, dogPhase: "resting" },
-    // Dog gone (34-44 s): 36.0, 36.6, 37.2 s.
-    { name: "B", startS: 36, count: 3, gapS: 0.6, dogPhase: "absent" },
+    // Dog resting in view (8-21 s): 12.0, 12.6 ... 15.0 s.
+    { name: "A", startS: 12, count: 6, gapS: 0.6, dogPhase: "resting" },
+    // Dog gone (34-44 s): 38.0, 38.6, 39.2 s. Not earlier: the leaving dog's track ends ~34.4 s
+    // (frame arrival time), an episode opens up to ~0.7 s before its first burst, and the bark
+    // suite attributes within 1 s, so at 36 s bout B was "visible" in some cycles (task #183).
+    // A and B moved together, so the gaps between bouts (22.85 s, 16.65 s) did not change.
+    { name: "B", startS: 38, count: 3, gapS: 0.6, dogPhase: "absent" },
   ],
 } as const satisfies { bouts: readonly BarkBout[] } & Record<string, unknown>;
 

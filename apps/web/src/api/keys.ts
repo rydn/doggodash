@@ -10,6 +10,9 @@ export type EpisodeListKeyQuery = Readonly<Record<string, string | number | unde
 /** The query of one identity/activity list (filters only, like TrackListKeyQuery). */
 export type IdentityKeyQuery = Readonly<Record<string, string | number | boolean | undefined>>;
 
+/** The query of one statistics request (filters only, like TrackListKeyQuery). */
+export type StatsKeyQuery = Readonly<Record<string, string | number | undefined>>;
+
 export const queryKeys = {
   analytics: {
     all: () => ["analytics"] as const,
@@ -80,6 +83,21 @@ export const queryKeys = {
     segments: (query: IdentityKeyQuery) => ["activity", "segments", query] as const,
     zoneVisits: (query: IdentityKeyQuery) => ["activity", "zone-visits", query] as const,
     interactions: (query: IdentityKeyQuery) => ["activity", "interactions", query] as const,
+  },
+  /**
+   * Statistics (phase 5). stats.updated invalidates all(): rollups of any day may have changed.
+   * Each query object holds only its filters (pages/stats/queries.ts builds them).
+   */
+  stats: {
+    all: () => ["stats"] as const,
+    overview: (day: string | undefined) => ["stats", "overview", day ?? "today"] as const,
+    days: (query: StatsKeyQuery) => ["stats", "days", query] as const,
+    calendar: (query: StatsKeyQuery) => ["stats", "calendar", query] as const,
+    series: (query: StatsKeyQuery) => ["stats", "series", query] as const,
+    heat: (query: StatsKeyQuery) => ["stats", "heat", query] as const,
+    zones: (query: StatsKeyQuery) => ["stats", "zones", query] as const,
+    baselines: (query: StatsKeyQuery) => ["stats", "baselines", query] as const,
+    status: () => ["stats", "status"] as const,
   },
   cameras: {
     all: () => ["cameras"] as const,

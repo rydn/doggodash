@@ -11,6 +11,7 @@ import {
   queryMsSchema,
   streamKindSchema,
 } from "./common.js";
+import { defaultStatsSettings, statsSettingsPatchSchema, statsSettingsSchema } from "./stats.js";
 
 export const STREAM_HEALTH_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -71,6 +72,10 @@ export const notifyTogglesSchema = z.object({
   cameraOffline: z.boolean(),
   diskLow: z.boolean(),
   recorderDegraded: z.boolean(),
+  // Phase 5 stats alerts; settings stored before phase 5 get them on.
+  anomalies: z.boolean().default(true),
+  longBark: z.boolean().default(true),
+  unknownAnimal: z.boolean().default(true),
 });
 
 /** Runtime-tunable settings. Precedence: settings row > server config yaml > default. */
@@ -80,6 +85,8 @@ export const settingsSchema = z.object({
   minFreePercent: z.number().min(0).max(50),
   notify: notifyTogglesSchema,
   analytics: analyticsSettingsSchema,
+  /** Statistics (phase 5); stored settings without it get the defaults. */
+  stats: statsSettingsSchema.default(defaultStatsSettings),
 });
 
 export const settingsPatchSchema = z
@@ -92,9 +99,14 @@ export const settingsPatchSchema = z
         cameraOffline: z.boolean().optional(),
         diskLow: z.boolean().optional(),
         recorderDegraded: z.boolean().optional(),
+        anomalies: z.boolean().optional(),
+        longBark: z.boolean().optional(),
+        unknownAnimal: z.boolean().optional(),
       })
       .optional(),
     analytics: analyticsSettingsPatchSchema.optional(),
+    /** Partial: merged into the current stats settings (see mergeStatsSettings). */
+    stats: statsSettingsPatchSchema.optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "must change at least one setting");
 
@@ -108,6 +120,10 @@ export const notificationKindSchema = z.enum([
   "backup_failed",
   "go2rtc_crashloop",
   "test",
+  // Phase 5 stats alerts.
+  "stats_anomaly",
+  "long_bark",
+  "unknown_animal",
 ]);
 
 /** Bodies never contain hosts, URLs or credentials. */

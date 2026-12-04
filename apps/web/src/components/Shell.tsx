@@ -38,6 +38,9 @@ export function Shell() {
           <Link to="/events" activeProps={{ className: styles["active"] }}>
             Events
           </Link>
+          <Link to="/stats" activeProps={{ className: styles["active"] }}>
+            Stats
+          </Link>
           <span className={styles["group"]}>
             <Link to="/dogs" activeProps={{ className: styles["active"] }}>
               Dogs

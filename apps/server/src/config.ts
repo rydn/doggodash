@@ -5,6 +5,7 @@ import {
   loadServerConfig,
   mergeAudioSettings,
   mergeIdentitySettings,
+  mergeStatsSettings,
   resolveCameraConfigPath,
   resolveServerConfigPath,
   type ServerConfig,
@@ -46,6 +47,9 @@ const LEAVES = {
   "notify.cameraOffline": settingsSchema.shape.notify.shape.cameraOffline,
   "notify.diskLow": settingsSchema.shape.notify.shape.diskLow,
   "notify.recorderDegraded": settingsSchema.shape.notify.shape.recorderDegraded,
+  "notify.anomalies": settingsSchema.shape.notify.shape.anomalies,
+  "notify.longBark": settingsSchema.shape.notify.shape.longBark,
+  "notify.unknownAnimal": settingsSchema.shape.notify.shape.unknownAnimal,
   "analytics.classes": settingsSchema.shape.analytics.shape.classes,
   "analytics.minScore": settingsSchema.shape.analytics.shape.minScore,
   "analytics.threshold": settingsSchema.shape.analytics.shape.threshold,
@@ -60,21 +64,25 @@ const LEAVES = {
   "analytics.audio": settingsSchema.shape.analytics.shape.audio,
   // The same for identity (phase 4) and its embed settings.
   "analytics.identity": settingsSchema.shape.analytics.shape.identity,
+  // One row for the whole stats object (phase 5), merged like audio.
+  stats: settingsSchema.shape.stats,
 } as const;
 
 type LeafKey = keyof typeof LEAVES;
 
-/** `current` is the effective settings the patch applies to (partial audio/identity patches merge). */
+/**
+ * `current` is the effective settings the patch applies to (partial audio, identity and stats
+ * patches merge).
+ */
 function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] {
   const out: [LeafKey, unknown][] = [];
   if (patch.retentionDays !== undefined) out.push(["retentionDays", patch.retentionDays]);
   if (patch.minFreeGib !== undefined) out.push(["minFreeGib", patch.minFreeGib]);
   if (patch.minFreePercent !== undefined) out.push(["minFreePercent", patch.minFreePercent]);
-  const n = patch.notify;
-  if (n?.cameraOffline !== undefined) out.push(["notify.cameraOffline", n.cameraOffline]);
-  if (n?.diskLow !== undefined) out.push(["notify.diskLow", n.diskLow]);
-  if (n?.recorderDegraded !== undefined) out.push(["notify.recorderDegraded", n.recorderDegraded]);
-  // The patch schema is strict, so every analytics key names a leaf.
+  // The patch schemas are strict, so every notify and analytics key names a leaf.
+  for (const [key, value] of Object.entries(patch.notify ?? {})) {
+    if (value !== undefined) out.push([`notify.${key}` as LeafKey, value]);
+  }
   const { audio, identity, ...analytics } = patch.analytics ?? {};
   for (const [key, value] of Object.entries(analytics)) {
     if (value !== undefined) out.push([`analytics.${key}` as LeafKey, value]);
@@ -85,6 +93,8 @@ function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] 
   if (identity !== undefined) {
     out.push(["analytics.identity", mergeIdentitySettings(current.analytics.identity, identity)]);
   }
+  if (patch.stats !== undefined)
+    out.push(["stats", mergeStatsSettings(current.stats, patch.stats)]);
   return out;
 }
 

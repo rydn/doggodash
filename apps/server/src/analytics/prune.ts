@@ -6,13 +6,18 @@
 // (the thumbnail route answers 404), never an unreferenced file. Identity (phase 4): old
 // embeddings and orphan crops go through identity/prune.ts, and a track that is identity ground
 // truth (labelled crops, a correction, inside an identity span) outlives trackRetentionDays.
+// Statistics (phase 5): `holdBackMs` keeps the raw rows of a day still waiting for its rollup
+// rebuild (samples, tracks, coverage), every big-table delete is batched, and the cutoffs are
+// recorded first as the pruned-through watermark (retention/stats-guard.ts) of the horizons.
 import { readdir, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { analyticsCoverage, type DbHandle, eventsIn, tracks } from "@doggodash/db";
+import { type DbHandle, eventsIn, tracks } from "@doggodash/db";
 import type { AnalyticsSettings } from "@doggodash/shared";
 import { and, asc, gt, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { pruneIdentity, trackPruneGuard, unlinkTrackCrops } from "../identity/prune.js";
 import type { Logger } from "../log.js";
+import { batched } from "../retention/pass.js";
+import { advancePrunedThrough, holdBackCutoff } from "../retention/stats-guard.js";
 import { DAY_MS, utcDay } from "../retention/usage.js";
 import { thumbnailFile } from "./thumbnails.js";
 
@@ -36,6 +41,11 @@ export interface PruneInput {
   >;
   log: Logger;
   batchSize?: number;
+  /**
+   * Start of the oldest local day waiting for a statistics rebuild (retention/stats-guard.ts):
+   * the sample, track and coverage cutoffs never pass it. null/omitted: no hold-back.
+   */
+  holdBackMs?: number | null;
 }
 
 export interface PruneResult {
@@ -49,19 +59,6 @@ export interface PruneResult {
   embeddings: number;
   /** Unreferenced crop files swept (0 when the daily sweep did not run). */
   orphanCrops: number;
-}
-
-const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-/** Run `step` (one batch, returns rows affected) until a batch comes back short. */
-async function batched(batchSize: number, step: () => number): Promise<number> {
-  let total = 0;
-  for (;;) {
-    const n = step();
-    total += n;
-    if (n < batchSize) return total;
-    await tick();
-  }
 }
 
 async function unlinkThumb(input: PruneInput, rel: string | null): Promise<boolean> {
@@ -204,7 +201,16 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
   const { db, sqlite } = input.db;
   const batch = input.batchSize ?? PRUNE_BATCH;
 
-  const sampleCutoff = nowMs - settings.sampleRetentionDays * DAY_MS;
+  const holdBack = input.holdBackMs ?? null;
+  const sampleCutoff = holdBackCutoff(nowMs - settings.sampleRetentionDays * DAY_MS, holdBack);
+  const trackCutoff = holdBackCutoff(nowMs - settings.trackRetentionDays * DAY_MS, holdBack);
+  // Statistics (review F1): record what is about to go before it goes, so a later rebuild never
+  // trusts a pruned range, also after retention was raised again.
+  advancePrunedThrough(
+    db,
+    { samples: sampleCutoff, tracks: trackCutoff, analysed: trackCutoff },
+    nowMs,
+  );
   // Embeddings first: what they leave is what the track prune may cascade.
   const identity =
     input.cropsDir === undefined
@@ -227,7 +233,6 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
     batch,
     nowMs - settings.eventRetentionDays * DAY_MS,
   );
-  const trackCutoff = nowMs - settings.trackRetentionDays * DAY_MS;
   const trackCount = await pruneTracks(
     input,
     batch,
@@ -239,10 +244,10 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
     .delete(eventsIn)
     .where(lt(eventsIn.receivedMs, nowMs - EVENTS_IN_KEEP_MS))
     .run().changes;
-  const coverage = db
-    .delete(analyticsCoverage)
-    .where(lt(analyticsCoverage.endMs, nowMs - settings.trackRetentionDays * DAY_MS))
-    .run().changes;
+  const deleteCoverage = sqlite.prepare(
+    "DELETE FROM analytics_coverage WHERE id IN (SELECT id FROM analytics_coverage WHERE end_ms < ? LIMIT ?)",
+  );
+  const coverage = await batched(batch, () => deleteCoverage.run(trackCutoff, batch).changes);
   const dirsRemoved = await removeEmptyThumbnailDirs(input.thumbnailsDir, nowMs);
 
   const result: PruneResult = {

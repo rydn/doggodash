@@ -1,6 +1,10 @@
 // Outbox rules (design-2): retry with backoff up to 10 attempts, the same dedupe key is not sent
 // again within 30 min, per-kind toggles from Settings, rows kept 90 days.
-import type { NotificationKind, NotifyToggles } from "@doggodash/shared";
+import {
+  type NotificationKind,
+  type NotifyToggles,
+  notificationKindSchema,
+} from "@doggodash/shared";
 
 export const MAX_ATTEMPTS = 10;
 export const DEDUPE_WINDOW_MS = 30 * 60_000;
@@ -17,8 +21,15 @@ export const KEEP_MS = 90 * 24 * 60 * 60_000;
  */
 export const SKIP_NOT_CONFIGURED = "not sent: ntfy is not configured";
 export const SKIP_DISABLED = "not sent: turned off in settings";
-export const skipDuplicate = (id: number) =>
-  `not sent: the same alert went out less than 30 min ago (#${id})`;
+export const SKIP_RATE_LIMITED = "not sent: too many alerts in the last hour";
+
+/** "30 min", "24 h" for the window a dedupe key is held for. */
+function windowLabel(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  return min >= 60 && min % 60 === 0 ? `${min / 60} h` : `${min} min`;
+}
+export const skipDuplicate = (id: number, windowMs: number = DEDUPE_WINDOW_MS) =>
+  `not sent: the same alert went out less than ${windowLabel(windowMs)} ago (#${id})`;
 
 /** Delay after the n-th failed attempt (n >= 1): 5 s, 10 s, 20 s ... capped at 10 min. */
 export function retryDelayMs(failedAttempts: number): number {
@@ -48,9 +59,20 @@ export function toggleFor(kind: NotificationKind): keyof NotifyToggles | null {
     case "recorder_degraded":
     case "recording_stalled":
       return "recorderDegraded";
+    case "stats_anomaly":
+      return "anomalies";
+    case "long_bark":
+      return "longBark";
+    case "unknown_animal":
+      return "unknownAnimal";
     default:
       return null;
   }
+}
+
+/** Every kind that shares a Settings toggle (the rate limit counts them together). */
+export function kindsForToggle(toggle: keyof NotifyToggles): NotificationKind[] {
+  return notificationKindSchema.options.filter((kind) => toggleFor(kind) === toggle);
 }
 
 /** ntfy tags (shown as emoji where they match a shortcode) per kind. */
@@ -68,6 +90,12 @@ export function tagsFor(kind: NotificationKind): string[] {
       return ["floppy_disk", kind];
     case "recorder_degraded":
       return ["warning", kind];
+    case "stats_anomaly":
+      return ["chart_with_upwards_trend"];
+    case "long_bark":
+      return ["dog", "loud_sound"];
+    case "unknown_animal":
+      return ["eyes"];
     default:
       return [kind];
   }

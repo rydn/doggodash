@@ -414,6 +414,38 @@ Can run in parallel with phase 4 once phase 2's daemon exists.
 - **Notifications:** the self-hosted ntfy server, reached over Tailscale, for anomalies, long barking bouts, cameras offline and unknown animals.
 - **Retention of analytics data:** episodes, segments and rollups are kept forever. Raw 1 Hz samples are kept 30 days and health data 90 days, deleted in batches followed by incremental vacuum.
 
+**Phase 5 status (2026-12-04): statistics, dashboards and alerts implemented and tested on synthetic data; real-dog numbers wait for the identity labels**
+- Built:
+  - Migration `0004_stats`: `rollup_minute`, `rollup_day`, `heat_grid` (64×36 deflated grid per camera, preset, day, day/night and dog) and `rollup_dirty`. Dog keys: 0 camera/household, -1 unknown, -2 hidden (held-out, uncorrected), -3 other animals, -4 person (heat only), > 0 a dog.
+  - Server area `apps/server/src/stats`: idempotent builders (minutes, day, heat) recomputed from the source tables, never incremented. Corrections mark minutes and days dirty through the event bus. The jobs are a minute pass every 30 s (closed minutes, 2 min lag), today every 10 min, heat hourly, and the nightly run at 02:50. Days are local days in `stats.timezone` (default the host zone), DST aware. Per-source horizons keep stored values when retention already pruned the source.
+  - Baselines at read time: median/MAD over the previous 7 and 28 valid days, with high/low flags (z ≥ 3.5, 2× the median, absolute floors). Data quality (uptime, analysed, listening, identified, grade) is returned beside every statistic.
+  - Ten routes under `/api/stats` (overview, days, bark calendar, series, heat, heat snapshot, zones, baselines, status, rebuild).
+  - Alerts on the existing notify outbox: long bark bout, unknown animal, unusual barking tonight/today, and the day summary. Each kind has a toggle, a per-hour cap and optional quiet hours. Notify gained a dedupe window and a rate limit.
+  - Retention: big-table deletes are batched, with an incremental vacuum after the hourly prune. The prune is held back for days still waiting for a rebuild.
+  - Web: a lazy `/stats` route with Overview, Activity, Barks and Places tabs (ECharts 6.1.0 tree-shaken, uPlot 1.6.32). Every point links to the events or the timeline. There is a Statistics card on the Health page with a rebuild button, and statistics fields in Settings. The CSP is unchanged and strict.
+  - `docs/stats.md` is the user guide, including the defaults for the open decisions U1–U10.
+- Measured (dev Mac, synthetic only; `apps/server/test/real/results-phase5.md`):
+  - On a day far busier than real, one camera-day of minutes builds in 35 ms, the day rollup in 11 ms and the heatmaps in 45 ms, so about 125 ms per day for both cameras. Rebuilding 30 days takes 3.8 s.
+  - `rollup_minute` takes about 340 KB a day (124 MB a year). Its camera rows alone, one per camera and minute even with no dog, take about 94 MB a year, more than the design's 40–80 MB estimate. `rollup_day` takes about 3 MB a year and `heat_grid` about 1 MB.
+  - `stats.int.test.ts` runs the real `dd-daemon` on the two-dogs scene with bark audio:
+    - the identified minute lands in `rollup_minute` about 2 minutes after it ended, equal to the union of each dog's segments;
+    - the browser gets `stats.updated`;
+    - a correction moves the minutes to the other dog within seconds and back;
+    - the today job fills the overview;
+    - a continuation chain of bark episodes sends exactly one long-bark alert to a fake ntfy.
+  - The Stats chunk (774 kB, 261 kB gzip) is loaded only on `/stats`; the main chunk has no chart code.
+  - Chrome showed no CSP violation on any tab, including the chart tooltips. Safari was not checked.
+- Open:
+  - **A time zone change between restarts is not detected.** Days built before the change keep the old zone's boundaries until "Rebuild statistics" is run. The guide says so, but nothing warns.
+  - Fixed in the review: raising retention after a prune could rebuild pruned days from a few protected tracks. The prunes now record a per-source "pruned through" watermark (`stats.prunedThrough`), and horizons never start before it.
+  - **The Events page reads `from`/`to` days in the browser zone.** Stats links name the right day in `stats.timezone`, but if the browser zone differs the Events page shows a shifted window.
+  - **The together pairs are shown only for the last day of a range.** The Places tab's pairs table comes from the overview of the range's last day, not from the whole range.
+  - **The heatmap shows all dogs when the filter is Unknown or Hidden.** `heat_grid` has no rows for keys -1 and -2, so the Places heatmap falls back to all dogs (dog key 0) and says so in a note.
+  - **`rollup_minute` is larger than estimated** (above). U4 (keep it forever) stays the default; thinning, or not storing empty camera minutes, is a later option.
+  - The user's decisions U1–U10: the defaults are listed in `docs/stats.md`.
+  - Real numbers need the identity labels and the real-dog soak (open since phase 2b and phase 4). Until then most real time would land under Unknown.
+  - Safari CSP check.
+
 ### Phase 6: Advanced (optional, as needed)
 
 - **Pose keypoints:** RTMPose-m AP-10K ONNX added to the activity features.

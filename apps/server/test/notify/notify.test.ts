@@ -17,6 +17,9 @@ import {
   retryDelayMs,
   SKIP_DISABLED,
   SKIP_NOT_CONFIGURED,
+  SKIP_RATE_LIMITED,
+  tagsFor,
+  toggleFor,
 } from "../../src/notify/policy.js";
 import type { Services } from "../../src/services.js";
 import { tempDir, testServices } from "../helpers.js";
@@ -225,6 +228,78 @@ describe("notify outbox", () => {
     await notify.notify({ ...input, cameraId: "fake-2", dedupeKey: "camera_offline:fake-2" });
     await notify.deliverDue();
     expect(stub.requests).toHaveLength(3);
+  });
+
+  it("holds a dedupe key for a custom window", async () => {
+    const notify = outbox();
+    const input = {
+      kind: "long_bark" as const,
+      title: "Barking for 3 min on Fake 1",
+      body: "since 21:14",
+      dedupeKey: "long_bark:7",
+      dedupeWindowMs: 24 * 60 * 60_000,
+    };
+    await notify.notify(input);
+    await notify.deliverDue();
+    clock.advance(5 * 60 * 60_000);
+    await notify.notify(input);
+    await notify.deliverDue();
+    expect(stub.requests).toHaveLength(1);
+    expect(rows()[1]?.error).toMatch(/^not sent: the same alert went out less than 24 h ago/);
+    clock.advance(20 * 60 * 60_000);
+    await notify.notify(input);
+    await notify.deliverDue();
+    expect(stub.requests).toHaveLength(2);
+  });
+
+  it("stores the alert past the rate limit with SKIP_RATE_LIMITED", async () => {
+    const notify = outbox();
+    const rateLimit = { max: 6, windowMs: 60 * 60_000 };
+    for (let i = 1; i <= 7; i++) {
+      await notify.notify({
+        kind: "long_bark" as const,
+        title: `Barking ${i}`,
+        body: "b",
+        dedupeKey: `long_bark:${i}`,
+        rateLimit,
+      });
+      await notify.deliverDue();
+    }
+    expect(stub.requests).toHaveLength(6);
+    expect(rows().map((r) => r.error)).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      SKIP_RATE_LIMITED,
+    ]);
+    // other toggle groups are not counted
+    await notify.notify({ kind: "unknown_animal", title: "A cat", body: "b", rateLimit });
+    await notify.deliverDue();
+    expect(stub.requests).toHaveLength(7);
+    // the window slides
+    clock.advance(61 * 60_000);
+    await notify.notify({ kind: "long_bark", title: "Barking 8", body: "b", rateLimit });
+    await notify.deliverDue();
+    expect(stub.requests).toHaveLength(8);
+  });
+
+  it("gates the stats kinds on their own toggles and tags them", async () => {
+    expect(toggleFor("stats_anomaly")).toBe("anomalies");
+    expect(toggleFor("long_bark")).toBe("longBark");
+    expect(toggleFor("unknown_animal")).toBe("unknownAnimal");
+    expect(tagsFor("stats_anomaly")).toEqual(["chart_with_upwards_trend"]);
+    expect(tagsFor("long_bark")).toEqual(["dog", "loud_sound"]);
+    expect(tagsFor("unknown_animal")).toEqual(["eyes"]);
+    services.settings.patch({ notify: { longBark: false } });
+    const notify = outbox();
+    await notify.notify({ kind: "long_bark", title: "t", body: "b" });
+    await notify.notify({ kind: "stats_anomaly", title: "t", body: "b" });
+    await notify.deliverDue();
+    expect(rows().map((r) => r.error)).toEqual([SKIP_DISABLED, null]);
+    expect(stub.requests).toHaveLength(1);
   });
 
   it("stores but does not send kinds turned off in Settings", async () => {

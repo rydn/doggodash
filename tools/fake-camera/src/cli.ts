@@ -27,7 +27,7 @@ Options:
                       after start
   --audio NAME        audio of both cameras: tone (default, a sine per camera) or barks (marker
                       bursts, 1 kHz + 2 kHz, on a 44 s wall-clock cycle shared with the dog-walk
-                      scene: 6 bursts 10 s in, 3 bursts 36 s in, -60 dBFS noise between)
+                      scene: 6 bursts 12 s in, 3 bursts 38 s in, -60 dBFS noise between)
   --max-sessions N    refuse a camera's RTSP session beyond N concurrent ones (default 0 = off;
                       the Tapo C530WS allows about 2)
   --go2rtc PATH       go2rtc binary (default $FAKE_CAMERA_GO2RTC or .dev-data/bin/go2rtc)

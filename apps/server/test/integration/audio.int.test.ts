@@ -322,9 +322,10 @@ describe.skipIf(pre.missing.length > 0)(
           analytics: { audioGateHoldMs: AUDIO_GATE_HOLD_MS },
         }),
       );
-      // Attribution window 1 s (default 5 s): bout B starts 2 s after the dog's last sighting
-      // (it walks out by 34 s) and ends ~2 s before the next cycle's dog walks in, so with 5 s both
-      // tracks would claim it. 1 s keeps "dog absent" meaning unattributed in this short scene.
+      // Attribution window 1 s (default 5 s): bout B's first burst is 4 s after the dog walked out
+      // (34 s; its track ends ~34.4 s by frame arrival time, and B's episode opens up to ~0.7 s
+      // before the burst) and its episode ends ~5 s before the next cycle's dog is first seen, so
+      // with 5 s both tracks would claim it. 1 s keeps "dog absent" meaning unattributed here.
       services().settings.patch({ analytics: { audio: { attributionWindowS: 1 } } });
     }, 60_000);
 
@@ -391,7 +392,7 @@ describe.skipIf(pre.missing.length > 0)(
       const B = bout("B");
       let cycleMs = nextCycleMs();
       for (let i = 0; i < 2; i++, cycleMs += CYCLE_MS) {
-        // Bout B's episode closes ~5 s after its last burst (merge gap), well before the cycle ends.
+        // Bout B's episode closes ~5 s after its last burst (merge gap), about when the cycle ends.
         const closed = await waitFor(
           () => {
             const all = CAMERAS.map((c) => ofCycle(c, cycleMs));

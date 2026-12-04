@@ -8,6 +8,7 @@ import {
   Outlet,
   redirect,
 } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 import { authRedirect } from "./api/auth-gate.js";
 import { errorMessage } from "./api/client.js";
 import { authStateQuery } from "./api/queries.js";
@@ -25,6 +26,7 @@ import { IdentityLabelPage } from "./pages/identity-label/index.js";
 import { IdentityReviewPage } from "./pages/identity-review/index.js";
 import { LivePage } from "./pages/live/LivePage.js";
 import { SettingsPage } from "./pages/settings/index.js";
+import { parseStatsSearch, type StatsSearch } from "./pages/stats/stats-search.js";
 import { StoragePage } from "./pages/storage/index.js";
 import { TimelinePage } from "./pages/timeline/index.js";
 
@@ -121,6 +123,28 @@ export const audioLabelRoute = createRoute({
   },
 });
 
+// The statistics page carries ECharts and uPlot (~250 kB gzip): its own chunk, loaded on first
+// visit. Only the search parser (stats-search.ts, no chart code) is in the main bundle.
+const StatsPage = lazy(() => import("./pages/stats/index.js"));
+
+export const statsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/stats",
+  validateSearch: (search: Record<string, unknown>): StatsSearch => parseStatsSearch(search),
+  component: function StatsRouteComponent() {
+    const search = statsRoute.useSearch();
+    const navigate = statsRoute.useNavigate();
+    return (
+      <Suspense fallback={<p className="page-message">Loading statistics…</p>}>
+        <StatsPage
+          search={search}
+          onSearchChange={(next) => void navigate({ search: next, replace: true })}
+        />
+      </Suspense>
+    );
+  },
+});
+
 const dogsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/dogs",
@@ -166,6 +190,7 @@ const routeTree = rootRoute.addChildren([
     timelineRoute,
     eventsRoute,
     audioLabelRoute,
+    statsRoute,
     dogsRoute,
     identityLabelRoute,
     identityReviewRoute,

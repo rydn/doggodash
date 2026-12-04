@@ -1,4 +1,4 @@
-// Data model (phase 1 NVR + phase 2 analytics + phase 3 audio + phase 4 identity). Conventions (docs: packages/db/README.md):
+// Data model (phase 1 NVR + phase 2 analytics + phase 3 audio + phase 4 identity + phase 5 stats). Conventions (docs: packages/db/README.md):
 // - every table is STRICT (added to the generated SQL by scripts/strictify.mjs);
 // - column types are only INTEGER / REAL / TEXT / BLOB;
 // - times are INTEGER UTC milliseconds with an `_ms` suffix;
@@ -1073,5 +1073,277 @@ export const interactions = sqliteTable(
     check("interactions_track_order", sql`${t.trackAId} < ${t.trackBId}`),
     check("interactions_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
     check("interactions_score", unit(t.score)),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Phase 5 statistics (migration 0004_stats). Rollups are DERIVED from the source tables above and
+// rebuilt idempotently per key range; they are never pruned and carry the history once retention
+// has removed the raw rows. Days are LOCAL calendar days ('YYYY-MM-DD') in the stats timezone.
+
+/**
+ * dog_key of the rollup tables. A plain INTEGER (no FK, because of the sentinels): > 0 is dogs.id.
+ * Mirrored in @doggodash/shared api/stats.ts.
+ */
+export const DOG_KEY_HOUSEHOLD = 0;
+/** Dog-group track not identified (unknown, pending, mixed). */
+export const DOG_KEY_UNKNOWN = -1;
+/** Held-out span, uncorrected (blind review): never counted under the matcher's dog. */
+export const DOG_KEY_HIDDEN = -2;
+/** Other animals: effective not_ours, cats, birds. */
+export const DOG_KEY_OTHER_ANIMAL = -3;
+/** Person (heat_grid only). */
+export const DOG_KEY_PERSON = -4;
+/** rollup_day.camera_key of the household merge of every camera. */
+export const CAMERA_KEY_ALL = "*";
+export const HEAT_PERIODS = ["day", "night"] as const;
+export const HEAT_COLS = 64;
+export const HEAT_ROWS = 36;
+const MINUTE_MS = 60_000;
+const ROLLUP_REASONS_MAX = 200;
+
+/** 'YYYY-MM-DD' shape (calendar validity is the writer's job). */
+const isDay = (column: SQLWrapper) =>
+  sql`${column} GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'`;
+
+/** Every column BETWEEN lo AND hi. */
+const allBetween = (columns: SQLWrapper[], lo: number, hi: number) =>
+  sql.join(
+    columns.map((c) => sql`${c} BETWEEN ${sql.raw(String(lo))} AND ${sql.raw(String(hi))}`),
+    sql` AND `,
+  );
+
+/** Every column >= 0 (NULL passes, as in any CHECK). */
+const allNonNegative = (columns: SQLWrapper[]) =>
+  sql.join(
+    columns.map((c) => sql`${c} >= 0`),
+    sql` AND `,
+  );
+
+const zeroInt = (name: string) => integer(name).notNull().default(0);
+
+/**
+ * Per camera, per UTC minute, per dog_key. Dog rows (dog_key != 0) only when non-zero; the camera
+ * row (dog_key 0) exists for every closed minute and carries coverage, health and household totals.
+ */
+export const rollupMinute = sqliteTable(
+  "rollup_minute",
+  {
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    /** UTC ms, a multiple of 60000. */
+    minuteMs: integer("minute_ms").notNull(),
+    dogKey: integer("dog_key").notNull(),
+    // dog rows
+    visibleMs: zeroInt("visible_ms"),
+    /** walking + running */
+    activeMs: zeroInt("active_ms"),
+    runningMs: zeroInt("running_ms"),
+    /** stationary */
+    restingMs: zeroInt("resting_ms"),
+    /** Sum of mean_speed x dt, in body lengths. */
+    distanceBl: real("distance_bl").notNull().default(0),
+    // dog rows and the camera row (all non-duplicate, non-rejected episodes of the camera)
+    barkMs: zeroInt("bark_ms"),
+    /** Episodes STARTING in the minute. */
+    barkEpisodes: zeroInt("bark_episodes"),
+    barkCount: zeroInt("bark_count"),
+    // camera row
+    onlineMs: zeroInt("online_ms"),
+    analysedMs: zeroInt("analysed_ms"),
+    listeningMs: zeroInt("listening_ms"),
+    personMs: zeroInt("person_ms"),
+    otherAnimalMs: zeroInt("other_animal_ms"),
+    dogPersonMs: zeroInt("dog_person_ms"),
+    togetherMs: zeroInt("together_ms"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cameraId, t.minuteMs, t.dogKey] }),
+    index("rollup_minute_dog_minute").on(t.dogKey, t.minuteMs),
+    check("rollup_minute_aligned", sql`${t.minuteMs} % ${sql.raw(String(MINUTE_MS))} = 0`),
+    check("rollup_minute_dog_key", sql`${t.dogKey} >= ${sql.raw(String(DOG_KEY_OTHER_ANIMAL))}`),
+    check(
+      "rollup_minute_ms",
+      allBetween(
+        [
+          t.visibleMs,
+          t.activeMs,
+          t.runningMs,
+          t.restingMs,
+          t.barkMs,
+          t.onlineMs,
+          t.analysedMs,
+          t.listeningMs,
+          t.personMs,
+          t.otherAnimalMs,
+          t.dogPersonMs,
+          t.togetherMs,
+        ],
+        0,
+        MINUTE_MS,
+      ),
+    ),
+    check("rollup_minute_counts", allNonNegative([t.barkEpisodes, t.barkCount, t.distanceBl])),
+  ],
+);
+
+/**
+ * Per local day, per camera (or '*' = household merge by interval union), per dog_key. JSON
+ * columns are NULL or a JSON object (see design: kinds, pairs, zones, hourly).
+ */
+export const rollupDay = sqliteTable(
+  "rollup_day",
+  {
+    day: text("day").notNull(),
+    /** A camera id or '*' (no FK). */
+    cameraKey: text("camera_key").notNull(),
+    dogKey: integer("dog_key").notNull(),
+    // activity
+    visibleMs: zeroInt("visible_ms"),
+    activeMs: zeroInt("active_ms"),
+    runningMs: zeroInt("running_ms"),
+    restingMs: zeroInt("resting_ms"),
+    distanceBl: real("distance_bl").notNull().default(0),
+    longestRestMs: zeroInt("longest_rest_ms"),
+    longestRestStartMs: integer("longest_rest_start_ms"),
+    firstActiveMs: integer("first_active_ms"),
+    lastActiveMs: integer("last_active_ms"),
+    // barks
+    barkMs: zeroInt("bark_ms"),
+    barkEpisodes: zeroInt("bark_episodes"),
+    barkCount: zeroInt("bark_count"),
+    /** A continuation chain counts as one bout. */
+    longestBoutMs: zeroInt("longest_bout_ms"),
+    /** Plain id, no FK: episodes are pruned at trackRetentionDays. */
+    longestBoutEpisodeId: integer("longest_bout_episode_id"),
+    longestBoutCameraId: text("longest_bout_camera_id"),
+    longestBoutStartMs: integer("longest_bout_start_ms"),
+    /** JSON {bark, howl, whine, growl}: ms each. */
+    kinds: text("kinds"),
+    // household / camera
+    personMs: zeroInt("person_ms"),
+    otherAnimalMs: zeroInt("other_animal_ms"),
+    dogPersonMs: zeroInt("dog_person_ms"),
+    togetherMs: zeroInt("together_ms"),
+    /** JSON {"<dogA>-<dogB>": ms} ('*' rows only). */
+    pairs: text("pairs"),
+    /** JSON {"<zoneId>": {visits, dwellMs, transitionsFrom: {"<fromZoneId>": n}}}. */
+    zones: text("zones"),
+    /** JSON {visibleMs[24], activeMs[24], restingMs[24], barkMs[24], barkEpisodes[24]} by local wall hour. */
+    hourly: text("hourly"),
+    // quality (dog_key 0 rows)
+    /** Enabled cameras x day length (DST aware). */
+    expectedMs: zeroInt("expected_ms"),
+    onlineMs: zeroInt("online_ms"),
+    analysedMs: zeroInt("analysed_ms"),
+    listeningMs: zeroInt("listening_ms"),
+    tracks: zeroInt("tracks"),
+    tracksIdentified: zeroInt("tracks_identified"),
+    tracksUnknown: zeroInt("tracks_unknown"),
+    tracksHidden: zeroInt("tracks_hidden"),
+    corrections: zeroInt("corrections"),
+    embeddings: zeroInt("embeddings"),
+    builtMs: integer("built_ms").notNull(),
+    /** Bit per column group kept from an older build because its source was pruned. */
+    horizonFlags: zeroInt("horizon_flags"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.day, t.cameraKey, t.dogKey] }),
+    index("rollup_day_dog_day").on(t.dogKey, t.day),
+    check("rollup_day_day", isDay(t.day)),
+    check("rollup_day_camera_key", sql`length(${t.cameraKey}) > 0`),
+    check("rollup_day_dog_key", sql`${t.dogKey} >= ${sql.raw(String(DOG_KEY_OTHER_ANIMAL))}`),
+    check("rollup_day_kinds", jsonObjectOrNull(t.kinds)),
+    check("rollup_day_pairs", jsonObjectOrNull(t.pairs)),
+    check("rollup_day_zones", jsonObjectOrNull(t.zones)),
+    check("rollup_day_hourly", jsonObjectOrNull(t.hourly)),
+    check(
+      "rollup_day_non_negative",
+      allNonNegative([
+        t.visibleMs,
+        t.activeMs,
+        t.runningMs,
+        t.restingMs,
+        t.distanceBl,
+        t.longestRestMs,
+        t.barkMs,
+        t.barkEpisodes,
+        t.barkCount,
+        t.longestBoutMs,
+        t.personMs,
+        t.otherAnimalMs,
+        t.dogPersonMs,
+        t.togetherMs,
+        t.expectedMs,
+        t.onlineMs,
+        t.analysedMs,
+        t.listeningMs,
+        t.tracks,
+        t.tracksIdentified,
+        t.tracksUnknown,
+        t.tracksHidden,
+        t.corrections,
+        t.embeddings,
+        t.horizonFlags,
+      ]),
+    ),
+  ],
+);
+
+/**
+ * Where things were, per camera pose, local day, day/night period and dog_key (0 = all dog-group,
+ * > 0 dog, -3 other animals, -4 person): a cols x rows grid of uint32 LE sample-seconds,
+ * raw-deflated (apps/server stats/heat-codec.ts).
+ */
+export const heatGrid = sqliteTable(
+  "heat_grid",
+  {
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    /** camera_presets.id; 0 = no saved preset ("unsaved pose"). Plain int, no FK. */
+    presetKey: integer("preset_key").notNull(),
+    day: text("day").notNull(),
+    period: text("period", { enum: HEAT_PERIODS }).notNull(),
+    dogKey: integer("dog_key").notNull(),
+    cols: integer("cols").notNull().default(HEAT_COLS),
+    rows: integer("rows").notNull().default(HEAT_ROWS),
+    /** Sample-seconds in the grid. */
+    samples: integer("samples").notNull(),
+    cells: blob("cells", { mode: "buffer" }).notNull(),
+    builtMs: integer("built_ms").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cameraId, t.presetKey, t.day, t.period, t.dogKey] }),
+    index("heat_grid_day").on(t.day),
+    check("heat_grid_day_shape", isDay(t.day)),
+    check("heat_grid_period", oneOf(t.period, HEAT_PERIODS)),
+    check(
+      "heat_grid_dog_key",
+      sql`${t.dogKey} >= ${sql.raw(String(DOG_KEY_HOUSEHOLD))} OR ${t.dogKey} IN (${sql.raw(String(DOG_KEY_OTHER_ANIMAL))}, ${sql.raw(String(DOG_KEY_PERSON))})`,
+    ),
+    check("heat_grid_preset_key", sql`${t.presetKey} >= 0`),
+    check("heat_grid_size", sql`${t.cols} > 0 AND ${t.rows} > 0 AND ${t.samples} >= 0`),
+  ],
+);
+
+/** Local days whose rollups (minute, day, heat) need a rebuild. */
+export const rollupDirty = sqliteTable(
+  "rollup_dirty",
+  {
+    day: text("day").primaryKey(),
+    firstMarkedMs: integer("first_marked_ms").notNull(),
+    lastMarkedMs: integer("last_marked_ms").notNull(),
+    /** Comma list, capped at 200 chars. */
+    reasons: text("reasons").notNull().default(""),
+  },
+  (t) => [
+    check("rollup_dirty_day", isDay(t.day)),
+    check("rollup_dirty_marked", sql`${t.lastMarkedMs} >= ${t.firstMarkedMs}`),
+    check(
+      "rollup_dirty_reasons",
+      sql`length(${t.reasons}) <= ${sql.raw(String(ROLLUP_REASONS_MAX))}`,
+    ),
   ],
 );

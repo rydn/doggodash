@@ -4,7 +4,9 @@
 // (event-aware policy), an hourly prune trims analytics data, and the track thumbnailer runs
 // here because its files follow retention. Phase 3 (design-5): labelled audio spans always keep
 // their footage, bark episodes keep it while protectBarkFootage is on, and the prune trims bark
-// episodes and audio coverage too.
+// episodes and audio coverage too. Phase 5 (design-7): the prune holds back the raw rows of a day
+// still waiting for its statistics rebuild (stats-guard.ts; at most 48 h, then a degraded status)
+// and returns freed pages afterwards.
 import { existsSync } from "node:fs";
 import {
   type Settings,
@@ -27,6 +29,7 @@ import type { NotifyService } from "../notify/index.js";
 import { isMountPoint, type RecorderService, VOLUME_MISSING } from "../recorder/index.js";
 import type { ScheduledTask } from "../scheduler.js";
 import type { Component, ComponentStatus, Core, Services } from "../services.js";
+import { type DayKey, dayStartMs, hostTimeZone, resolveTimeZone } from "../stats/time.js";
 import {
   BATCH_SIZE,
   HYSTERESIS_BYTES,
@@ -34,7 +37,9 @@ import {
   type RetentionPolicy,
   retainUntilPolicy,
   runRetentionPass,
+  VACUUM_PAGES,
 } from "./pass.js";
+import { HOLD_BACK_MAX_AGE_MS, staleDirtyDays, statsHoldBack } from "./stats-guard.js";
 import {
   cameraUsage,
   DAY_MS,
@@ -156,6 +161,25 @@ export function createRetention(
   let unsubscribe: (() => void) | null = null;
   let chain: Promise<unknown> = Promise.resolve();
   let wasShort = false;
+  /** The dirty day the last prune was held back for (logged once per day, not every hour). */
+  let heldBackDay: DayKey | null = null;
+  /**
+   * The oldest dirty day the prune stopped waiting for (first marked over HOLD_BACK_MAX_AGE_MS
+   * ago: its rebuild keeps failing or never ran). Shown as a degraded status until it is gone.
+   */
+  let staleDay: DayKey | null = null;
+  let statsZone: string | null = null;
+  /** Local day start in the stats time zone (config.stats.timezone; null: the host zone). */
+  const statsDayStart = (day: DayKey): number => {
+    if (statsZone === null) {
+      try {
+        statsZone = resolveTimeZone(deps.config.stats.timezone);
+      } catch {
+        statsZone = hostTimeZone();
+      }
+    }
+    return dayStartMs(day, statsZone);
+  };
 
   /** Mounted (require_mount) or at least present: never statfs or unlink on the internal disk. */
   const volumeReady = (): boolean =>
@@ -260,6 +284,25 @@ export function createRetention(
     const next = chain.then(async () => {
       const nowMs = deps.clock.now();
       const settings = deps.settings.get().analytics;
+      // Rule P3: nothing a pending rollup rebuild still reads is pruned before the rebuild ran,
+      // but no day is waited for longer than HOLD_BACK_MAX_AGE_MS (review F8).
+      const bound = { nowMs, maxAgeMs: HOLD_BACK_MAX_AGE_MS };
+      const hold = statsHoldBack(deps.db.db, statsDayStart, bound);
+      const stale = staleDirtyDays(deps.db.db, bound)[0] ?? null;
+      if (stale !== null && stale !== staleDay) {
+        log.warn(
+          { day: stale, maxAgeHours: HOLD_BACK_MAX_AGE_MS / 3_600_000 },
+          "statistics rebuild pending too long; prune no longer held back for it",
+        );
+      }
+      staleDay = stale;
+      const latestCutoff =
+        nowMs - Math.min(settings.sampleRetentionDays, settings.trackRetentionDays) * DAY_MS;
+      const holdBackMs = hold !== null && hold.startMs < latestCutoff ? hold.startMs : null;
+      if (hold !== null && holdBackMs !== null && hold.day !== heldBackDay) {
+        log.info({ day: hold.day }, "prune held back for pending statistics");
+      }
+      heldBackDay = holdBackMs === null ? null : (hold?.day ?? null);
       const result = await pruneAnalytics({
         db: deps.db,
         thumbnailsDir: deps.paths.thumbnailsDir,
@@ -267,8 +310,19 @@ export function createRetention(
         nowMs,
         settings,
         log,
+        holdBackMs,
       });
-      return { ...result, audio: await pruneAudio({ db: deps.db, nowMs, settings, log }) };
+      const audio = await pruneAudio({ db: deps.db, nowMs, settings, log, holdBackMs });
+      const deleted =
+        result.samples +
+        result.tracks +
+        result.eventsIn +
+        result.coverage +
+        result.embeddings +
+        audio.episodes +
+        audio.coverage;
+      if (deleted > 0) deps.db.sqlite.exec(`PRAGMA incremental_vacuum(${VACUUM_PAGES})`);
+      return { ...result, audio };
     });
     chain = next.catch(() => undefined);
     return next;
@@ -303,8 +357,16 @@ export function createRetention(
       await chain;
       state = "stopped";
       detail = null;
+      staleDay = null;
     },
-    status: () => ({ name: "retention", state, detail }),
+    status: () =>
+      state === "running" && staleDay !== null
+        ? {
+            name: "retention",
+            state: "degraded",
+            detail: `statistics rebuild of ${staleDay} pending too long; prune no longer waits`,
+          }
+        : { name: "retention", state, detail },
     runOnce,
     lastRun: () => last,
     pruneAnalytics: prune,

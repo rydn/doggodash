@@ -2,10 +2,18 @@ import { z } from "zod";
 import { analyticsStateSchema, detectionClassSchema } from "./analytics.js";
 import { barkKindSchema } from "./audio.js";
 import { cameraStateSchema, recorderStateSchema } from "./cameras.js";
-import { cameraIdSchema, countSchema, dbIdSchema, defineRoutes, msSchema } from "./common.js";
+import {
+  cameraIdSchema,
+  countSchema,
+  daySchema,
+  dbIdSchema,
+  defineRoutes,
+  msSchema,
+} from "./common.js";
 import { effectiveIdentityStatusSchema } from "./identity.js";
 import { ptzPositionSchema } from "./ptz.js";
 import { timelineSegmentSchema } from "./recordings.js";
+import { STATS_REBUILD_MAX_DAYS } from "./stats.js";
 import { notificationSchema } from "./system.js";
 
 /** The SSE stream sends a comment line at this interval to keep proxies from closing it. */
@@ -84,6 +92,13 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("identity.gallery"), rev: countSchema }),
   /** A track's activity segments, interactions or zone visits were (re)derived. */
   z.object({ type: z.literal("activity.updated"), trackId: dbIdSchema }),
+  /** Held-out spans over [from, to) were created, changed or deleted. */
+  z.object({ type: z.literal("identity.spans"), from: msSchema, to: msSchema }),
+  /** Rollups of these local days were rebuilt. */
+  z.object({
+    type: z.literal("stats.updated"),
+    days: z.array(daySchema).max(STATS_REBUILD_MAX_DAYS),
+  }),
 ]);
 
 export type ServerEvent = z.infer<typeof serverEventSchema>;

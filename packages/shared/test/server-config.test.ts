@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defaultIdentitySettings,
+  defaultStatsSettings,
   loadServerConfig,
   parseCameraConfig,
   parseServerConfig,
@@ -133,7 +134,11 @@ describe("parseServerConfig", () => {
         camera_offline: true,
         disk_low: true,
         recorder_degraded: true,
+        anomalies: true,
+        long_bark: true,
+        unknown_animal: true,
       },
+      stats: { timezone: null },
       log_level: "info",
     });
   });
@@ -407,6 +412,18 @@ go2rtc:
     ).toThrow(/notify\.ntfy_url/);
   });
 
+  it("accepts an IANA stats timezone and rejects anything else", () => {
+    expect(parse(`${MINIMAL}stats: { timezone: Europe/London }\n`).stats.timezone).toBe(
+      "Europe/London",
+    );
+    expect(parse(`${MINIMAL}stats: { timezone: UTC }\n`).stats.timezone).toBe("UTC");
+    expect(parse(`${MINIMAL}stats: { timezone: null }\n`).stats.timezone).toBeNull();
+    for (const bad of ["Mars/Olympus", '""', "1"]) {
+      expect(() => parse(`${MINIMAL}stats: { timezone: ${bad} }\n`)).toThrow(/stats\.timezone/);
+    }
+    expect(() => parse(`${MINIMAL}stats: { zone: UTC }\n`)).toThrow(/stats/);
+  });
+
   it("requires recordings.dir inside require_mount", () => {
     expect(() =>
       parse("version: 1\nrecordings: { dir: /Volumes/A/rec, require_mount: /Volumes/AB }\n"),
@@ -427,6 +444,7 @@ go2rtc:
       `recordings: { dir: "~${secret}" }`,
       `recordings: { dir: r }\nanalytics: { model_sha256: "${secret}" }`,
       `recordings: { dir: r }\nanalytics: { binary: "~${secret}/dd-daemon" }`,
+      `recordings: { dir: r }\nstats: { timezone: "Europe/${secret}" }`,
     ];
     for (const body of cases) {
       const message = errorOf(() => parse(`version: 1\n${body}\n`));
@@ -503,14 +521,22 @@ describe("derived values", () => {
   it("maps the yaml to runtime settings", () => {
     const config = parse(`version: 1
 recordings: { dir: r, retention_days: 30, event_retention_days: 120, min_free_gib: 50, min_free_percent: 5 }
-notify: { disk_low: false }
+notify: { disk_low: false, long_bark: false }
 `);
     const settings = settingsFromServerConfig(config);
     expect(settings).toEqual({
       retentionDays: 30,
       minFreeGib: 50,
       minFreePercent: 5,
-      notify: { cameraOffline: true, diskLow: false, recorderDegraded: true },
+      notify: {
+        cameraOffline: true,
+        diskLow: false,
+        recorderDegraded: true,
+        anomalies: true,
+        longBark: false,
+        unknownAnimal: true,
+      },
+      stats: defaultStatsSettings(),
       analytics: {
         classes: ["dog", "cat", "person", "bird"],
         minScore: 0.5,

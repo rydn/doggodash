@@ -2,6 +2,7 @@ import { auditLog, cameraStreams, cameras, settings } from "@doggodash/db";
 import {
   type CameraSummary,
   defaultAnalyticsSettings,
+  defaultStatsSettings,
   type ProcessStatus,
   type RecorderState,
 } from "@doggodash/shared";
@@ -303,8 +304,16 @@ describe("system area", () => {
       retentionDays: 14, // default
       minFreeGib: 100,
       minFreePercent: 10,
-      notify: { cameraOffline: true, diskLow: false, recorderDegraded: true }, // diskLow: yaml
+      notify: {
+        cameraOffline: true,
+        diskLow: false, // yaml
+        recorderDegraded: true,
+        anomalies: true,
+        longBark: true,
+        unknownAnimal: true,
+      },
       analytics: defaultAnalyticsSettings(),
+      stats: defaultStatsSettings(),
     });
 
     const res = await patch("/api/settings", {
@@ -316,8 +325,16 @@ describe("system area", () => {
       retentionDays: 30,
       minFreeGib: 100,
       minFreePercent: 10,
-      notify: { cameraOffline: false, diskLow: false, recorderDegraded: true },
+      notify: {
+        cameraOffline: false,
+        diskLow: false,
+        recorderDegraded: true,
+        anomalies: true,
+        longBark: true,
+        unknownAnimal: true,
+      },
       analytics: defaultAnalyticsSettings(),
+      stats: defaultStatsSettings(),
     };
     expect(res.json()).toEqual(expected);
     expect((await get("/api/settings")).json()).toEqual(expected);
@@ -360,6 +377,19 @@ describe("system area", () => {
         "analytics.classes": { from: ["dog", "cat", "person", "bird"], to: ["dog", "cat"] },
       },
     });
+
+    // Phase 5: the stats toggles and the stats object are audited too.
+    await patch("/api/settings", {
+      notify: { longBark: false },
+      stats: { alerts: { maxPerHour: 3 } },
+    });
+    const statsChange = auditRows()
+      .map((r) => JSON.parse(r.detail ?? "null"))
+      .at(-1);
+    expect(statsChange.changes["notify.longBark"]).toEqual({ from: true, to: false });
+    expect(statsChange.changes["stats.alerts"].from.maxPerHour).toBe(6);
+    expect(statsChange.changes["stats.alerts"].to.maxPerHour).toBe(3);
+    expect(Object.keys(statsChange.changes).sort()).toEqual(["notify.longBark", "stats.alerts"]);
 
     for (const body of [
       {},

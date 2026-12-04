@@ -364,6 +364,45 @@ describe("retention pass", () => {
       ).toEqual([NOW - 89 * DAY]);
     });
 
+    it("deletes old stream_health rows in batches of 2000", async () => {
+      const old = NOW - 100 * DAY;
+      const rows = Array.from({ length: 3000 }, (_, i) => ({
+        cameraId: i % 2 === 0 ? "fake-1" : "fake-2",
+        streamKind: "main" as const,
+        minuteMs: old + Math.floor(i / 2) * MIN,
+        state: "online" as const,
+      }));
+      for (let i = 0; i < rows.length; i += 500) {
+        handle.db
+          .insert(streamHealth)
+          .values(rows.slice(i, i + 500))
+          .run();
+      }
+      handle.db
+        .insert(streamHealth)
+        .values({ cameraId: "fake-1", streamKind: "sub", minuteMs: NOW - DAY, state: "online" })
+        .run();
+      // Count the DELETE statement's runs (one per batch).
+      const prepare = handle.sqlite.prepare.bind(handle.sqlite);
+      const runs: number[] = [];
+      vi.spyOn(handle.sqlite, "prepare").mockImplementation(((source: string) => {
+        const stmt = prepare(source);
+        if (!source.includes("DELETE FROM stream_health")) return stmt;
+        const run = stmt.run.bind(stmt);
+        stmt.run = ((...args: unknown[]) => {
+          const info = run(...args);
+          runs.push(info.changes);
+          return info;
+        }) as typeof stmt.run;
+        return stmt;
+      }) as typeof handle.sqlite.prepare);
+
+      const result = await pass();
+      expect(result.healthRowsDeleted).toBe(3000);
+      expect(runs).toEqual([2000, 1000]);
+      expect(handle.db.select().from(streamHealth).all()).toHaveLength(1);
+    });
+
     it("returns freed database pages with PRAGMA incremental_vacuum(500)", async () => {
       expect(handle.sqlite.pragma("auto_vacuum", { simple: true })).toBe(2);
       for (let i = 0; i < 3000; i++) {

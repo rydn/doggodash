@@ -20,6 +20,7 @@ import { createRecorder, type RecorderOptions, type RecorderService } from "./re
 import { createRetention, type RetentionService } from "./retention/index.js";
 import type { Clock, Scheduler } from "./scheduler.js";
 import type { Secrets } from "./secrets.js";
+import { createStats, type StatsOptions, type StatsService } from "./stats/index.js";
 import { createSystem, type SystemService } from "./system/index.js";
 import { createTalkback, type TalkbackService } from "./talkback/index.js";
 
@@ -70,6 +71,7 @@ export interface Areas {
   live: LiveService;
   talkback: TalkbackService;
   analytics: AnalyticsService;
+  stats: StatsService;
 }
 
 export type AreaName = keyof Areas;
@@ -79,7 +81,8 @@ export type Services = Core & Areas;
 
 /**
  * Start order (design-1): go2rtc must be up before the recorders, timers after them; HTTP
- * listens after all of these. Analytics last: it needs go2rtc and is not on the critical path.
+ * listens after all of these. Analytics late: it needs go2rtc and is not on the critical path.
+ * Statistics after analytics: it only reads what the other areas write.
  */
 export const START_ORDER: readonly AreaName[] = [
   "notify",
@@ -95,16 +98,18 @@ export const START_ORDER: readonly AreaName[] = [
   "live",
   "talkback",
   "analytics",
+  "stats",
 ];
 
 /**
  * Stop order after HTTP has stopped accepting: client sessions first, then the vision daemon,
  * then timers, then the recorders (ffmpeg finalises the open segment, the last one is indexed)
- * and go2rtc last.
+ * and go2rtc last. Statistics before analytics, so shutdown waits for a running build.
  */
 export const STOP_ORDER: readonly AreaName[] = [
   "live",
   "talkback",
+  "stats",
   "analytics",
   "ptz",
   "playback",
@@ -122,6 +127,7 @@ export const STOP_ORDER: readonly AreaName[] = [
 export interface AreaOptions {
   recorder?: Partial<RecorderOptions>;
   analytics?: AnalyticsOptions;
+  stats?: Partial<StatsOptions>;
 }
 
 /** Build every area service. Dependencies between areas are explicit and acyclic. */
@@ -140,6 +146,7 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
   // Talk-back pauses analytics on its camera before freeing the sub stream (design-3 s13).
   const talkbackDeps = { ...core, go2rtc, live, analytics };
   const talkback = createTalkback(talkbackDeps);
+  const stats = createStats({ ...core, notify }, options.stats);
   const system = createSystem({
     ...core,
     go2rtc,
@@ -164,6 +171,7 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
     live,
     talkback,
     analytics,
+    stats,
   };
 }
 

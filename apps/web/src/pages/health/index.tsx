@@ -16,6 +16,7 @@ import { formatBytes, formatDateTime, formatDuration } from "../storage/format.j
 import common from "../storage/Storage.module.css";
 import { AnalyticsCard } from "./AnalyticsCard.js";
 import styles from "./Health.module.css";
+import { StatsCard } from "./StatsCard.js";
 
 const MINUTE_MS = 60_000;
 const STRIP_SPAN_MS = 24 * 60 * MINUTE_MS;
@@ -157,6 +158,8 @@ export function HealthPage() {
       </section>
 
       <AnalyticsCard cameras={cameras.data} />
+
+      <StatsCard />
 
       <section className={common["card"]} aria-label="Stream health">
         <h2>Stream health, last 24 hours</h2>

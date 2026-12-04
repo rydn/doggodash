@@ -1,0 +1,253 @@
+/* Statistics page: tabs, toolbars, dog cards, chips and the chart overlays. */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  max-width: 1200px;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.tabs button {
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+}
+
+.tabs button[aria-selected="true"] {
+  border-color: var(--border);
+  background: var(--surface-1);
+  font-weight: 600;
+}
+
+.tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.toolbar label,
+.spark label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.toolbar select,
+.toolbar input,
+.spark select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
+.muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.notice {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  color: var(--warn);
+}
+
+.qualityBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.cameraQuality {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Cards */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card,
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-top: 4px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.panel {
+  border-top-width: 1px;
+}
+
+.grey {
+  background: var(--surface-2);
+}
+
+.cardHeader,
+.panelHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardHeader h2,
+.panelHeader h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.rows {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+
+.row dt {
+  color: var(--text-muted);
+}
+
+.row dd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.spark {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* A chart with an optional "no data / poor coverage" overlay on top. */
+.chartBox {
+  position: relative;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: color-mix(in srgb, var(--surface-1) 70%, transparent);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Chips */
+.chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.quality-good {
+  color: var(--ok);
+}
+
+.quality-partial {
+  color: var(--warn);
+}
+
+.quality-poor {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.quality-none {
+  color: var(--text-muted);
+}
+
+.flag-normal,
+.flag-insufficient {
+  color: var(--text-muted);
+}
+
+.flag-high {
+  border-color: var(--warn);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.flag-low {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}

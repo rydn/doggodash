@@ -12,7 +12,10 @@ detection: YAMNet on each camera's audio, bark episodes attributed to dog tracks
 page for the evaluation) is implemented and tested on synthetic audio; it waits for a labelled
 sample of real barks. Phase 4 (dog identity from DINOv2-S embeddings of labelled crops, activity,
 playing and zone visits) is implemented and tested on a synthetic two-dog scene; it waits for the
-user's labels and a held-out week ([`docs/identity.md`](docs/identity.md)).
+user's labels and a held-out week ([`docs/identity.md`](docs/identity.md)). Phase 5 (statistics
+per dog, zone and bark with 7- and 28-day baselines, data quality beside every number, the Stats
+dashboards and ntfy alerts) is implemented and tested on synthetic data
+([`docs/stats.md`](docs/stats.md)).
 
 ## Layout
 

@@ -16,6 +16,7 @@ import common from "../storage/Storage.module.css";
 import { AnalyticsFields, analyticsPatch, analyticsProblem } from "./AnalyticsFields.js";
 import { IdentityFields, identityPatch, identityProblem } from "./IdentityFields.js";
 import styles from "./Settings.module.css";
+import { StatsFields, statsPatch, statsProblem } from "./StatsFields.js";
 
 export const settingsQuery = () =>
   queryOptions({
@@ -30,13 +31,22 @@ export function settingsPatch(current: Settings, next: Settings): SettingsPatch 
   if (next.minFreeGib !== current.minFreeGib) patch.minFreeGib = next.minFreeGib;
   if (next.minFreePercent !== current.minFreePercent) patch.minFreePercent = next.minFreePercent;
   const notify: NonNullable<SettingsPatch["notify"]> = {};
-  for (const key of ["cameraOffline", "diskLow", "recorderDegraded"] as const) {
+  for (const key of [
+    "cameraOffline",
+    "diskLow",
+    "recorderDegraded",
+    "anomalies",
+    "longBark",
+    "unknownAnimal",
+  ] as const) {
     if (next.notify[key] !== current.notify[key]) notify[key] = next.notify[key];
   }
   if (Object.keys(notify).length > 0) patch.notify = notify;
   const analytics = analyticsPatch(current.analytics, next.analytics);
   const identity = identityPatch(current.analytics.identity, next.analytics.identity);
   if (analytics || identity) patch.analytics = { ...analytics, ...(identity && { identity }) };
+  const stats = statsPatch(current.stats, next.stats);
+  if (stats) patch.stats = stats;
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
@@ -60,6 +70,9 @@ const NOTIFY_LABELS: Record<keyof Settings["notify"], string> = {
   cameraOffline: "Camera goes offline or comes back",
   diskLow: "Disk space is low or the volume is missing",
   recorderDegraded: "Recorder falls back to the sub stream",
+  anomalies: "Statistics: anomalies detected",
+  longBark: "Statistics: long barking detected",
+  unknownAnimal: "Statistics: unknown animal detected",
 };
 
 export function SettingsPage() {
@@ -88,7 +101,10 @@ function SettingsForm({ current }: { current: Settings }) {
   const [draft, setDraft] = useState<Settings>(current);
   useEffect(() => setDraft(current), [current]);
   const patch = settingsPatch(current, draft);
-  const problem = identityProblem(draft.analytics.identity) ?? analyticsProblem(draft.analytics);
+  const problem =
+    identityProblem(draft.analytics.identity) ??
+    analyticsProblem(draft.analytics) ??
+    statsProblem(draft.stats);
 
   const save = useMutation({
     mutationFn: (body: SettingsPatch) => apiRequest(apiRoutes.system.patchSettings, { body }),
@@ -161,6 +177,7 @@ function SettingsForm({ current }: { current: Settings }) {
           setDraft((d) => ({ ...d, analytics: { ...d.analytics, identity } }))
         }
       />
+      <StatsFields value={draft.stats} onChange={(stats) => setDraft((d) => ({ ...d, stats }))} />
       {problem && (
         <p role="alert" className={common["error"]}>
           {problem}

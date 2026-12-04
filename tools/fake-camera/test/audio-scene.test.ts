@@ -32,6 +32,20 @@ describe("bark scene schedule", () => {
     expect(b.startS).toBeGreaterThanOrEqual(DOG_WALK.absentS);
   });
 
+  it("starts bout B well after the dog is gone, so a 1 s attribution window leaves it unattributed", () => {
+    // The leaving dog's track ends ~0.4 s after absentS (frame arrival time) and an episode
+    // opens up to ~0.7 s before its first burst: 4 s keeps about 2 s to spare (task #183).
+    expect(b.startS - DOG_WALK.absentS).toBeGreaterThanOrEqual(4);
+    // ...and B's episode (last burst + ~0.7 s) ends well before the next cycle's dog walks in
+    // (first seen ~1.3 s into the cycle).
+    expect(DOG_WALK.cycleS - boutEndS(b)).toBeGreaterThanOrEqual(4);
+  });
+
+  it("keeps the longest pause between bouts under 23 s (stats.int's long-bark chain)", () => {
+    expect(b.startS - boutEndS(a)).toBeLessThan(23);
+    expect(DOG_WALK.cycleS - boutEndS(b) + a.startS).toBeLessThan(23);
+  });
+
   it("keeps the bouts further apart than the gate hold, so each is one episode", () => {
     expect(b.startS - boutEndS(a)).toBeGreaterThan(3);
     expect(DOG_WALK.cycleS - boutEndS(b) + a.startS).toBeGreaterThan(3);
@@ -47,14 +61,14 @@ describe("bark scene schedule", () => {
 
   it("has an envelope that is 0 in quiet, ramps at the edges and repeats every cycle", () => {
     expect(barkEnvelope(5)).toBe(0);
-    expect(barkEnvelope(10)).toBe(0);
-    expect(barkEnvelope(10.004)).toBeCloseTo(0.5, 5);
-    expect(barkEnvelope(10.075)).toBe(1);
-    expect(barkEnvelope(10.3)).toBe(0);
-    expect(barkEnvelope(10.6 + 0.075)).toBe(1);
-    expect(barkEnvelope(36.6 + 0.075)).toBe(1);
-    expect(barkEnvelope(37.8 + 0.075)).toBe(0); // no fourth burst in B
-    expect(barkEnvelope(DOG_WALK.cycleS * 3 + 10.075)).toBe(1);
+    expect(barkEnvelope(12)).toBe(0);
+    expect(barkEnvelope(12.004)).toBeCloseTo(0.5, 5);
+    expect(barkEnvelope(12.075)).toBe(1);
+    expect(barkEnvelope(12.3)).toBe(0);
+    expect(barkEnvelope(12.6 + 0.075)).toBe(1);
+    expect(barkEnvelope(38.6 + 0.075)).toBe(1);
+    expect(barkEnvelope(39.8 + 0.075)).toBe(0); // no fourth burst in B
+    expect(barkEnvelope(DOG_WALK.cycleS * 3 + 12.075)).toBe(1);
   });
 });
 

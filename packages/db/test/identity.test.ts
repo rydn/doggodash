@@ -487,13 +487,13 @@ describe("upgrading a phase-3 database", () => {
         "INSERT INTO track_samples (track_id, ts_ms, x, y, w, h, score, stationary) VALUES (1, ?, 0, 0, 0.1, 0.1, 0.9, 0)",
       )
       .run(NOW);
-    expect(pendingMigrations(phase3)).toBe(1);
+    expect(pendingMigrations(phase3)).toBeGreaterThan(0);
     phase3.sqlite.close();
 
     const handle = openDb(file);
     try {
       const result = migrateWithBackup(handle, backups);
-      expect(result.applied).toBe(1);
+      expect(result.applied).toBeGreaterThanOrEqual(1);
       expect(result.backupFile).not.toBeNull();
       expect(pendingMigrations(handle)).toBe(0);
       expect(handle.sqlite.pragma("foreign_key_check")).toEqual([]);

@@ -115,4 +115,13 @@ notify:
   camera_offline: true
   disk_low: true
   recorder_degraded: true
+  # Statistics alerts: unusual activity or barking, long bark bouts, animals that are not
+  # yours. Their thresholds are in Settings.
+  anomalies: true
+  long_bark: true
+  unknown_animal: true
+stats:
+  # Time zone of the local days the statistics are counted in, e.g. Europe/London.
+  # null: the host's zone. After changing it, rebuild the statistics (Health page).
+  timezone: null
 log_level: info # fatal, error, warn, info, debug, trace or silent

@@ -21,6 +21,7 @@ import { registerPlaybackRoutes } from "../playback/index.js";
 import { registerPtzRoutes } from "../ptz/index.js";
 import { registerRetentionRoutes } from "../retention/index.js";
 import type { Services } from "../services.js";
+import { registerStatsRoutes, type StatsRoutesOptions } from "../stats/routes.js";
 import { registerSystemRoutes } from "../system/index.js";
 import { registerTalkbackRoutes } from "../talkback/index.js";
 import { createClientAllowlist, trustLoopbackProxy } from "./allowlist.js";
@@ -45,6 +46,8 @@ export interface HttpOptions {
   rateLimitPerMinute?: number;
   /** WebSocket upgrades per client per minute (default 30, design-4). */
   wsUpgradesPerMinute?: number;
+  /** Stats route seams (tests replace the heatmap still cutter). */
+  stats?: StatsRoutesOptions;
 }
 
 /** Fixed one-minute windows per key; take() is false once `max` was used in this window. */
@@ -203,6 +206,7 @@ export async function buildHttpServer(
   registerAudioRoutes(app, services);
   registerIdentityRoutes(app, services);
   registerActivityRoutes(app, services);
+  registerStatsRoutes(app, services, options.stats);
 
   return app;
 }

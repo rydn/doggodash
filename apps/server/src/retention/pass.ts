@@ -1,10 +1,11 @@
 // One retention pass (design-2): age deletion, then the free-space guard, oldest first in batches,
 // never a file a recorder is writing. Each file is unlinked before its row is deleted, so a crash
 // in between leaves a row without a file (playback skips it, the next pass drops it), never an
-// unindexed file. Then empty day dirs, old stream_health rows, one audit row, incremental vacuum.
+// unindexed file. Then empty day dirs, old stream_health rows (batched), one audit row, incremental
+// vacuum.
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { auditLog, type DbHandle, recordingSegments, streamHealth } from "@doggodash/db";
+import { auditLog, type DbHandle, recordingSegments } from "@doggodash/db";
 import type { Settings } from "@doggodash/shared";
 import { and, asc, eq, gt, inArray, lt, or } from "drizzle-orm";
 import type { Logger } from "../log.js";
@@ -25,11 +26,29 @@ export const HYSTERESIS_BYTES = 10 * GIB;
 export const HEALTH_KEEP_MS = 90 * DAY_MS;
 /** Pages returned to the filesystem per pass (auto_vacuum=INCREMENTAL). */
 export const VACUUM_PAGES = 500;
+/** Rows per DELETE of the batched table prunes (stream_health here, analytics and audio rows). */
+export const DELETE_BATCH = 2000;
 /** The guard never deletes footage newer than this unless the caller says otherwise. */
 export const GUARD_MIN_AGE_MS = DAY_MS;
 export const AUDIT_ACTION = "retention.pass";
 
 const DAY_DIR = /^\d{4}-\d{2}-\d{2}$/;
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Run `step` (one DELETE of at most `batchSize` rows, returns the rows affected) until a batch
+ * comes back short; the event loop gets a turn between batches. Returns the rows deleted.
+ */
+export async function batched(batchSize: number, step: () => number): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const n = step();
+    total += n;
+    if (n < batchSize) return total;
+    await tick();
+  }
+}
 
 /** What retention needs to know about a segment row. */
 export interface SegmentRef {
@@ -68,6 +87,8 @@ export interface PassInput {
   /** Free-space guard floor: footage that ended within this long is never deleted by it. */
   guardMinAgeMs?: number;
   batchSize?: number;
+  /** Rows per stream_health DELETE (default DELETE_BATCH). */
+  healthBatchSize?: number;
   log: Logger;
 }
 
@@ -354,10 +375,18 @@ export async function runRetentionPass(input: PassInput): Promise<PassResult> {
   }
 
   const { db, sqlite } = input.db;
-  const healthRowsDeleted = db
-    .delete(streamHealth)
-    .where(lt(streamHealth.minuteMs, nowMs - HEALTH_KEEP_MS))
-    .run().changes;
+  // Batched: 2 cameras x 2 streams x 1440 rows a day, and the first pass after an upgrade or a
+  // long downtime can have months of them.
+  const healthBatch = input.healthBatchSize ?? DELETE_BATCH;
+  const deleteHealth = sqlite.prepare(
+    `DELETE FROM stream_health WHERE rowid IN (
+       SELECT rowid FROM stream_health WHERE minute_ms < ? LIMIT ?)`,
+  );
+  const healthCutoff = nowMs - HEALTH_KEEP_MS;
+  const healthRowsDeleted = await batched(
+    healthBatch,
+    () => deleteHealth.run(healthCutoff, healthBatch).changes,
+  );
 
   const result: PassResult = {
     atMs: nowMs,

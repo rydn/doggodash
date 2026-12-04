@@ -10,6 +10,7 @@ import {
   identitySettings,
   trackIdentitySummary,
 } from "./api-identity-fixtures.js";
+import { STATS_FIXTURES, statsSettings } from "./api-stats-fixtures.js";
 
 const T0 = 1_764_000_000_000;
 const MIN = 60_000;
@@ -114,12 +115,21 @@ const analyticsSettings = {
   audio: audioSettings,
   identity: identitySettings,
 };
+const notifyToggles = {
+  cameraOffline: true,
+  diskLow: true,
+  recorderDegraded: false,
+  anomalies: true,
+  longBark: false,
+  unknownAnimal: true,
+};
 const settings = {
   retentionDays: 14,
   minFreeGib: 100,
   minFreePercent: 10,
-  notify: { cameraOffline: true, diskLow: true, recorderDegraded: false },
+  notify: notifyToggles,
   analytics: analyticsSettings,
+  stats: statsSettings,
 };
 const box = { x: 0.1, y: 0.2, w: 0.25, h: 0.3 };
 const trackSummary = {
@@ -395,19 +405,46 @@ const FIXTURES: Record<string, Sample[]> = {
     { minuteMs: T0, kind: "sub", state: "idle", kbps: null, fps: null },
   ),
   streamHealthSchema: same([]),
-  notifyTogglesSchema: same(settings.notify),
-  settingsSchema: same(settings, {
-    ...settings,
-    minFreeGib: 0.5,
-    minFreePercent: 0,
-    analytics: { ...analyticsSettings, classes: ["dog"], protectedClasses: [] },
-  }),
+  notifyTogglesSchema: [
+    { in: notifyToggles },
+    // Toggles stored before phase 5 get the stats alerts on.
+    {
+      in: { cameraOffline: false, diskLow: true, recorderDegraded: true },
+      out: {
+        cameraOffline: false,
+        diskLow: true,
+        recorderDegraded: true,
+        anomalies: true,
+        longBark: true,
+        unknownAnimal: true,
+      },
+    },
+  ],
+  settingsSchema: [
+    ...same(settings, {
+      ...settings,
+      minFreeGib: 0.5,
+      minFreePercent: 0,
+      analytics: { ...analyticsSettings, classes: ["dog"], protectedClasses: [] },
+    }),
+    // Settings stored before phase 5 get the default stats settings.
+    { in: { ...settings, stats: undefined }, out: settings },
+  ],
   settingsPatchSchema: same(
     { retentionDays: 30 },
     { notify: { diskLow: false } },
+    { notify: { anomalies: false, longBark: true, unknownAnimal: false } },
     { analytics: { threshold: 0.8, protectedClasses: ["dog", "cat"] } },
+    { stats: { night: { startHour: 20 }, alerts: { maxPerHour: 3 } } },
   ),
-  notificationKindSchema: same("camera_offline", "go2rtc_crashloop", "test"),
+  notificationKindSchema: same(
+    "camera_offline",
+    "go2rtc_crashloop",
+    "test",
+    "stats_anomaly",
+    "long_bark",
+    "unknown_animal",
+  ),
   notificationSchema: same(notification, {
     ...notification,
     kind: "disk_low",
@@ -451,6 +488,9 @@ const FIXTURES: Record<string, Sample[]> = {
     { type: "track.identity", trackId: 12, cameraId: "garden-1", status: "unknown", dogId: null },
     { type: "identity.gallery", rev: 4 },
     { type: "activity.updated", trackId: 11 },
+    { type: "identity.spans", from: T0, to: T0 + MIN },
+    { type: "stats.updated", days: ["2025-11-24", "2025-11-25"] },
+    { type: "stats.updated", days: [] },
   ),
   // analytics
   detectionClassSchema: same("dog", "cat", "person", "bird"),
@@ -665,6 +705,7 @@ const FIXTURES: Record<string, Sample[]> = {
   ),
   ...AUDIO_FIXTURES,
   ...IDENTITY_FIXTURES,
+  ...STATS_FIXTURES,
 };
 
 const exportedSchemas = Object.entries(api as Record<string, unknown>).filter(
@@ -783,6 +824,12 @@ describe("API schemas reject bad input", () => {
       startMs: 0,
     });
     rejects(api.serverEventSchema, { type: "track.thumbnail", trackId: "abc" });
+    rejects(api.serverEventSchema, { type: "stats.updated", days: ["24/11/2025"] });
+    rejects(api.serverEventSchema, {
+      type: "stats.updated",
+      days: Array.from({ length: api.STATS_REBUILD_MAX_DAYS + 1 }, () => "2025-11-24"),
+    });
+    rejects(api.serverEventSchema, { type: "identity.spans", from: -1, to: T0 });
   });
 
   it("bounds analytics settings", () => {

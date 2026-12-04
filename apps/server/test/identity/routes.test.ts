@@ -395,6 +395,8 @@ describe("identity routes", () => {
   });
 
   it("spans: create, patch (moving clears complete), delete guarded when held out", async () => {
+    const spanEvents: Array<[number, number]> = [];
+    t.services.events.on("identity.spans", (e) => spanEvents.push([e.from, e.to]));
     const make = await t.send("POST", "/api/identity/spans", {
       startMs: T0,
       endMs: T0 + 24 * H,
@@ -437,6 +439,13 @@ describe("identity routes", () => {
       204,
     );
     expect((await t.send("DELETE", `/api/identity/spans/${span.id}`)).statusCode).toBe(404);
+    // Held-out changes rebuild the statistics over the old and new range (refusals do not).
+    expect(spanEvents).toEqual([
+      [T0, T0 + 24 * H],
+      [T0, T0 + 24 * H],
+      [T0, T0 + 2 * H],
+      [T0, T0 + 2 * H],
+    ]);
     const actions = db()
       .select({ a: auditLog.action })
       .from(auditLog)

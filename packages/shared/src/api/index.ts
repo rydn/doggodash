@@ -9,6 +9,7 @@ import { identityRoutes } from "./identity.js";
 import { liveRoutes } from "./live.js";
 import { ptzRoutes } from "./ptz.js";
 import { recordingRoutes } from "./recordings.js";
+import { statsRoutes } from "./stats.js";
 import { storageRoutes } from "./storage.js";
 import { systemRoutes } from "./system.js";
 
@@ -23,6 +24,7 @@ export * from "./identity.js";
 export * from "./live.js";
 export * from "./ptz.js";
 export * from "./recordings.js";
+export * from "./stats.js";
 export * from "./storage.js";
 export * from "./system.js";
 
@@ -40,4 +42,5 @@ export const apiRoutes = {
   audio: audioRoutes,
   identity: identityRoutes,
   activity: activityRoutes,
+  stats: statsRoutes,
 } as const;

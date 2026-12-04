@@ -6,6 +6,7 @@ import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EVENTS_IN_KEEP_MS, pruneAnalytics } from "../../src/analytics/prune.js";
 import { createRetention } from "../../src/retention/index.js";
+import { readPrunedThrough } from "../../src/retention/stats-guard.js";
 import type { Services } from "../../src/services.js";
 import { tempDir, testServices } from "../helpers.js";
 import { DAY, fakeNotify, fakeRecorder, insertCamera, roomyVolume } from "../retention/helpers.js";
@@ -164,6 +165,88 @@ describe("analytics prune", () => {
     expect(db().select().from(analyticsCoverage).all()).toHaveLength(1);
     expect(existsSync(oldDay)).toBe(false);
     expect(existsSync(today)).toBe(true);
+  });
+
+  it("deletes coverage rows in batches", async () => {
+    const old = NOW - 400 * DAY;
+    db()
+      .insert(analyticsCoverage)
+      .values(
+        Array.from({ length: 5 }, (_, i) => ({
+          cameraId: "fake-1",
+          startMs: old + i * 1000,
+          endMs: old + i * 1000 + 500,
+          state: "analysing" as const,
+        })),
+      )
+      .run();
+    const result = await prune(2);
+    expect(result.coverage).toBe(5);
+    expect(db().select().from(analyticsCoverage).all()).toEqual([]);
+  });
+
+  it("holds the sample, track and coverage cutoffs back to a day pending a rollup rebuild", async () => {
+    const holdBackMs = NOW - 401 * DAY;
+    const before = insertTrack(db(), { startMs: NOW - 402 * DAY }).id;
+    const pending = insertTrack(db(), { startMs: NOW - 400 * DAY }).id;
+    insertSample(db(), pending, NOW - 400 * DAY);
+    const recentTrack = insertTrack(db(), { startMs: NOW - 40 * DAY }).id;
+    insertSample(db(), recentTrack, NOW - 40 * DAY);
+    db()
+      .insert(analyticsCoverage)
+      .values([
+        {
+          cameraId: "fake-1",
+          startMs: NOW - 403 * DAY,
+          endMs: NOW - 402 * DAY,
+          state: "analysing",
+        },
+        {
+          cameraId: "fake-1",
+          startMs: NOW - 400 * DAY,
+          endMs: NOW - 399 * DAY,
+          state: "analysing",
+        },
+      ])
+      .run();
+
+    const result = await pruneAnalytics({
+      db: services.db,
+      thumbnailsDir: thumbsDir,
+      nowMs: NOW,
+      settings: defaultAnalyticsSettings(),
+      log: services.log,
+      holdBackMs,
+    });
+    // Only what ended before the pending day's start goes.
+    expect(result).toMatchObject({ tracks: 1, samples: 0, coverage: 1 });
+    // The statistics watermark records the cutoffs actually applied (the held-back ones).
+    expect(readPrunedThrough(db())).toEqual({
+      tracks: holdBackMs,
+      analysed: holdBackMs,
+      samples: holdBackMs,
+    });
+    const ids = db().select({ id: tracks.id }).from(tracks).orderBy(asc(tracks.id)).all();
+    expect(ids.map((r) => r.id)).toEqual([pending, recentTrack]);
+    expect(ids.map((r) => r.id)).not.toContain(before);
+    expect(db().select().from(trackSamples).all()).toHaveLength(2);
+    expect(db().select({ endMs: analyticsCoverage.endMs }).from(analyticsCoverage).all()).toEqual([
+      { endMs: NOW - 399 * DAY },
+    ]);
+
+    // Without the hold-back the usual retention applies again.
+    const next = await prune();
+    expect(next).toMatchObject({ tracks: 1, samples: 2, coverage: 1 });
+    expect(db().select({ id: tracks.id }).from(tracks).all()).toEqual([{ id: recentTrack }]);
+    const s = defaultAnalyticsSettings();
+    expect(readPrunedThrough(db())).toEqual({
+      tracks: NOW - s.trackRetentionDays * DAY,
+      analysed: NOW - s.trackRetentionDays * DAY,
+      samples: NOW - s.sampleRetentionDays * DAY,
+    });
+    // It never moves back (retention raised later).
+    await prune(undefined, { ...s, trackRetentionDays: 3650, sampleRetentionDays: 365 });
+    expect(readPrunedThrough(db()).tracks).toBe(NOW - s.trackRetentionDays * DAY);
   });
 
   it("the retention service schedules it hourly and runs it on demand", async () => {

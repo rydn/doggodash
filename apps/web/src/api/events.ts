@@ -103,6 +103,14 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
       // The event carries no camera: every activity query (lanes, segments, visits, play).
       void client.invalidateQueries({ queryKey: queryKeys.activity.all() });
       return;
+    case "identity.spans":
+      // Blind-review spans were created, closed or changed.
+      void client.invalidateQueries({ queryKey: queryKeys.identity.spans() });
+      return;
+    case "stats.updated":
+      // Rollups of some days were rebuilt; baselines read many days, so every stats query.
+      void client.invalidateQueries({ queryKey: queryKeys.stats.all() });
+      return;
   }
 }
 
@@ -123,6 +131,7 @@ export function useServerEvents(enabled: boolean): void {
       void client.invalidateQueries({ queryKey: queryKeys.audio.all() });
       void client.invalidateQueries({ queryKey: queryKeys.identity.all() });
       void client.invalidateQueries({ queryKey: queryKeys.activity.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.stats.all() });
     };
     return () => source.close();
   }, [client, enabled]);

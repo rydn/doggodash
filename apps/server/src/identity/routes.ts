@@ -398,6 +398,10 @@ export function registerIdentityRoutes(
 
   // Spans --------------------------------------------------------------------------------------
 
+  /** Held-out spans decide the blind rule of the statistics (dog_key -2): they rebuild [from, to). */
+  const spansChanged = (from: number, to: number) =>
+    services.events.emit({ type: "identity.spans", from, to });
+
   registerRoute(app, identityRoutes.spans, () => listSpans(db));
 
   registerRoute(app, identityRoutes.createSpan, (request) => {
@@ -409,8 +413,11 @@ export function registerIdentityRoutes(
       endMs: span.endMs,
       heldOut: span.heldOut,
     });
-    // A held-out span takes its crops out of the gallery.
-    if (span.heldOut) hooks.rebuild("span");
+    // A held-out span takes its crops out of the gallery and its tracks out of the statistics.
+    if (span.heldOut) {
+      hooks.rebuild("span");
+      spansChanged(span.startMs, span.endMs);
+    }
     return span;
   });
 
@@ -430,7 +437,13 @@ export function registerIdentityRoutes(
       spanId,
       fields: Object.keys(request.body),
     });
-    if (change.before.heldOut || change.after.heldOut) hooks.rebuild("span");
+    if (change.before.heldOut || change.after.heldOut) {
+      hooks.rebuild("span");
+      spansChanged(
+        Math.min(change.before.startMs, change.after.startMs),
+        Math.max(change.before.endMs, change.after.endMs),
+      );
+    }
     return change.after;
   });
 
@@ -454,7 +467,10 @@ export function registerIdentityRoutes(
       complete: span.complete,
       force: request.query.force,
     });
-    if (span.heldOut) hooks.rebuild("span");
+    if (span.heldOut) {
+      hooks.rebuild("span");
+      spansChanged(span.startMs, span.endMs);
+    }
     return undefined;
   });
 

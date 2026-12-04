@@ -108,8 +108,8 @@ lines up with the dog phases (`BARK_SCENE`, `expectedBarkEpisodes()`):
 
 | Seconds | Audio | Dog |
 | --- | --- | --- |
-| 10.0-13.15 | bout A: 6 bursts, 0.6 s apart | resting in view |
-| 36.0-37.35 | bout B: 3 bursts, 0.6 s apart | absent |
+| 12.0-15.15 | bout A: 6 bursts, 0.6 s apart | resting in view |
+| 38.0-39.35 | bout B: 3 bursts, 0.6 s apart | absent (gone since 34 s) |
 | otherwise | noise only | |
 
 With a gate hold of 3 s a correct pipeline reports two episodes per cycle: A with 6 barks

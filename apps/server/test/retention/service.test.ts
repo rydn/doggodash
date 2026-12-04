@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { rollupDirty, tracks } from "@doggodash/db";
 import type { ServerEvent } from "@doggodash/shared";
+import { asc } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VOLUME_MISSING } from "../../src/recorder/index.js";
 import {
@@ -7,7 +9,9 @@ import {
   type RetentionOptions,
   type RetentionService,
 } from "../../src/retention/index.js";
+import { HOLD_BACK_MAX_AGE_MS } from "../../src/retention/stats-guard.js";
 import type { Services } from "../../src/services.js";
+import { insertTrack } from "../analytics/tracks-fixture.js";
 import { tempDir, testServices } from "../helpers.js";
 import {
   addSegment,
@@ -191,6 +195,130 @@ describe("retention service", () => {
     expect((await r.runOnce()).deletedSegments).toBe(0);
     expect(segmentIds(services.db.db)).toHaveLength(1);
     expect(r.status().state).toBe("error");
+  });
+
+  describe("analytics prune", () => {
+    /** A retention service whose stats days are UTC days, with a spy on its log. */
+    const createUtc = () => {
+      // One child logger for every area child, so its info calls can be read back.
+      const log = services.log.child({});
+      const info = vi.spyOn(log, "info");
+      // pino types a child as Logger<never>; the parent's child() wants Logger<string>.
+      vi.spyOn(services.log, "child").mockReturnValue(log as never);
+      retention = createRetention(
+        {
+          ...services,
+          config: { ...services.config, stats: { timezone: "UTC" } },
+          clock: { now: () => NOW },
+          recorder: fakeRecorder(),
+          notify,
+        },
+        { statfs: roomyVolume },
+      );
+      const heldBackLogs = () =>
+        info.mock.calls.filter((c) => c.includes("prune held back for pending statistics"));
+      return { r: retention, heldBackLogs };
+    };
+    const trackIds = () =>
+      services.db.db
+        .select({ id: tracks.id })
+        .from(tracks)
+        .orderBy(asc(tracks.id))
+        .all()
+        .map((t) => t.id);
+
+    it("returns freed pages after a prune that deleted rows, and not after an empty one", async () => {
+      const { r } = createUtc();
+      const exec = vi.spyOn(services.db.sqlite, "exec");
+      const vacuums = () =>
+        exec.mock.calls.filter((c) => c[0] === "PRAGMA incremental_vacuum(500)").length;
+      await r.pruneAnalytics();
+      expect(vacuums()).toBe(0);
+      insertTrack(services.db.db, { startMs: NOW - 400 * DAY });
+      expect((await r.pruneAnalytics()).tracks).toBe(1);
+      expect(vacuums()).toBe(1);
+    });
+
+    it("holds the prune back for a day pending a rollup rebuild, then catches up", async () => {
+      const { r, heldBackLogs } = createUtc();
+      // The pending day is the UTC day 400 days ago; its track ended after the day began.
+      const pendingDay = new Date(NOW - 400 * DAY).toISOString().slice(0, 10);
+      services.db.db
+        .insert(rollupDirty)
+        .values({ day: pendingDay, firstMarkedMs: NOW, lastMarkedMs: NOW, reasons: "test" })
+        .run();
+      const older = insertTrack(services.db.db, { startMs: NOW - 402 * DAY }).id;
+      const pending = insertTrack(services.db.db, { startMs: NOW - 400 * DAY }).id;
+      const recent = insertTrack(services.db.db, { startMs: NOW - DAY }).id;
+
+      expect((await r.pruneAnalytics()).tracks).toBe(1);
+      expect(trackIds()).toEqual([pending, recent]);
+      expect(trackIds()).not.toContain(older);
+      // Logged once for the day, not on every hourly prune.
+      await r.pruneAnalytics();
+      expect(trackIds()).toEqual([pending, recent]);
+      expect(heldBackLogs()).toHaveLength(1);
+
+      // The stats runner rebuilt the day: the next prune deletes its raw rows.
+      services.db.sqlite.prepare("DELETE FROM rollup_dirty").run();
+      expect((await r.pruneAnalytics()).tracks).toBe(1);
+      expect(trackIds()).toEqual([recent]);
+    });
+
+    it("stops holding back for a day pending longer than the bound, and says so (F8)", async () => {
+      const { r, heldBackLogs } = createUtc();
+      const warn = vi.spyOn(services.log.child({}), "warn");
+      await r.start();
+      const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+      // Marked 49 h ago and never rebuilt (its build keeps failing): no longer waited for.
+      services.db.db
+        .insert(rollupDirty)
+        .values({
+          day: day(NOW - 400 * DAY),
+          firstMarkedMs: NOW - HOLD_BACK_MAX_AGE_MS - 60 * MIN,
+          lastMarkedMs: NOW,
+        })
+        .run();
+      const older = insertTrack(services.db.db, { startMs: NOW - 402 * DAY }).id;
+      const stuck = insertTrack(services.db.db, { startMs: NOW - 400 * DAY }).id;
+      const recent = insertTrack(services.db.db, { startMs: NOW - DAY }).id;
+
+      expect((await r.pruneAnalytics()).tracks).toBe(2);
+      expect(trackIds()).toEqual([recent]);
+      expect(trackIds()).not.toContain(older);
+      expect(trackIds()).not.toContain(stuck);
+      expect(heldBackLogs()).toEqual([]);
+      const stuckWarnings = () =>
+        warn.mock.calls.filter((c) =>
+          c.includes("statistics rebuild pending too long; prune no longer held back for it"),
+        );
+      expect(stuckWarnings()).toHaveLength(1);
+      expect(r.status()).toEqual({
+        name: "retention",
+        state: "degraded",
+        detail: `statistics rebuild of ${day(NOW - 400 * DAY)} pending too long; prune no longer waits`,
+      });
+      // Warned once per day, not on every hourly prune.
+      await r.pruneAnalytics();
+      expect(stuckWarnings()).toHaveLength(1);
+
+      // The stuck row is gone (the day was rebuilt): the status recovers.
+      services.db.sqlite.prepare("DELETE FROM rollup_dirty").run();
+      await r.pruneAnalytics();
+      expect(r.status().state).toBe("running");
+    });
+
+    it("does not hold back for a recent dirty day", async () => {
+      const { r, heldBackLogs } = createUtc();
+      const today = new Date(NOW).toISOString().slice(0, 10);
+      services.db.db
+        .insert(rollupDirty)
+        .values({ day: today, firstMarkedMs: NOW, lastMarkedMs: NOW })
+        .run();
+      insertTrack(services.db.db, { startMs: NOW - 400 * DAY });
+      expect((await r.pruneAnalytics()).tracks).toBe(1);
+      expect(heldBackLogs()).toEqual([]);
+    });
   });
 
   it("start() schedules the pass and stop() cancels it", async () => {

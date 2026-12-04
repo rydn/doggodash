@@ -10,7 +10,7 @@ import {
   type ServerConfig,
   systemRoutes,
 } from "@doggodash/shared";
-import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { HttpError, sendError } from "../http/errors.js";
 import { registerRoute } from "../http/routes.js";
@@ -27,11 +27,13 @@ import {
 import {
   DEDUPE_WINDOW_MS,
   KEEP_MS,
+  kindsForToggle,
   MAX_ATTEMPTS,
   nextAttemptDueMs,
   SEND_MAX_AGE_MS,
   SKIP_DISABLED,
   SKIP_NOT_CONFIGURED,
+  SKIP_RATE_LIMITED,
   skipDuplicate,
   tagsFor,
   toggleFor,
@@ -47,8 +49,15 @@ export interface NotifyInput {
   body: string;
   /** ntfy priority 1..5 (default 3). */
   priority?: number;
-  /** The same key within 30 min is stored but not sent again. */
+  /** The same key within the dedupe window is stored but not sent again. */
   dedupeKey?: string | null;
+  /** How long a dedupe key is held (default 30 min). */
+  dedupeWindowMs?: number;
+  /**
+   * At most `max` sent or pending rows of the same Settings toggle group within `windowMs`;
+   * past that the row is stored but not sent (SKIP_RATE_LIMITED).
+   */
+  rateLimit?: { max: number; windowMs: number };
 }
 
 export interface NotifyService extends Component {
@@ -158,6 +167,7 @@ export function createNotify(deps: NotifyDeps, options: NotifyOptions = {}): Not
     const now = deps.clock.now();
     const redact = (s: string) => deps.secrets.redact(s);
     const dedupeKey = input.dedupeKey ?? null;
+    const dedupeWindowMs = input.dedupeWindowMs ?? DEDUPE_WINDOW_MS;
     return db.transaction((tx) => {
       let error: string | null = null;
       const toggle = toggleFor(input.kind);
@@ -172,14 +182,29 @@ export function createNotify(deps: NotifyDeps, options: NotifyOptions = {}): Not
           .where(
             and(
               eq(notifications.dedupeKey, dedupeKey),
-              gte(notifications.tsMs, now - DEDUPE_WINDOW_MS),
+              gte(notifications.tsMs, now - dedupeWindowMs),
               or(isNotNull(notifications.sentMs), pending()),
             ),
           )
           .orderBy(desc(notifications.id))
           .limit(1)
           .get();
-        if (previous) error = skipDuplicate(previous.id);
+        if (previous) error = skipDuplicate(previous.id, dedupeWindowMs);
+      }
+      if (error === null && input.rateLimit !== undefined) {
+        const kinds = toggle === null ? [input.kind] : kindsForToggle(toggle);
+        const recent = tx
+          .select({ n: sql<number>`count(*)` })
+          .from(notifications)
+          .where(
+            and(
+              inArray(notifications.kind, kinds),
+              gte(notifications.tsMs, now - input.rateLimit.windowMs),
+              or(isNotNull(notifications.sentMs), pending()),
+            ),
+          )
+          .get();
+        if ((recent?.n ?? 0) >= input.rateLimit.max) error = SKIP_RATE_LIMITED;
       }
       return tx
         .insert(notifications)

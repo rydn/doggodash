@@ -278,7 +278,7 @@ export function settingsChanges(
   for (const key of ["retentionDays", "minFreeGib", "minFreePercent"] as const) {
     if (before[key] !== after[key]) changes[key] = { from: before[key], to: after[key] };
   }
-  for (const key of ["cameraOffline", "diskLow", "recorderDegraded"] as const) {
+  for (const key of Object.keys(after.notify) as (keyof Settings["notify"])[]) {
     if (before.notify[key] !== after.notify[key]) {
       changes[`notify.${key}`] = { from: before.notify[key], to: after.notify[key] };
     }
@@ -287,6 +287,11 @@ export function settingsChanges(
     const from = before.analytics[key];
     const to = after.analytics[key];
     if (JSON.stringify(from) !== JSON.stringify(to)) changes[`analytics.${key}`] = { from, to };
+  }
+  for (const key of Object.keys(after.stats) as (keyof Settings["stats"])[]) {
+    const from = before.stats[key];
+    const to = after.stats[key];
+    if (JSON.stringify(from) !== JSON.stringify(to)) changes[`stats.${key}`] = { from, to };
   }
   return changes;
 }

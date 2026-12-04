@@ -1,5 +1,9 @@
 import { settings as settingsTable } from "@doggodash/db";
-import { defaultAnalyticsSettings, parseCameraConfig } from "@doggodash/shared";
+import {
+  defaultAnalyticsSettings,
+  defaultStatsSettings,
+  parseCameraConfig,
+} from "@doggodash/shared";
 import { describe, expect, it } from "vitest";
 import { SettingsStore } from "../src/config.js";
 import { collectSecrets, Secrets } from "../src/secrets.js";
@@ -14,8 +18,16 @@ describe("SettingsStore", () => {
       retentionDays: 14,
       minFreeGib: 100,
       minFreePercent: 10,
-      notify: { cameraOffline: true, diskLow: true, recorderDegraded: true },
+      notify: {
+        cameraOffline: true,
+        diskLow: true,
+        recorderDegraded: true,
+        anomalies: true,
+        longBark: true,
+        unknownAnimal: true,
+      },
       analytics: defaultAnalyticsSettings(),
+      stats: defaultStatsSettings(),
     });
   });
 
@@ -73,6 +85,66 @@ describe("SettingsStore", () => {
     const rows = db.db.select().from(settingsTable).all();
     expect(rows.map((r) => r.key)).toEqual(["analytics.identity"]);
     expect(store.reset("analytics.identity").analytics.identity).toEqual(defaults);
+  });
+
+  it("stores the stats alert toggles as notify leaves", () => {
+    const db = memoryDb();
+    const store = new SettingsStore(db, config, { now: () => 5 });
+    const next = store.patch({ notify: { anomalies: false, unknownAnimal: false } });
+    expect(next.notify).toEqual({
+      cameraOffline: true,
+      diskLow: true,
+      recorderDegraded: true,
+      anomalies: false,
+      longBark: true,
+      unknownAnimal: false,
+    });
+    const rows = db.db.select().from(settingsTable).all();
+    expect(rows.map((r) => [r.key, r.value]).sort()).toEqual([
+      ["notify.anomalies", "false"],
+      ["notify.unknownAnimal", "false"],
+    ]);
+    expect(store.reset("notify.anomalies").notify.anomalies).toBe(true);
+  });
+
+  it("stores stats as one row and merges partial stats patches", () => {
+    const db = memoryDb();
+    const store = new SettingsStore(db, config, { now: () => 5 });
+    const seen: number[] = [];
+    store.onChange((s) => seen.push(s.stats.night.startHour));
+    store.patch({ stats: { night: { startHour: 21 } } });
+    const next = store.patch({
+      stats: { anomaly: { k: 4 }, alerts: { quietHours: { startHour: 23, endHour: 6 } } },
+    });
+    const defaults = defaultStatsSettings();
+    expect(next.stats).toEqual({
+      night: { ...defaults.night, startHour: 21 },
+      anomaly: { ...defaults.anomaly, k: 4 },
+      alerts: { ...defaults.alerts, quietHours: { startHour: 23, endHour: 6 } },
+    });
+    expect(seen).toEqual([21, 21]);
+    const rows = db.db.select().from(settingsTable).all();
+    expect(rows.map((r) => r.key)).toEqual(["stats"]);
+    // A merge that ends up invalid (night start = end) is refused and stores nothing.
+    expect(() => store.patch({ stats: { night: { endHour: 21 } } })).toThrow();
+    expect(store.get().stats.night).toEqual({ startHour: 21, endHour: 7 });
+    expect(store.reset("stats").stats).toEqual(defaults);
+  });
+
+  it("gives settings stored before phase 5 the stats defaults and alert toggles", () => {
+    const db = memoryDb();
+    db.db
+      .insert(settingsTable)
+      .values([
+        { key: "notify.diskLow", value: "false", updatedMs: 1 },
+        { key: "stats", value: '{"night":{"startHour":5,"endHour":5}}', updatedMs: 1 },
+      ])
+      .run();
+    const store = new SettingsStore(db, config, { now: () => 1 });
+    const settings = store.get();
+    expect(settings.notify).toMatchObject({ diskLow: false, anomalies: true, longBark: true });
+    // An invalid stats row is ignored like any other.
+    expect(settings.stats).toEqual(defaultStatsSettings());
   });
 
   it("ignores unknown or invalid rows", () => {

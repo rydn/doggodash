@@ -10,6 +10,7 @@ import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pruneAudio } from "../../src/audio/prune.js";
 import { reconcileCameras } from "../../src/cameras/reconcile.js";
+import { readPrunedThrough } from "../../src/retention/stats-guard.js";
 import { memoryDb, silentLogger, testConfigs } from "../helpers.js";
 
 const DAY = 86_400_000;
@@ -107,5 +108,61 @@ describe("pruneAudio", () => {
     expect(label).toMatchObject({ episodeId: null, startMs: old, label: "bark" });
     expect(db.db.select().from(audioLabelSpans).all()).toHaveLength(1);
     expect(db.db.select().from(audioCoverage).all()).toHaveLength(1);
+    expect(readPrunedThrough(db.db)).toEqual({
+      barks: NOW - 365 * DAY,
+      listening: NOW - 365 * DAY,
+    });
+  });
+
+  const coverage = (startMs: number, endMs: number) =>
+    db.db
+      .insert(audioCoverage)
+      .values({ cameraId: "fake-1", startMs, endMs, state: "listening" })
+      .run();
+
+  it("deletes coverage rows in batches", async () => {
+    const old = NOW - 400 * DAY;
+    for (let i = 0; i < 5; i++) coverage(old + i * 1000, old + i * 1000 + 500);
+    coverage(NOW - DAY, NOW);
+    const result = await pruneAudio({
+      db,
+      nowMs: NOW,
+      settings: { trackRetentionDays: 365 },
+      log: silentLogger(),
+      batchSize: 2,
+    });
+    expect(result).toEqual({ episodes: 0, coverage: 5 });
+    expect(db.db.select().from(audioCoverage).all()).toHaveLength(1);
+  });
+
+  it("keeps episodes and coverage of a day pending a rollup rebuild", async () => {
+    const holdBackMs = NOW - 401 * DAY;
+    const before = episode(NOW - 402 * DAY, NOW - 402 * DAY + 5000);
+    const pending = episode(NOW - 400 * DAY, NOW - 400 * DAY + 5000);
+    coverage(NOW - 402 * DAY, NOW - 402 * DAY + 1000);
+    coverage(NOW - 400 * DAY, NOW - 400 * DAY + 1000);
+    const run = (hold: number | null) =>
+      pruneAudio({
+        db,
+        nowMs: NOW,
+        settings: { trackRetentionDays: 365 },
+        log: silentLogger(),
+        holdBackMs: hold,
+      });
+
+    expect(await run(holdBackMs)).toEqual({ episodes: 1, coverage: 1 });
+    const left = db.db.select({ id: barkEpisodes.id }).from(barkEpisodes).all();
+    expect(left).toEqual([{ id: pending }]);
+    expect(left.map((r) => r.id)).not.toContain(before);
+    expect(db.db.select().from(audioCoverage).all()).toHaveLength(1);
+    expect(readPrunedThrough(db.db)).toEqual({ barks: holdBackMs, listening: holdBackMs });
+
+    // Once the day is rebuilt (no hold-back) the usual retention applies.
+    expect(await run(null)).toEqual({ episodes: 1, coverage: 1 });
+    expect(db.db.select().from(barkEpisodes).all()).toEqual([]);
+    expect(readPrunedThrough(db.db)).toEqual({
+      barks: NOW - 365 * DAY,
+      listening: NOW - 365 * DAY,
+    });
   });
 });
