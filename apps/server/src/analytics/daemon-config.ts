@@ -4,13 +4,14 @@
 // - the config file <run>/dd-daemon.json (0600, atomic, NO secrets: the token is only in the
 //   DD_DAEMON_TOKEN env), which adds the static parts (listen port, model, execution provider,
 //   paths) so a daemon restart while Node is busy starts from the latest state.
-// Everything here is pure except writeDaemonConfigFile.
+// Everything here is pure except writeDaemonConfigFile and MainStreamGate's memory.
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   type AnalyticsSettings,
   type DetectionOverrides,
   defaultAnalyticsSettings,
+  type RecorderState,
   type ServerConfig,
   type ServerDataPaths,
 } from "@doggodash/shared";
@@ -34,6 +35,10 @@ export const DAEMON_CONFIG_FILE = "dd-daemon.json";
 export const DAEMON_TOKEN_ENV = "DD_DAEMON_TOKEN";
 /** go2rtc 1.10.0 then offers the video track only (verified in task #63). */
 export const SUB_INPUT_QUERY = "?video";
+/** The same for the daemon's main stream reader. */
+export const MAIN_INPUT_QUERY = "?video";
+/** The recorder must have recorded the main stream this long before the daemon may read it. */
+export const MAIN_GATE_HOLD_MS = 30_000;
 /** Spool age cap (design-3 s12); the size cap is the spoolMaxMb setting. */
 export const SPOOL_MAX_AGE_DAYS = 7;
 
@@ -51,6 +56,10 @@ export interface DaemonConfigFile {
   /** auto: CPU first, CoreML swapped in once compiled; cpu: never CoreML. */
   ep: ServerConfig["analytics"]["execution_provider"];
   hwaccel: ServerConfig["analytics"]["hwaccel"];
+  /** Decoder of the main stream reader (small dogs). */
+  mainHwaccel: ServerConfig["analytics"]["main_hwaccel"];
+  /** Run the main stream pass on the CPU EP too (normally CoreML only). */
+  mainOnCpu: boolean;
   /** The ffmpeg binary (a bare name is looked up in PATH). */
   ffmpeg: string;
   logLevel: DaemonLogLevel;
@@ -68,6 +77,8 @@ export interface DaemonCameraInput {
   cameraId: string;
   /** Loopback RTSP URL of the camera's sub stream, without credentials. */
   inputUrl: string;
+  /** Loopback RTSP URL of the camera's main stream while MainStreamGate is open, else null. */
+  mainInputUrl: string | null;
   /** Enabled in the cameras table (not archived). */
   cameraEnabled: boolean;
   /** The camera's detection switch (detection_settings.enabled, true without a row). */
@@ -94,11 +105,17 @@ export interface ZoneRowInput {
   deletedMs: number | null;
 }
 
-export interface RuntimeConfigInput {
-  rev: number;
-  settings: AnalyticsSettings;
+/** Analysis rates from the server config (analytics.idle_fps, ...); cameras override tile/crop. */
+export interface DaemonRates {
   idleFps: number;
   activeFps: number;
+  tileFps: number;
+  cropFps: number;
+}
+
+export interface RuntimeConfigInput extends DaemonRates {
+  rev: number;
+  settings: AnalyticsSettings;
   cameras: readonly DaemonCameraInput[];
   zones: readonly ZoneRowInput[];
 }
@@ -120,7 +137,7 @@ type DetectionValues = Pick<
  */
 export function daemonDetectionSettings(
   values: DetectionValues,
-  fps: { idleFps: number; activeFps: number },
+  rates: DaemonRates,
   warnings: string[],
   what = "analytics settings",
 ): DetectionSettings {
@@ -137,8 +154,10 @@ export function daemonDetectionSettings(
     threshold: values.threshold,
     minArea,
     maxArea,
-    idleFps: fps.idleFps,
-    activeFps: fps.activeFps,
+    idleFps: rates.idleFps,
+    activeFps: rates.activeFps,
+    tileFps: rates.tileFps,
+    cropFps: rates.cropFps,
     spoolMaxMb: values.spoolMaxMb,
     spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
   };
@@ -158,6 +177,46 @@ function withOverrides(settings: DetectionValues, overrides: DetectionOverrides)
     maxArea: overrides.maxArea ?? settings.maxArea,
     spoolMaxMb: settings.spoolMaxMb,
   };
+}
+
+/** The server config's rates with the camera's tile and crop rates on top. */
+function ratesWithOverrides(rates: DaemonRates, overrides: DetectionOverrides): DaemonRates {
+  return {
+    ...rates,
+    tileFps: overrides.tileFps ?? rates.tileFps,
+    cropFps: overrides.cropFps ?? rates.cropFps,
+  };
+}
+
+/** The recorder fields MainStreamGate reads. */
+export type RecorderView = Pick<RecorderState, "state" | "stream">;
+
+/**
+ * Gates each camera's main stream pass (Phase 2b design, part 1). The daemon's main reader rides
+ * on the go2rtc main producer the recorder already holds. While the recorder is on the sub stream
+ * (degraded) or restarting, the reader would make go2rtc open the main stream itself: an extra
+ * camera session or session churn. So the gate opens only once the recorder has been recording
+ * the main stream for `holdMs`, and closes at once on any other state.
+ */
+export class MainStreamGate {
+  readonly #holdMs: number;
+  /** Per camera: since when the recorder has been seen recording the main stream. */
+  readonly #since = new Map<string, number>();
+
+  constructor(holdMs = MAIN_GATE_HOLD_MS) {
+    this.#holdMs = holdMs;
+  }
+
+  /** Record the camera's recorder state at `nowMs`; true while the gate is open. */
+  update(cameraId: string, recorder: RecorderView, nowMs: number): boolean {
+    if (recorder.state !== "recording" || recorder.stream !== "main") {
+      this.#since.delete(cameraId);
+      return false;
+    }
+    const since = this.#since.get(cameraId) ?? nowMs;
+    this.#since.set(cameraId, since);
+    return nowMs - since >= this.#holdMs;
+  }
 }
 
 /** An enabled, not deleted zone of a configured camera, or null (with a warning if invalid). */
@@ -195,18 +254,24 @@ function daemonZone(row: ZoneRowInput, warnings: string[]): DaemonZone | null {
  */
 export function buildRuntimeConfig(input: RuntimeConfigInput): RuntimeConfigResult {
   const warnings: string[] = [];
-  const fps = { idleFps: input.idleFps, activeFps: input.activeFps };
-  const settings = daemonDetectionSettings(input.settings, fps, warnings);
+  const rates: DaemonRates = {
+    idleFps: input.idleFps,
+    activeFps: input.activeFps,
+    tileFps: input.tileFps,
+    cropFps: input.cropFps,
+  };
+  const settings = daemonDetectionSettings(input.settings, rates, warnings);
   const cameras: DaemonCamera[] = input.cameras.map((cam) => ({
     cameraId: cam.cameraId,
     inputUrl: cam.inputUrl,
+    mainInputUrl: cam.mainInputUrl,
     enabled: cam.cameraEnabled && cam.detectionEnabled,
     paused: cam.paused,
     pose: { ...cam.pose },
     detection: hasOverrides(cam.overrides)
       ? daemonDetectionSettings(
           withOverrides(input.settings, cam.overrides),
-          fps,
+          ratesWithOverrides(rates, cam.overrides),
           warnings,
           `camera ${cam.cameraId} overrides`,
         )
@@ -257,6 +322,8 @@ export function buildDaemonConfigFile(
     model: { path: config.analytics.model, sha256: config.analytics.model_sha256 },
     ep: config.analytics.execution_provider,
     hwaccel: config.analytics.hwaccel,
+    mainHwaccel: config.analytics.main_hwaccel,
+    mainOnCpu: config.analytics.main_on_cpu,
     ffmpeg: config.ffmpeg.ffmpeg,
     logLevel: LOG_LEVELS[config.log_level],
     intraThreads: DAEMON_INTRA_THREADS,

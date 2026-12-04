@@ -208,4 +208,49 @@ describe.skipIf(!existsSync(GO2RTC))("fake camera end to end", () => {
       reader.stop();
     }
   }, 90_000);
+
+  it("faults one stream: a main-only drop leaves the sub stream and ONVIF working", async () => {
+    const sub = consumer(fake.rtspUrl("fake-2-sub"));
+    const main = consumer(fake.rtspUrl("fake-2-main"));
+    try {
+      await until(() => sub.frames() > 20 && main.frames() > 20, 30_000);
+      fake.faults.inject({ camera: "fake-2", kind: "drop", seconds: 60, stream: "main" });
+      await until(() => main.exited(), 15_000);
+      await expect(
+        ffprobe(["-rtsp_transport", "tcp", fake.rtspUrl("fake-2-main")]),
+      ).rejects.toThrow();
+      const during = sub.frames();
+      await sleep(1000);
+      expect(sub.frames()).toBeGreaterThan(during);
+      expect(sub.exited()).toBe(false);
+      const cam2 = (await fake.status()).cameras.find((c) => c.id === "fake-2");
+      expect(cam2?.faults).toMatchObject([{ camera: "fake-2", kind: "drop", stream: "main" }]);
+      expect(cam2?.sessions).toBe(1);
+      // Only a whole-camera drop takes ONVIF down.
+      const device = new Onvif({
+        hostname: "127.0.0.1",
+        port: PORTS.onvifBase + 1,
+        username: "dev",
+        password: "dev",
+        timeout: 3000,
+      });
+      await device.connect();
+      await device.close();
+
+      fake.faults.clear("fake-2");
+      const back = await ffprobe([
+        "-rtsp_transport",
+        "tcp",
+        "-show_entries",
+        "stream=codec_name",
+        "-of",
+        "csv=p=0",
+        fake.rtspUrl("fake-2-main"),
+      ]);
+      expect(back).toContain("h264");
+    } finally {
+      sub.stop();
+      main.stop();
+    }
+  }, 90_000);
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DaemonEnvelope, Hello } from "@doggodash/shared/daemon";
+import { type DaemonEnvelope, type Hello, PROTOCOL_VERSION } from "@doggodash/shared/daemon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLOSE_PROTOCOL_MISMATCH,
@@ -98,7 +98,10 @@ describe("DaemonClient", () => {
     const c = connect();
     await waitFor(() => c.ready, 3000, "ready");
     expect(handlers.hellos).toHaveLength(1);
-    expect(handlers.hellos[0]).toMatchObject({ bootId: daemon.bootId, protocolVersion: 1 });
+    expect(handlers.hellos[0]).toMatchObject({
+      bootId: daemon.bootId,
+      protocolVersion: PROTOCOL_VERSION,
+    });
     const headers = daemon.upgrades[0];
     expect(headers?.authorization).toBe(`Bearer ${TOKEN}`);
     expect(headers?.origin).toBeUndefined();
@@ -180,7 +183,7 @@ describe("DaemonClient", () => {
   });
 
   it("stays away from a daemon with another protocol version until reconnectNow", async () => {
-    daemon.protocolVersion = 2;
+    daemon.protocolVersion = PROTOCOL_VERSION + 1;
     const c = connect();
     await waitFor(() => handlers.mismatches.length === 1, 3000, "mismatch");
     await waitFor(() => handlers.disconnects.length === 1, 3000, "close");
@@ -188,7 +191,7 @@ describe("DaemonClient", () => {
     expect(c.ready).toBe(false);
     await sleep(150); // several backoff periods
     expect(c.stats.connects).toBe(1);
-    daemon.protocolVersion = 1;
+    daemon.protocolVersion = PROTOCOL_VERSION;
     c.reconnectNow();
     await waitFor(() => c.ready, 3000, "ready after the fix");
   });

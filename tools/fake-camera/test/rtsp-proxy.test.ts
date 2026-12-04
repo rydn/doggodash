@@ -132,7 +132,13 @@ describe("RtspProxy", () => {
   let upstream: FakeUpstream;
   let proxy: RtspProxy;
   let port: number;
-  const state: { admission: Admission; frozen: boolean } = { admission: "allow", frozen: false };
+  const state: {
+    admission: Admission;
+    frozen: boolean;
+    /** Per-stream admission (stream faults); falls back to `admission`. */
+    byStream: Record<string, Admission>;
+    frozenStreams: Set<string>;
+  } = { admission: "allow", frozen: false, byStream: {}, frozenStreams: new Set() };
   const clients: Client[] = [];
   const client = () => {
     const c = new Client(port);
@@ -143,14 +149,16 @@ describe("RtspProxy", () => {
   beforeEach(async () => {
     state.admission = "allow";
     state.frozen = false;
+    state.byStream = {};
+    state.frozenStreams = new Set();
     upstream = new FakeUpstream();
     await upstream.start();
     proxy = new RtspProxy({
       port: 0,
       upstreamPort: upstream.port,
       cameraOf: (s) => (s.startsWith("fake-1-") ? "fake-1" : undefined),
-      admission: () => state.admission,
-      isFrozen: () => state.frozen,
+      admission: (_camera, stream) => state.byStream[stream] ?? state.admission,
+      isFrozen: (_camera, stream) => state.frozen || state.frozenStreams.has(stream),
       credentials: creds,
       maxSessionsPerCamera: 2,
     });
@@ -213,6 +221,43 @@ describe("RtspProxy", () => {
     const other = client();
     other.send("DESCRIBE", "unknown");
     await until(() => other.text().includes("200 OK"));
+  });
+
+  it("faults one stream: cuts and refuses only its sessions, freezes only its media", async () => {
+    const main = client();
+    main.send("DESCRIBE", "fake-1-main");
+    main.send("PLAY", "fake-1-main");
+    const sub = client();
+    sub.send("DESCRIBE", "fake-1-sub");
+    sub.send("PLAY", "fake-1-sub");
+    await until(() => main.mediaFrames() >= 2 && sub.mediaFrames() >= 2);
+    state.frozenStreams.add("fake-1-sub");
+    await sleep(50);
+    const subFrozenAt = sub.mediaFrames();
+    const mainAt = main.mediaFrames();
+    await sleep(150);
+    expect(sub.mediaFrames()).toBe(subFrozenAt);
+    expect(main.mediaFrames()).toBeGreaterThan(mainAt + 2);
+    state.frozenStreams.clear();
+
+    expect(proxy.dropCamera("fake-1", "fake-1-main")).toBe(1);
+    await until(() => main.closed);
+    expect(sub.closed).toBe(false);
+    expect(proxy.sessionCounts()).toEqual({ "fake-1": 1 });
+    state.byStream["fake-1-main"] = "drop";
+    const again = client();
+    again.send("DESCRIBE", "fake-1-main");
+    await until(() => again.closed);
+    expect(again.text()).toBe("");
+    state.byStream["fake-1-main"] = "refuse";
+    const refused = client();
+    refused.send("DESCRIBE", "fake-1-main");
+    await until(() => refused.text().includes("503 Service Unavailable") && refused.closed);
+    // The sub stream is still admitted.
+    const sub2 = client();
+    sub2.send("DESCRIBE", "fake-1-sub");
+    await until(() => proxy.sessionCounts()["fake-1"] === 2);
+    expect(sub2.text()).toContain("200 OK");
   });
 
   it("drops: cuts open sessions and closes new ones without a reply", async () => {

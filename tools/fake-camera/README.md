@@ -40,16 +40,31 @@ can tell the phase from the clock (`dogWalkPhase(Date.now())`, `src/scenes.ts`):
 | 30-34 | walks out to the right |
 | 34-44 | absent (the track ends) |
 
+### Small dog
+
+```sh
+pnpm fake-camera --light --scene dog-walk-small                    # 12% of the frame height
+pnpm fake-camera --light --scene dog-walk-small --dog-height 0.1   # any size, either scene
+```
+
+`dog-walk-small` runs the same timeline with the dog at 12% of the frame height, walking along
+the middle of the frame and resting at the frame centre: the cross where dd-daemon's 2x2
+main-stream tiles overlap, so every tile sees a cut piece of the dog and the tile merge has to join
+them. RF-DETR N scores a dog this small 0 on the 640x360 sub stream (its size cliff is 16-20% of
+the frame height; `apps/server/test/real/results-phase2b.md`), so only the main-stream tile and
+crop pass finds it. `--dog-height F` (or `dogWalk.heightFraction`) sets the dog's height as a
+fraction of the frame height, `0 < F <= 1`, for either scene.
+
 The photo is not committed. It is fetched once into `.dev-data/fixtures/dog.jpg` (gitignored) and
 checked against a pinned sha256 (`src/fixtures.ts`); offline or on a mismatch the scene tests skip
-and `--scene dog-walk` exits with the reason.
+and `--scene` exits with the reason.
 Photo: [Golden Retriever Dukedestiny01 drvd.jpg](https://commons.wikimedia.org/wiki/File:Golden_Retriever_Dukedestiny01_drvd.jpg),
 Wikimedia Commons, derivative of "Dukedestiny01.jpg" by Janneke Vreugdenhil. Licence: **public
 domain** (re-checked on the Commons file page on 2026-12-04: LicenseShortName "Public domain",
 Copyrighted False). It is the photo phase 0's inference bench used (RF-DETR N: dog, 0.97).
 
 `apps/server/test/integration/analytics.int.test.ts` (`RUN_INT=1`) runs the server with the real
-dd-daemon and model against this scene with `--max-sessions 2`.
+dd-daemon and model against both scenes with `--max-sessions 2`.
 
 ## How it is built
 
@@ -63,6 +78,7 @@ camera's limit; off by default) and the faults below. Generated files go to
 
 ```sh
 curl -X POST 127.0.0.1:11985/faults -d '{"camera":"fake-1","kind":"drop","seconds":20}'
+curl -X POST 127.0.0.1:11985/faults -d '{"camera":"fake-1","kind":"drop","seconds":60,"stream":"main"}'
 curl 127.0.0.1:11985/faults            # active faults
 curl -X DELETE 127.0.0.1:11985/faults  # end all now (?camera=fake-1&kind=drop to narrow)
 curl 127.0.0.1:11985/status            # sessions, go2rtc consumers, faults, PTZ position
@@ -74,6 +90,10 @@ curl -X POST 127.0.0.1:11985/ptz/fake-1/move -d '{"x":0.5,"y":0,"seconds":2}'  #
 - `refuse`: new RTSP sessions get `503`; open sessions keep playing.
 - `freeze`: sessions stay open and keep-alives are answered, but no media flows (a recorder's
   file stops growing).
+
+With `"stream": "main"` (or `"sub"`) a fault hits only that stream's RTSP sessions and ONVIF stays
+up: a main stream that fails while the sub keeps working, which sends the recorder into its
+degraded mode (recording the sub stream). Without `stream` it hits the whole camera.
 
 ## ONVIF quirks copied from the real cameras
 
@@ -91,6 +111,6 @@ const onvif = await startOnvifServer({ camera: fakeCameras()[0]!, rtspPort: 1855
 // ... onvif 1.1.1 against 127.0.0.1:onvif.port, then: await onvif.close();
 ```
 
-`startFakeCamera({ ports, runDir, dogWalk: { image } })` starts everything (go2rtc and ffmpeg needed); pass other
+`startFakeCamera({ ports, runDir, dogWalk: { image, scene?, heightFraction? } })` starts everything (go2rtc and ffmpeg needed); pass other
 ports to run beside a `pnpm fake-camera`. `pnpm --filter @doggodash/fake-camera test` runs the
 unit tests; `RUN_INT=1` adds the end-to-end test with go2rtc and ffmpeg.

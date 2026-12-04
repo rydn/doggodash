@@ -262,8 +262,30 @@ Goal: detect and track dogs, people and other animals, store them as events, and
 - Changed from the plan above: software decode (the 640x360 substream costs little; `analytics.hwaccel` keeps VideoToolbox as an option), 5 fps normally and 10 fps while a dog is tracked, an own ByteTrack instead of `usls`. The daemon reads go2rtc's loopback RTSP without authentication, like the recorder, because go2rtc 1.10.0 cannot authenticate loopback clients (an authenticated stream for both is a later hardening item). Talk-back pauses analysis of that camera, so the camera's 2-session limit still holds.
 - Measured on the dev Mac (M4 Pro): CoreML compiles in about 32 s on the first start and loads from its cache (483 MB) in about 6 s, with a memory peak of about 1.8 GB; about 17 ms per frame on CoreML; about 14 % of one core and 0.7 GB with the two synthetic cameras. The release binary links ONNX Runtime statically.
 - Real-camera soak (40 min, both cameras, dev Mac; `apps/server/test/real/results-phase2.md`): no gaps beyond a deliberate daemon restart, dd-daemon about 19 % of one core and 0.52 GB steady, inference p95 under 50 ms, warm CoreML restart in 5.8 s. No dog appeared, so detection quality was measured by pasting a dog into real frames: on the 640x360 substream RF-DETR N finds a dog only from about 20 % of frame height, while a dog mid-lawn is about 8–15 %. Lower thresholds cannot help (small dogs score 0) and RF-DETR S adds little.
-- Next (phase 2b, before phase 3): a low-rate pass (1–2 fps) over 2x2 tiles of the main stream read from go2rtc (no extra camera session), detecting dogs down to about 12 % of frame height, then a main-stream crop that follows an active track; static false positives handled by exclude masks or by dropping tracks that never move.
+- Phase 2b (small dogs) is below.
 - Open: the soak on the Mac mini, a soak with the dog outside by day and by night, and the exit criterion's baseline on a labelled sample of real footage.
+
+**Phase 2b status (2026-12-04): small-dog detection implemented on synthetic and fake-camera footage; real-dog soak open**
+- Built: a second reader per camera on go2rtc's `<cam>_main` (no extra camera session; go2rtc shares the recorder's main connection). It decodes on VideoToolbox and scales on the GPU (`scale_vt`) to 1280x720, falling back to the CPU scaler. It feeds:
+  - a 2x2 tile pass (704x396 tiles, 10 % overlap, bicubic to 384) whose detections are merged across seams;
+  - follow-crops (3x the box, 192–720 px, 5 fps, up to 2 per camera) on dog tracks smaller than 0.22 of frame height.
+- Guard rails:
+  - Node sends the main URL only after the recorder has been on the main stream for 30 s, and withdraws it when the recorder degrades.
+  - The main pass runs on CoreML only.
+  - A governor skips tiles above 75 % busy and crops above 90 %.
+  - A track seen only on the main stream must move within 60 s, or its spot is masked for 30 min; PTZ moves clear the masks.
+  - Dog and cat share one track with a vote on the class; `track.updated` reports a change of class.
+- Fixed on the way:
+  - the recorder flushes each fMP4 fragment (`flush_packets=1`), so quiet scenes no longer trip the 12 s stall watchdog;
+  - ffmpeg children are spawned one at a time, fixing a pipe leak on macOS;
+  - a re-sent startup preset no longer ends tracks.
+- Measured (`apps/server/test/real/results-phase2b.md`):
+  - synthetic dogs on real-sized frames are found down to about 8–10 % of frame height on crops, with tiles matching native-resolution tiles;
+  - with two fake cameras at full load the daemon uses about 47 % of one core and 1.5 GB in total, mostly the main-stream ffmpegs;
+  - a tile pass takes about 73 ms, adding 17–26 ms median latency to substream frames.
+- Open:
+  - a soak with the real dog outside (needs the user's go-ahead) and on the Mac mini;
+  - cats seen only on the substream are labelled but not followed when the main pass is off.
 
 ### Phase 3: Audio and bark detection (about 2–3 weeks)
 

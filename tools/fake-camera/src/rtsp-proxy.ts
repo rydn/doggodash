@@ -4,7 +4,8 @@
 // - Digest/Basic auth like the camera (go2rtc skips auth for 127.0.0.1 clients),
 // - an optional per-camera session limit (the Tapo C530WS allows about 2),
 // - faults: drop (cut sessions, refuse connections), refuse (503 for new sessions while the
-//   existing ones keep playing) and freeze (sessions stay open but no media flows).
+//   existing ones keep playing) and freeze (sessions stay open but no media flows), for a whole
+//   camera or one of its streams.
 
 import { createHash, randomBytes } from "node:crypto";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
@@ -17,10 +18,10 @@ export interface RtspProxyOptions {
   upstreamPort: number;
   /** Camera id for a stream name (first path segment), undefined when it is not ours. */
   cameraOf: (stream: string) => string | undefined;
-  /** What to do with a new session for this camera (faults). */
-  admission: (camera: string) => Admission;
-  /** True while the camera's media is frozen: RTP is discarded, RTSP replies still flow. */
-  isFrozen: (camera: string) => boolean;
+  /** What to do with a new session for this camera and stream (faults). */
+  admission: (camera: string, stream: string) => Admission;
+  /** True while the stream's media is frozen: RTP is discarded, RTSP replies still flow. */
+  isFrozen: (camera: string, stream: string) => boolean;
   /** null disables auth. */
   credentials?: { username: string; password: string } | null;
   /** Concurrent sessions per camera; 0 = unlimited. */
@@ -156,6 +157,8 @@ interface Session {
   client: Socket;
   upstream?: Socket;
   camera?: string;
+  /** The stream (go2rtc stream name) the session named, set with `camera`. */
+  stream?: string;
 }
 
 export class RtspProxy {
@@ -174,11 +177,15 @@ export class RtspProxy {
     return out;
   }
 
-  /** Cuts every open session of the camera, as if it dropped off the network. */
-  dropCamera(camera: string): number {
+  /**
+   * Cuts every open session of the camera, as if it dropped off the network, or only the
+   * sessions of one of its streams (`stream`: the go2rtc stream name).
+   */
+  dropCamera(camera: string, stream?: string): number {
     let n = 0;
     for (const s of this.sessions) {
       if (s.camera !== camera) continue;
+      if (stream !== undefined && s.stream !== stream) continue;
       s.client.destroy();
       s.upstream?.destroy();
       n++;
@@ -237,7 +244,7 @@ export class RtspProxy {
       const splitter = new ServerStreamSplitter();
       up.on("data", (chunk: Buffer) => {
         const camera = session.camera;
-        const frozen = camera !== undefined && this.opts.isFrozen(camera);
+        const frozen = camera !== undefined && this.opts.isFrozen(camera, session.stream ?? "");
         const keep = splitter
           .push(chunk)
           .filter((u) => !(frozen && u.kind === "media"))
@@ -249,9 +256,9 @@ export class RtspProxy {
       return up;
     };
 
-    /** Admits the session for a camera; false when it was refused or dropped. */
-    const admit = (camera: string, cseq: string | undefined): boolean => {
-      const decision = this.opts.admission(camera);
+    /** Admits the session for a camera's stream; false when it was refused or dropped. */
+    const admit = (camera: string, stream: string, cseq: string | undefined): boolean => {
+      const decision = this.opts.admission(camera, stream);
       if (decision === "drop") {
         log(`rtsp: ${camera} is dropped, closing a new connection`);
         close();
@@ -274,6 +281,7 @@ export class RtspProxy {
         return false;
       }
       session.camera = camera;
+      session.stream = stream;
       return true;
     };
 
@@ -295,7 +303,7 @@ export class RtspProxy {
         if (session.camera === undefined) {
           const stream = streamOfUrl(req.url);
           const camera = stream === undefined ? undefined : this.opts.cameraOf(stream);
-          if (camera !== undefined && !admit(camera, cseq)) return;
+          if (camera !== undefined && stream !== undefined && !admit(camera, stream, cseq)) return;
         }
         const creds = this.opts.credentials;
         if (!authed && creds && req.method !== "OPTIONS") {

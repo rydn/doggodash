@@ -6,6 +6,10 @@
 // aligned to wall-clock time (Unix seconds modulo the cycle length), so the main and sub streams,
 // which go2rtc starts at different moments, show the dog in the same place, and a test can tell
 // from the clock which phase is on screen.
+// "dog-walk-small" runs the same timeline with a small dog (12% of the frame height, below what
+// RF-DETR N finds on the 640x360 sub stream) that walks along the middle of the frame and rests at
+// the frame centre: the cross where the daemon's 2x2 main-stream tiles overlap, so every tile
+// sees a cut piece and the tile merge has to join them (dd-vision tiling.rs).
 
 /** Seconds into the cycle at which each phase starts; the cycle is DOG_WALK.cycleS long. */
 export const DOG_WALK = {
@@ -28,6 +32,55 @@ export const DOG_WALK = {
    */
   heightFraction: 0.35,
 } as const;
+
+/** Where the dog walks and rests, and how tall it is. */
+export interface DogWalkLayout {
+  /** Overlay height as a fraction of the frame height, in (0, 1]. */
+  heightFraction: number;
+  /**
+   * "lawn": the dog walks near the bottom edge and rests in the middle of it. "centre": it walks
+   * along the middle of the frame and rests at the frame centre, on the 2x2 tile seams.
+   */
+  rest: "lawn" | "centre";
+}
+
+/** The dog-walk scenes: the same timeline (DOG_WALK), a different dog size and resting spot. */
+export const DOG_WALK_SCENES = {
+  "dog-walk": { heightFraction: DOG_WALK.heightFraction, rest: "lawn" },
+  /**
+   * Phase 2b's small dog. 12% of the frame height: RF-DETR N scores it 0 on the 640x360 sub
+   * stream (its size cliff is 16-20%), while the 2x2 main-stream tiles and crops find it
+   * (apps/server/test/real/results-phase2b.md).
+   */
+  "dog-walk-small": { heightFraction: 0.12, rest: "centre" },
+} as const satisfies Record<string, DogWalkLayout>;
+
+export type DogWalkScene = keyof typeof DOG_WALK_SCENES;
+
+export function isDogWalkScene(name: string): name is DogWalkScene {
+  return Object.hasOwn(DOG_WALK_SCENES, name);
+}
+
+/**
+ * The layout of `scene` (default "dog-walk"), with its dog height replaced by `heightFraction`
+ * when given. Throws for an unknown scene or a height outside (0, 1].
+ */
+export function dogWalkLayout(
+  options: { scene?: string; heightFraction?: number } = {},
+): DogWalkLayout {
+  const scene = options.scene ?? "dog-walk";
+  if (!isDogWalkScene(scene)) {
+    throw new Error(
+      `unknown dog-walk scene ${scene} (known: ${Object.keys(DOG_WALK_SCENES).join(", ")})`,
+    );
+  }
+  const base = DOG_WALK_SCENES[scene];
+  const heightFraction = options.heightFraction ?? base.heightFraction;
+  if (!Number.isFinite(heightFraction) || heightFraction <= 0 || heightFraction > 1) {
+    throw new Error(`dog heightFraction must be in (0, 1], got ${heightFraction}`);
+  }
+  return { heightFraction, rest: base.rest };
+}
 
 /** Plain "lawn" background of the dog-walk scene: the busy test pattern lowers dog scores. */
 export const GARDEN_COLOUR = "0x4a6b3a";
@@ -63,9 +116,15 @@ export function dogWalkAt(cycleStartMs: number, phaseStartS: number): number {
   return cycleStartMs + phaseStartS * 1000;
 }
 
-/** Overlay height in pixels for a frame of `height` lines (even, for yuv420p). */
-export function dogHeight(height: number): number {
-  return Math.max(16, Math.round((height * DOG_WALK.heightFraction) / 2) * 2);
+/**
+ * Overlay height in pixels for a frame of `height` lines (even, for yuv420p), at
+ * `heightFraction` of the frame (default: the dog-walk scene's).
+ */
+export function dogHeight(
+  height: number,
+  heightFraction: number = DOG_WALK.heightFraction,
+): number {
+  return Math.max(16, Math.round((height * heightFraction) / 2) * 2);
 }
 
 /** ffmpeg filter-graph quoting of a file path inside a filter option (movie=...). */
@@ -77,7 +136,7 @@ export function filterPath(path: string): string {
 }
 
 /**
- * Filter graph fragment for the dog-walk scene: `[bgLabel]` (Unix-time timestamps, so `t` is
+ * Filter graph fragment for a dog-walk scene: `[bgLabel]` (Unix-time timestamps, so `t` is
  * wall-clock seconds) gets the dog overlaid and comes out as `[outLabel]`.
  */
 export function dogWalkFilters(
@@ -85,6 +144,7 @@ export function dogWalkFilters(
   height: number,
   bgLabel: string,
   outLabel: string,
+  layout: DogWalkLayout = DOG_WALK_SCENES["dog-walk"],
 ): string {
   const d = DOG_WALK;
   const p = `mod(t,${d.cycleS})`;
@@ -98,9 +158,10 @@ export function dogWalkFilters(
   // did not take effect in this graph, x always does.
   const hidden = `gte(${p},${d.absentS})+between(${p},${d.dropoutS},${d.backS - 0.001})`;
   const x = `if(${hidden},W,${walk})`;
-  const y = "H-h-H/10";
+  // "centre": the box's centre is the frame centre, where the 2x2 tiles overlap.
+  const y = layout.rest === "centre" ? "(H-h)/2" : "H-h-H/10";
   return (
-    `movie=${filterPath(image)},scale=-2:${dogHeight(height)},format=yuv420p[dog];\n` +
+    `movie=${filterPath(image)},scale=-2:${dogHeight(height, layout.heightFraction)},format=yuv420p[dog];\n` +
     `[${bgLabel}][dog]overlay=x='${x}':y='${y}':eval=frame[${outLabel}]`
   );
 }

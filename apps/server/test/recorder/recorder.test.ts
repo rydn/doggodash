@@ -43,7 +43,7 @@ describe("buildRecorderArgs", () => {
         "-i rtsp://127.0.0.1:8554/garden-1_main " +
         "-map 0:v:0 -map 0:a:0? -c:v copy -c:a aac -b:a 64k -ar 16000 -ac 1 " +
         "-f segment -segment_time 60 -segment_atclocktime 1 -reset_timestamps 1 " +
-        "-segment_format mp4 -segment_format_options movflags=+frag_keyframe+empty_moov+default_base_moof " +
+        "-segment_format mp4 -segment_format_options movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1 " +
         "-strftime 1 -segment_list pipe:1 -segment_list_type csv " +
         "/rec/garden-1/%Y-%m-%d/%H-%M-%S.mp4",
     );

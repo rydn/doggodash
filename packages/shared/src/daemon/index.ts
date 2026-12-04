@@ -4,6 +4,13 @@
 // (`satisfies z.ZodType<T>` plus a mutual-assignability check, so a schema can be neither looser
 // nor stricter in shape than the Rust type). Wire rules are documented in protocol.rs.
 import { z } from "zod";
+import {
+  type AnalyticsMainState,
+  CROP_FPS,
+  DEFAULT_CROP_FPS,
+  DEFAULT_TILE_FPS,
+  TILE_FPS,
+} from "../api/analytics.js";
 import { cameraIdSchema, countSchema, dbIdSchema, msSchema } from "../api/common.js";
 import type { Ack } from "./generated/Ack.js";
 import type { ActiveEp } from "./generated/ActiveEp.js";
@@ -24,6 +31,8 @@ import type { EndReason } from "./generated/EndReason.js";
 import type { EpStatus } from "./generated/EpStatus.js";
 import type { Health } from "./generated/Health.js";
 import type { Hello } from "./generated/Hello.js";
+import type { MainHealth } from "./generated/MainHealth.js";
+import type { MainState } from "./generated/MainState.js";
 import type { ModelInfo } from "./generated/ModelInfo.js";
 import type { NodeMessage } from "./generated/NodeMessage.js";
 import type { Pause } from "./generated/Pause.js";
@@ -34,6 +43,7 @@ import type { Sample } from "./generated/Sample.js";
 import type { SpoolHealth } from "./generated/SpoolHealth.js";
 import type { TrackClass } from "./generated/TrackClass.js";
 import type { TrackEnd } from "./generated/TrackEnd.js";
+import type { TrackHits } from "./generated/TrackHits.js";
 import type { TrackStart } from "./generated/TrackStart.js";
 import type { TrackStats } from "./generated/TrackStats.js";
 import type { TrackUpdate } from "./generated/TrackUpdate.js";
@@ -60,6 +70,8 @@ export type {
   EpStatus,
   Health,
   Hello,
+  MainHealth,
+  MainState,
   ModelInfo,
   NodeMessage,
   Pause,
@@ -70,6 +82,7 @@ export type {
   SpoolHealth,
   TrackClass,
   TrackEnd,
+  TrackHits,
   TrackStart,
   TrackStats,
   TrackUpdate,
@@ -78,7 +91,7 @@ export type {
 };
 
 /** Must equal `PROTOCOL_VERSION` in crates/dd-daemon/src/protocol.rs (a test checks it). */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 // Compile-time check that a schema's output and the generated type are mutually assignable.
 type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -203,8 +216,17 @@ export const trackUpdateSchema = z.object({
   trackId: uuidSchema,
   samples: z.array(sampleSchema),
   zones: z.array(zoneEventSchema),
+  class: trackClassSchema.nullable(),
 }) satisfies z.ZodType<TrackUpdate>;
 same<Mutual<z.infer<typeof trackUpdateSchema>, TrackUpdate>>();
+
+/** Detections of a track by source: sub stream frame, main stream tile pass, main stream crop. */
+export const trackHitsSchema = z.object({
+  sub: u32Schema,
+  tile: u32Schema,
+  crop: u32Schema,
+}) satisfies z.ZodType<TrackHits>;
+same<Mutual<z.infer<typeof trackHitsSchema>, TrackHits>>();
 
 export const trackStatsSchema = z.object({
   maxScore: scoreSchema,
@@ -212,6 +234,7 @@ export const trackStatsSchema = z.object({
   samples: u32Schema,
   stationaryMs: msSchema,
   movingMs: msSchema,
+  hits: trackHitsSchema,
 }) satisfies z.ZodType<TrackStats>;
 same<Mutual<z.infer<typeof trackStatsSchema>, TrackStats>>();
 
@@ -224,6 +247,7 @@ same<Mutual<z.infer<typeof bestSampleSchema>, BestSample>>();
 
 export const trackEndSchema = z.object({
   trackId: uuidSchema,
+  class: trackClassSchema,
   endMs: msSchema,
   reason: endReasonSchema,
   stats: trackStatsSchema,
@@ -239,6 +263,32 @@ export const cameraStateChangeSchema = z.object({
 }) satisfies z.ZodType<CameraStateChange>;
 same<Mutual<z.infer<typeof cameraStateChangeSchema>, CameraStateChange>>();
 
+export const mainStateSchema = z.enum([
+  "off",
+  "gated",
+  "starting",
+  "analysing",
+  "stream_error",
+  "cpu_ep",
+]) satisfies z.ZodType<MainState>;
+same<Mutual<z.infer<typeof mainStateSchema>, MainState>>();
+// The status API re-states the main states for the browser; they must not drift.
+same<Mutual<AnalyticsMainState, MainState>>();
+
+/** The camera's main stream (small-dog tile and crop) pass. */
+export const mainHealthSchema = z.object({
+  state: mainStateSchema,
+  reason: z.string().nullable(),
+  fpsIn: nonNegativeSchema,
+  tilePassesPerS: nonNegativeSchema,
+  cropsPerS: nonNegativeSchema,
+  inferPerS: nonNegativeSchema,
+  tilePassesSkipped: countSchema,
+  staleFrames: countSchema,
+  staticMasked: u32Schema,
+}) satisfies z.ZodType<MainHealth>;
+same<Mutual<z.infer<typeof mainHealthSchema>, MainHealth>>();
+
 export const cameraHealthSchema = z.object({
   cameraId: cameraIdSchema,
   state: cameraStateSchema,
@@ -249,6 +299,7 @@ export const cameraHealthSchema = z.object({
   inferMsP50: nonNegativeSchema.nullable(),
   inferMsP95: nonNegativeSchema.nullable(),
   lastFrameMs: msSchema.nullable(),
+  main: mainHealthSchema.nullable(),
 }) satisfies z.ZodType<CameraHealth>;
 same<Mutual<z.infer<typeof cameraHealthSchema>, CameraHealth>>();
 
@@ -329,6 +380,9 @@ same<Mutual<z.infer<typeof daemonFrameSchema>, DaemonFrame>>();
 /** Idle sampling rates the 10 fps decoder output divides into evenly. */
 export const IDLE_FPS: readonly number[] = [2, 2.5, 5, 10];
 
+// The main stream rates are defined with the per-camera detection overrides (browser safe).
+export { CROP_FPS, DEFAULT_CROP_FPS, DEFAULT_TILE_FPS, TILE_FPS };
+
 export const ackSchema = z.object({ upToSeq: countSchema }) satisfies z.ZodType<Ack>;
 same<Mutual<z.infer<typeof ackSchema>, Ack>>();
 
@@ -341,6 +395,8 @@ export const detectionSettingsSchema = z
     maxArea: unitSchema,
     idleFps: z.number().refine((fps) => IDLE_FPS.includes(fps), "must be 2, 2.5, 5 or 10"),
     activeFps: z.number().positive().max(10),
+    tileFps: z.number().refine((fps) => TILE_FPS.includes(fps), "must be 0, 0.5, 1 or 2"),
+    cropFps: z.number().refine((fps) => CROP_FPS.includes(fps), "must be 2, 2.5 or 5"),
     spoolMaxMb: u32Schema.min(1),
     spoolMaxAgeDays: u32Schema.min(1),
   })
@@ -374,6 +430,8 @@ same<Mutual<z.infer<typeof cameraPoseSchema>, CameraPose>>();
 export const cameraConfigSchema = z.object({
   cameraId: cameraIdSchema,
   inputUrl: z.string().startsWith("rtsp://"),
+  /** null: Node gates the main stream pass off (the recorder is not steadily on main). */
+  mainInputUrl: z.string().startsWith("rtsp://").nullable(),
   enabled: z.boolean(),
   paused: z.boolean(),
   pose: cameraPoseSchema,

@@ -16,6 +16,10 @@ pub enum LineKind {
     InputLost,
     /// Timestamp warning of a resumed session; restart when they flood.
     TimestampJump,
+    /// The filter graph or hwaccel could not be set up: no `scale_vt` in this ffmpeg, or frames
+    /// `VideoToolbox` did not decode onto the GPU. A run that ends with no frame after such a
+    /// line switches to the command's software fallback.
+    HwChain,
     Other,
 }
 
@@ -28,6 +32,15 @@ pub fn classify(line: &str) -> LineKind {
         || l.contains("dts discontinuity")
     {
         LineKind::TimestampJump
+    } else if l.contains("no such filter")
+        || l.contains("filter not found")
+        || l.contains("scale_vt")
+        || l.contains("hwdownload")
+        || l.contains("videotoolbox")
+        || l.contains("impossible to convert between the formats")
+        || l.contains("error reinitializing filters")
+    {
+        LineKind::HwChain
     } else {
         LineKind::Other
     }
@@ -237,6 +250,16 @@ mod tests {
             classify("[h264 @ 0x1] error while decoding MB 3 4"),
             LineKind::Other
         );
+        // ffmpeg 8.0.1's lines when the GPU scale chain cannot start.
+        for line in [
+            "[AVFilterGraph @ 0x1] No such filter: 'scale_vt'",
+            "Error opening output files: Filter not found",
+            "[hwdownload @ 0x1] Invalid output format nv12 for hwframe download.",
+            "[vf#0:0 @ 0x1] Error reinitializing filters!",
+            "Impossible to convert between the formats supported by the filter 'Parsed_fps_0' and the filter 'auto_scale_0'",
+        ] {
+            assert_eq!(classify(line), LineKind::HwChain, "{line}");
+        }
     }
 
     #[test]

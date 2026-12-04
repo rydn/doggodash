@@ -1,8 +1,10 @@
-// `pnpm fake-camera [--light] [--scene dog-walk] [--max-sessions N] [--go2rtc PATH] [--ffmpeg PATH] [--verbose]`
+// `pnpm fake-camera [--light] [--scene dog-walk|dog-walk-small] [--dog-height F] [--max-sessions N]
+//   [--go2rtc PATH] [--ffmpeg PATH] [--verbose]`
 
 import { parseArgs } from "node:util";
 import { type FakeCameraOptions, startFakeCamera } from "./fake-camera.js";
 import { ensureDogPhoto } from "./fixtures.js";
+import { DOG_WALK_SCENES, dogWalkLayout, isDogWalkScene } from "./scenes.js";
 
 const USAGE = `Usage: pnpm fake-camera [options]
 
@@ -11,8 +13,12 @@ They never touch a real camera.
 
 Options:
   --light             1280x720 main streams instead of 2880x1620 (less CPU)
-  --scene dog-walk    a public-domain dog photo walks across fake-1 (fetched once into
-                      .dev-data/fixtures/dog.jpg, sha256-pinned); default: test picture only
+  --scene NAME        a public-domain dog photo walks across fake-1 (fetched once into
+                      .dev-data/fixtures/dog.jpg, sha256-pinned); default: test picture only.
+                      dog-walk: about a third of the frame high, rests near the bottom;
+                      dog-walk-small: 12% of the frame high (too small for the sub stream),
+                      rests at the frame centre on the 2x2 main-stream tile seams
+  --dog-height F      with --scene: the dog's height as a fraction of the frame height (0 < F <= 1)
   --max-sessions N    refuse a camera's RTSP session beyond N concurrent ones (default 0 = off;
                       the Tapo C530WS allows about 2)
   --go2rtc PATH       go2rtc binary (default $FAKE_CAMERA_GO2RTC or .dev-data/bin/go2rtc)
@@ -28,6 +34,7 @@ export async function main(argv: string[]): Promise<number> {
       options: {
         light: { type: "boolean", default: false },
         scene: { type: "string" },
+        "dog-height": { type: "string" },
         "max-sessions": { type: "string" },
         go2rtc: { type: "string" },
         ffmpeg: { type: "string" },
@@ -52,9 +59,26 @@ export async function main(argv: string[]): Promise<number> {
     console.error("--max-sessions must be a whole number >= 0");
     return 2;
   }
-  if (values.scene !== undefined && values.scene !== "dog-walk") {
-    console.error(`unknown --scene ${values.scene} (known: dog-walk)`);
+  const scene = values.scene;
+  if (scene !== undefined && !isDogWalkScene(scene)) {
+    console.error(`unknown --scene ${scene} (known: ${Object.keys(DOG_WALK_SCENES).join(", ")})`);
     return 2;
+  }
+  let heightFraction: number | undefined;
+  if (values["dog-height"] !== undefined) {
+    if (scene === undefined) {
+      console.error("--dog-height needs --scene");
+      return 2;
+    }
+    // Number("") is 0 and Number(" 0.1") is 0.1: only plain decimals are accepted.
+    const text = values["dog-height"];
+    heightFraction = /^\d*\.?\d+$/.test(text) ? Number(text) : Number.NaN;
+    try {
+      dogWalkLayout({ scene, heightFraction });
+    } catch {
+      console.error(`--dog-height must be a fraction of the frame height in (0, 1], got ${text}`);
+      return 2;
+    }
   }
   const options: FakeCameraOptions = {
     light: values.light,
@@ -63,13 +87,17 @@ export async function main(argv: string[]): Promise<number> {
   };
   if (values.go2rtc) options.go2rtcBin = values.go2rtc;
   if (values.ffmpeg) options.ffmpegBin = values.ffmpeg;
-  if (values.scene === "dog-walk") {
+  if (scene !== undefined) {
     const photo = await ensureDogPhoto();
     if (!photo.path) {
-      console.error(`fake-camera: no dog photo for --scene dog-walk: ${photo.skip}`);
+      console.error(`fake-camera: no dog photo for --scene ${scene}: ${photo.skip}`);
       return 1;
     }
-    options.dogWalk = { image: photo.path };
+    options.dogWalk = {
+      image: photo.path,
+      scene,
+      ...(heightFraction === undefined ? {} : { heightFraction }),
+    };
   }
 
   let fake: Awaited<ReturnType<typeof startFakeCamera>>;
@@ -82,15 +110,19 @@ export async function main(argv: string[]): Promise<number> {
   const { ports } = fake;
   console.log("fake-camera: ready (synthetic cameras only, loopback only)");
   for (const c of fake.cameras) {
+    const dog = c.dogLayout
+      ? `, ${scene ?? "dog-walk"} (dog ${Math.round(c.dogLayout.heightFraction * 100)}% high)`
+      : "";
     console.log(
       `  ${c.id}: ${fake.rtspUrl(c.main.name)} (${c.main.width}x${c.main.height}), ` +
-        `${fake.rtspUrl(c.sub.name)}, ONVIF 127.0.0.1:${c.onvifPort}`,
+        `${fake.rtspUrl(c.sub.name)}, ONVIF 127.0.0.1:${c.onvifPort}${dog}`,
     );
   }
   console.log(`  go2rtc API http://127.0.0.1:${ports.go2rtcApi}/api/streams`);
   console.log(
     `  faults: curl -X POST 127.0.0.1:${ports.control}/faults ` +
-      `-d '{"camera":"fake-1","kind":"drop","seconds":20}'   (kinds: drop, freeze, refuse)`,
+      `-d '{"camera":"fake-1","kind":"drop","seconds":20}'   (kinds: drop, freeze, refuse; ` +
+      `"stream":"main" hits only the main stream)`,
   );
   console.log(`  status: curl 127.0.0.1:${ports.control}/status`);
 

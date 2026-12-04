@@ -478,6 +478,10 @@ function PresetZones({
               </label>
             ))}
           </fieldset>
+          <p className={styles["meta"]}>
+            Ignore areas also apply to the small-dog search on the full-resolution stream: draw one
+            over a statue, ornament or toy that keeps being mistaken for a small dog.
+          </p>
 
           <label className={styles["check"]}>
             <input

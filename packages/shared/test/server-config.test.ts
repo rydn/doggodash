@@ -114,6 +114,10 @@ describe("parseServerConfig", () => {
         hwaccel: "none",
         idle_fps: 5,
         active_fps: 10,
+        tile_fps: 1,
+        crop_fps: 5,
+        main_hwaccel: "videotoolbox",
+        main_on_cpu: false,
       },
       health: { offline_after_s: 60, online_after_s: 30, notify_after_s: 120 },
       notify: {
@@ -184,6 +188,10 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
   idle_fps: 2.5
   active_fps: 2.5
   model_sha256: "${"0".repeat(64)}"
+  tile_fps: 0.5
+  crop_fps: 2.5
+  main_hwaccel: none
+  main_on_cpu: true
 `);
     expect(config.analytics).toMatchObject({
       enabled: false,
@@ -192,7 +200,21 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
       idle_fps: 2.5,
       active_fps: 2.5,
       model_sha256: "0".repeat(64),
+      tile_fps: 0.5,
+      crop_fps: 2.5,
+      main_hwaccel: "none",
+      main_on_cpu: true,
     });
+    for (const tile_fps of [0, 0.5, 1, 2]) {
+      expect(parse(`${MINIMAL}analytics: { tile_fps: ${tile_fps} }\n`).analytics.tile_fps).toBe(
+        tile_fps,
+      );
+    }
+    for (const crop_fps of [2, 2.5, 5]) {
+      expect(parse(`${MINIMAL}analytics: { crop_fps: ${crop_fps} }\n`).analytics.crop_fps).toBe(
+        crop_fps,
+      );
+    }
   });
 
   it("rejects ~user paths", () => {
@@ -246,6 +268,12 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     ["recordings: { dir: r }\nanalytics: { idle_fps: 3 }", "analytics.idle_fps"],
     ["recordings: { dir: r }\nanalytics: { active_fps: 20 }", "analytics.active_fps"],
     ["recordings: { dir: r }\nanalytics: { idle_fps: 10, active_fps: 5 }", "analytics.active_fps"],
+    ["recordings: { dir: r }\nanalytics: { tile_fps: 5 }", "analytics.tile_fps"],
+    ["recordings: { dir: r }\nanalytics: { tile_fps: -1 }", "analytics.tile_fps"],
+    ["recordings: { dir: r }\nanalytics: { crop_fps: 0 }", "analytics.crop_fps"],
+    ["recordings: { dir: r }\nanalytics: { crop_fps: 10 }", "analytics.crop_fps"],
+    ["recordings: { dir: r }\nanalytics: { main_hwaccel: cuda }", "analytics.main_hwaccel"],
+    ["recordings: { dir: r }\nanalytics: { main_on_cpu: 1 }", "analytics.main_on_cpu"],
   ])("rejects %s", (body, path) => {
     expect(errorOf(() => parse(`version: 1\n${body}\n`))).toContain(path);
   });

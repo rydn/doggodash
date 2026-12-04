@@ -186,13 +186,15 @@ describe("applyServerEvent (analytics)", () => {
   const zones = queryKeys.analytics.zones("fake-1");
 
   it("refreshes the camera's markers and every event list on track start and end", () => {
-    for (const type of ["track.started", "track.ended"] as const) {
+    for (const type of ["track.started", "track.updated", "track.ended"] as const) {
       const client = clientWith([markers1, markers2, list, detail, status, zones]);
       applyServerEvent(
         client,
         type === "track.started"
           ? { type, cameraId: "fake-1", trackId: 7, class: "dog", startMs: EVENT_T0 }
-          : { type, cameraId: "fake-1", trackId: 7 },
+          : type === "track.updated"
+            ? { type, cameraId: "fake-1", trackId: 7, class: "dog" }
+            : { type, cameraId: "fake-1", trackId: 7 },
       );
       expect(invalidated(client, markers1)).toBe(true);
       expect(invalidated(client, markers2)).toBe(false);

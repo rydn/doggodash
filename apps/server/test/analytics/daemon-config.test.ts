@@ -7,6 +7,9 @@ import {
   buildDaemonConfigFile,
   buildRuntimeConfig,
   type DaemonCameraInput,
+  type DaemonRates,
+  MAIN_GATE_HOLD_MS,
+  MainStreamGate,
   runtimeConfigKey,
   SPOOL_MAX_AGE_DAYS,
   serializeDaemonConfigFile,
@@ -17,11 +20,13 @@ import { tempDir, testConfigs } from "../helpers.js";
 
 const URL1 = "rtsp://127.0.0.1:28554/fake-1_sub?video";
 const URL2 = "rtsp://127.0.0.1:28554/fake-2_sub?video";
+const MAIN1 = "rtsp://127.0.0.1:28554/fake-1_main?video";
 
 function camera(cameraId: string, overrides: Partial<DaemonCameraInput> = {}): DaemonCameraInput {
   return {
     cameraId,
     inputUrl: cameraId === "fake-1" ? URL1 : URL2,
+    mainInputUrl: null,
     cameraEnabled: true,
     detectionEnabled: true,
     overrides: null,
@@ -46,12 +51,20 @@ function zone(id: number, overrides: Partial<ZoneRowInput> = {}): ZoneRowInput {
   };
 }
 
-function build(cameras: DaemonCameraInput[], zones: ZoneRowInput[] = [], settings = {}) {
+function build(
+  cameras: DaemonCameraInput[],
+  zones: ZoneRowInput[] = [],
+  settings = {},
+  rates: Partial<DaemonRates> = {},
+) {
   return buildRuntimeConfig({
     rev: 7,
     settings: { ...defaultAnalyticsSettings(), ...settings },
     idleFps: 5,
     activeFps: 10,
+    tileFps: 1,
+    cropFps: 5,
+    ...rates,
     cameras,
     zones,
   });
@@ -77,6 +90,8 @@ describe("buildRuntimeConfig", () => {
       maxArea: 0.6,
       idleFps: 5,
       activeFps: 10,
+      tileFps: 1,
+      cropFps: 5,
       spoolMaxMb: 256,
       spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
     });
@@ -84,6 +99,7 @@ describe("buildRuntimeConfig", () => {
       {
         cameraId: "fake-1",
         inputUrl: URL1,
+        mainInputUrl: null,
         enabled: true,
         paused: false,
         pose: { moving: false, presetId: 3, poseEpoch: 2 },
@@ -92,6 +108,7 @@ describe("buildRuntimeConfig", () => {
       {
         cameraId: "fake-2",
         inputUrl: URL2,
+        mainInputUrl: null,
         enabled: true,
         paused: true,
         pose: { moving: false, presetId: null, poseEpoch: 0 },
@@ -140,6 +157,35 @@ describe("buildRuntimeConfig", () => {
     expect(configUpdateSchema.safeParse(config).success).toBe(true);
   });
 
+  it("maps the main stream rates, and a camera's tileFps 0 turns its main stream pass off", () => {
+    const { config, warnings } = build(
+      [
+        camera("fake-1", { overrides: { tileFps: 0 } }),
+        camera("fake-2", { overrides: { cropFps: 2.5, threshold: 0.8 } }),
+      ],
+      [],
+      {},
+      { tileFps: 2, cropFps: 2 },
+    );
+    expect(warnings).toEqual([]);
+    expect(config.settings).toMatchObject({ idleFps: 5, activeFps: 10, tileFps: 2, cropFps: 2 });
+    // A rate-only override still gives the camera its own settings.
+    expect(config.cameras[0]?.detection).toEqual({ ...config.settings, tileFps: 0 });
+    expect(config.cameras[1]?.detection).toEqual({
+      ...config.settings,
+      threshold: 0.8,
+      tileFps: 2,
+      cropFps: 2.5,
+    });
+    expect(configUpdateSchema.parse(config)).toEqual(config);
+  });
+
+  it("passes the gated main stream URL through", () => {
+    const { config } = build([camera("fake-1", { mainInputUrl: MAIN1 }), camera("fake-2")]);
+    expect(config.cameras.map((c) => c.mainInputUrl)).toEqual([MAIN1, null]);
+    expect(configUpdateSchema.parse(config)).toEqual(config);
+  });
+
   it("falls back to the default area limits when minArea is not below maxArea", () => {
     const { config, warnings } = build(
       [camera("fake-1", { overrides: { minArea: 0.5, maxArea: 0.4 } })],
@@ -184,6 +230,45 @@ describe("runtimeConfigKey", () => {
     expect(runtimeConfigKey(a, true)).not.toBe(runtimeConfigKey(b, true));
     const c = build([camera("fake-1")], [], { threshold: 0.9 }).config;
     expect(runtimeConfigKey(a, false)).not.toBe(runtimeConfigKey(c, false));
+    // The main stream gate is part of the config proper.
+    const d = build([camera("fake-1", { mainInputUrl: MAIN1 })]).config;
+    expect(runtimeConfigKey(a, false)).not.toBe(runtimeConfigKey(d, false));
+  });
+});
+
+describe("MainStreamGate", () => {
+  const recording = { state: "recording", stream: "main" } as const;
+
+  it("opens after 30 s of recording on the main stream", () => {
+    expect(MAIN_GATE_HOLD_MS).toBe(30_000);
+    const gate = new MainStreamGate();
+    expect(gate.update("fake-1", recording, 1000)).toBe(false);
+    expect(gate.update("fake-1", recording, 30_999)).toBe(false);
+    expect(gate.update("fake-1", recording, 31_000)).toBe(true);
+    expect(gate.update("fake-1", recording, 90_000)).toBe(true);
+    // Per camera.
+    expect(gate.update("fake-2", recording, 90_000)).toBe(false);
+  });
+
+  it("closes at once when the recorder degrades or restarts, and holds again after", () => {
+    const gate = new MainStreamGate();
+    gate.update("fake-1", recording, 0);
+    expect(gate.update("fake-1", recording, 40_000)).toBe(true);
+    expect(gate.update("fake-1", { state: "degraded", stream: "sub" }, 40_001)).toBe(false);
+    expect(gate.update("fake-1", recording, 41_000)).toBe(false);
+    expect(gate.update("fake-1", recording, 70_999)).toBe(false);
+    expect(gate.update("fake-1", recording, 71_000)).toBe(true);
+    for (const state of ["starting", "backoff", "stopped", "error"] as const) {
+      expect(gate.update("fake-1", { state, stream: "main" }, 80_000), state).toBe(false);
+      expect(gate.update("fake-1", recording, 80_001), state).toBe(false);
+    }
+  });
+
+  it("never opens while the recorder is on the sub stream", () => {
+    const gate = new MainStreamGate(0);
+    expect(gate.update("fake-1", { state: "recording", stream: "sub" }, 0)).toBe(false);
+    expect(gate.update("fake-1", { state: "degraded", stream: "sub" }, 60_000)).toBe(false);
+    expect(gate.update("fake-1", recording, 60_000)).toBe(true);
   });
 });
 
@@ -207,6 +292,8 @@ describe("the config file", () => {
       model: { path: join(dir, "models", "rfdetr-n.onnx"), sha256: server.analytics.model_sha256 },
       ep: "auto",
       hwaccel: "none",
+      mainHwaccel: "videotoolbox",
+      mainOnCpu: false,
       ffmpeg: "ffmpeg",
       logLevel: "off",
       intraThreads: 4,
@@ -218,6 +305,19 @@ describe("the config file", () => {
     expect(JSON.parse(text)).toEqual(file);
     expect(text).not.toContain("devpass-secret");
     expect(text).not.toMatch(/token/i);
+  });
+
+  it("carries the main stream decoder and the CPU override", () => {
+    const { config: server } = testConfigs(
+      dir,
+      "analytics:\n  main_hwaccel: none\n  main_on_cpu: true\n",
+    );
+    const file = buildDaemonConfigFile(
+      server,
+      serverDataPaths(server),
+      build([camera("fake-1")]).config,
+    );
+    expect(file).toMatchObject({ hwaccel: "none", mainHwaccel: "none", mainOnCpu: true });
   });
 
   it("is written 0600 through a temp file", () => {

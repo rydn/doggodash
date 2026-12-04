@@ -2,16 +2,23 @@
 //!
 //! It checks frames exactly like the real detector (size and length) and returns scripted
 //! detections per call, so the daemon pipeline can be tested end to end with an ffmpeg lavfi
-//! input and no model.
+//! input and no model. [`FakeDetector::color_blob`] looks at the pixels instead: it finds
+//! solid-colour rectangles (a lavfi `drawbox`) and, like RF-DETR N, misses them when they are
+//! too small in its input, so tiles and crops can be tested end to end too.
 
 use std::fmt;
 
+use crate::classes::ObjectClass;
 use crate::detector::{
-    DetectError, Detection, Detector, DetectorInfo, EpStatus, Rgb24Frame, check_frame_size,
+    BBox, DetectError, Detection, Detector, DetectorInfo, EpStatus, Rgb24Frame, check_frame_size,
 };
 
 /// The RF-DETR N input size, the fake's default.
 pub const DEFAULT_INPUT: (u32, u32) = (384, 384);
+
+/// Per-channel tolerance of [`FakeDetector::color_blob`] by default: room for the yuv420p round
+/// trip and video compression, still far from a natural background for a saturated colour.
+pub const DEFAULT_COLOR_TOLERANCE: u8 = 48;
 
 type Generator = Box<dyn FnMut(u64) -> Vec<Detection> + Send>;
 
@@ -23,6 +30,75 @@ enum Script {
     },
     /// Called with the 0-based call index.
     Generator(Generator),
+    /// Looks for blobs of one colour in the frame.
+    ColorBlob(ColorBlob),
+}
+
+/// What [`FakeDetector::color_blob`] looks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ColorBlob {
+    rgb: [u8; 3],
+    tolerance: u8,
+    class: ObjectClass,
+    score: f32,
+    min_px_h: usize,
+}
+
+impl ColorBlob {
+    /// One detection per 4-connected blob of matching pixels at least `min_px_h` rows tall: its
+    /// bounding box, normalised to the frame, top-left blobs first.
+    fn detect(&self, frame: &Rgb24Frame<'_>) -> Vec<Detection> {
+        let (w, h) = (frame.width() as usize, frame.height() as usize);
+        let mask: Vec<bool> = frame
+            .data()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| {
+                p.iter()
+                    .zip(self.rgb)
+                    .all(|(&v, c)| v.abs_diff(c) <= self.tolerance)
+            })
+            .collect();
+        let mut seen = vec![false; mask.len()];
+        let mut stack = Vec::new();
+        let mut found = Vec::new();
+        for start in 0..mask.len() {
+            if !mask[start] || seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            stack.push(start);
+            let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+            while let Some(i) = stack.pop() {
+                let (x, y) = (i % w, i / w);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                let neighbours = [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < w).then(|| i + 1),
+                    (y > 0).then(|| i - w),
+                    (y + 1 < h).then(|| i + w),
+                ];
+                for n in neighbours.into_iter().flatten() {
+                    if mask[n] && !seen[n] {
+                        seen[n] = true;
+                        stack.push(n);
+                    }
+                }
+            }
+            let (bw, bh) = (x1 + 1 - x0, y1 + 1 - y0);
+            if bh >= self.min_px_h {
+                let bbox = BBox::new(
+                    x0 as f32 / w as f32,
+                    y0 as f32 / h as f32,
+                    bw as f32 / w as f32,
+                    bh as f32 / h as f32,
+                );
+                found.push(Detection::new(self.class, self.score, bbox));
+            }
+        }
+        found
+    }
 }
 
 /// A detector that returns scripted detections.
@@ -59,6 +135,29 @@ impl FakeDetector {
         Self::with_script(Script::Generator(Box::new(f)))
     }
 
+    /// Detects every solid `rgb` rectangle (each channel within [`DEFAULT_COLOR_TOLERANCE`]) as
+    /// `class` with `score`, but only when it is at least `min_px_h` pixels tall in the
+    /// detector's input: the size cliff of RF-DETR N, which tiles and crops work around.
+    pub fn color_blob(rgb: [u8; 3], class: ObjectClass, score: f32, min_px_h: u32) -> Self {
+        Self::with_script(Script::ColorBlob(ColorBlob {
+            rgb,
+            tolerance: DEFAULT_COLOR_TOLERANCE,
+            class,
+            score,
+            min_px_h: min_px_h as usize,
+        }))
+    }
+
+    /// A [`Self::color_blob`] detector with another per-channel tolerance (no effect on the
+    /// scripted detectors).
+    #[must_use]
+    pub fn with_color_tolerance(mut self, tolerance: u8) -> Self {
+        if let Script::ColorBlob(blob) = &mut self.script {
+            blob.tolerance = tolerance;
+        }
+        self
+    }
+
     fn with_script(script: Script) -> Self {
         Self {
             script,
@@ -93,6 +192,7 @@ impl fmt::Debug for FakeDetector {
                 format!("{} frames, looping: {looping}", frames.len())
             }
             Script::Generator(_) => "generator".to_owned(),
+            Script::ColorBlob(blob) => format!("{blob:?}"),
         };
         f.debug_struct("FakeDetector")
             .field("script", &script)
@@ -126,6 +226,7 @@ impl Detector for FakeDetector {
                     .unwrap_or_default()
             }
             Script::Generator(f) => f(call),
+            Script::ColorBlob(blob) => blob.detect(frame),
         };
         detections.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok(detections)
@@ -144,8 +245,6 @@ impl Detector for FakeDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::classes::ObjectClass;
-    use crate::detector::BBox;
 
     const NONE: [Detection; 0] = [];
 
@@ -208,6 +307,61 @@ mod tests {
         ));
         assert_eq!(d.calls(), 0);
         assert_eq!(d.input_size(), DEFAULT_INPUT);
+    }
+
+    /// A `w` x `h` grey frame with filled `[x, y, w, h]` rectangles of `rgb`.
+    fn canvas(w: usize, h: usize, rects: &[[usize; 4]], rgb: [u8; 3]) -> Vec<u8> {
+        let mut data = vec![90u8; w * h * 3];
+        for &[rx, ry, rw, rh] in rects {
+            for y in ry..ry + rh {
+                for x in rx..rx + rw {
+                    data[(y * w + x) * 3..][..3].copy_from_slice(&rgb);
+                }
+            }
+        }
+        data
+    }
+
+    const MAGENTA: [u8; 3] = [255, 0, 255];
+
+    #[test]
+    fn color_blob_finds_rectangles_tall_enough() {
+        let data = canvas(384, 384, &[[48, 96, 80, 64], [300, 10, 40, 63]], MAGENTA);
+        let mut d = FakeDetector::color_blob(MAGENTA, ObjectClass::Dog, 0.8, 64);
+        let found = d.detect(&frame(&data, 384, 384)).unwrap();
+        // The 63 px tall one is under the cliff.
+        assert_eq!(
+            found,
+            [Detection::new(
+                ObjectClass::Dog,
+                0.8,
+                BBox::new(48.0 / 384.0, 96.0 / 384.0, 80.0 / 384.0, 64.0 / 384.0)
+            )]
+        );
+        let mut low = FakeDetector::color_blob(MAGENTA, ObjectClass::Dog, 0.8, 63);
+        assert_eq!(low.detect(&frame(&data, 384, 384)).unwrap().len(), 2);
+        assert_eq!(low.calls(), 1);
+    }
+
+    #[test]
+    fn color_blob_tolerance_and_other_sizes() {
+        // yuv round trips shift the colour a little; grey is far away.
+        let data = canvas(64, 32, &[[0, 0, 8, 32]], [230, 20, 250]);
+        let mut d =
+            FakeDetector::color_blob(MAGENTA, ObjectClass::Cat, 0.6, 4).with_input_size(64, 32);
+        let found = d.detect(&frame(&data, 64, 32)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].bbox, BBox::new(0.0, 0.0, 0.125, 1.0));
+        assert_eq!(d.info().input, (64, 32));
+        let mut strict = FakeDetector::color_blob(MAGENTA, ObjectClass::Cat, 0.6, 4)
+            .with_color_tolerance(10)
+            .with_input_size(64, 32);
+        assert_eq!(strict.detect(&frame(&data, 64, 32)).unwrap(), NONE);
+        assert!(format!("{strict:?}").contains("ColorBlob"));
+        assert!(matches!(
+            strict.detect(&frame(&vec![0u8; 384 * 384 * 3], 384, 384)),
+            Err(DetectError::FrameSize { .. })
+        ));
     }
 
     #[test]

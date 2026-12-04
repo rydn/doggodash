@@ -5,7 +5,13 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml, YAMLParseError } from "yaml";
 import { z } from "zod";
-import { defaultAnalyticsSettings } from "./api/analytics.js";
+import {
+  CROP_FPS,
+  DEFAULT_CROP_FPS,
+  DEFAULT_TILE_FPS,
+  defaultAnalyticsSettings,
+  TILE_FPS,
+} from "./api/analytics.js";
 import type { Settings } from "./api/system.js";
 
 /** Default location of the local (gitignored) server config, relative to the repo root. */
@@ -80,6 +86,12 @@ const seconds = z.number().int().min(1).max(86_400);
 const analyticsFps = z
   .number()
   .refine((v) => ANALYTICS_FPS.includes(v), `must be one of ${ANALYTICS_FPS.join(", ")}`);
+const tileFps = z
+  .number()
+  .refine((v) => TILE_FPS.includes(v), `must be one of ${TILE_FPS.join(", ")}`);
+const cropFps = z
+  .number()
+  .refine((v) => CROP_FPS.includes(v), `must be one of ${CROP_FPS.join(", ")}`);
 
 const pathValue = z
   .string()
@@ -196,6 +208,16 @@ export const serverConfigSchema = z
         /** Frames analysed per second without, and while there is, a dog track. */
         idle_fps: analyticsFps.default(5),
         active_fps: analyticsFps.default(10),
+        /**
+         * Small dogs: 2x2 tile passes per second over the main stream (0: off), and crops per
+         * second that follow a small dog track. Cameras can override both.
+         */
+        tile_fps: tileFps.default(DEFAULT_TILE_FPS),
+        crop_fps: cropFps.default(DEFAULT_CROP_FPS),
+        /** Decoding the 2K main stream in software is costly: videotoolbox by default. */
+        main_hwaccel: z.enum(["none", "videotoolbox"]).default("videotoolbox"),
+        /** The main stream pass normally needs CoreML; true also runs it on the CPU (tests). */
+        main_on_cpu: z.boolean().default(false),
       })
       .prefault({}),
     health: z

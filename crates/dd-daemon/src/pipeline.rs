@@ -10,6 +10,14 @@
 //! Camera state is derived, never set directly: disabled > error (no detector) > paused >
 //! `ptz_moving` > the ingest's state (starting, analysing, `stream_error`). Every change is sent
 //! as a spooled `camera.state`.
+//!
+//! Phase 2b: each camera can have a second ingest, the main stream decoded to the
+//! [`dd_ingest::MAIN_CANVAS`], with its own mailbox, sampler control, generation and feed. It
+//! runs only while the sub ingest runs, Node has given a `mainInputUrl`, `tileFps` > 0 and the
+//! active execution provider is `CoreML` (or [`PipelineOptions::main_on_cpu`]). Its state shows
+//! only in `health.main`; a main stream error never changes the camera's state. Its frames run
+//! tile passes and follow crops (see [`crate::smalldog`]) after the sub frames, all feeding the
+//! camera's one tracker; a busy-ratio governor sheds them before the sub stream suffers.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,24 +27,30 @@ use std::time::{Duration, Instant};
 
 use dd_ingest::clock::now_ms;
 use dd_ingest::{
-    CameraIngest, CommandSpec, EventSink, HwAccel, IngestConfig, IngestEvent, IngestState, Input,
-    Mailbox, SamplerConfig, SamplerControl, StatsSnapshot, SupervisorTiming, Wakeup,
-    ffmpeg_command,
+    CameraIngest, CommandSpec, EventSink, Frame, HwAccel, IngestConfig, IngestEvent, IngestState,
+    Input, Mailbox, SamplerConfig, SamplerControl, StatsSnapshot, SupervisorTiming, Wakeup,
+    ffmpeg_command, main_canvas_command,
 };
 use dd_vision::classes::ObjectClass;
-use dd_vision::detector::{Detection, Detector, Rgb24Frame};
-use dd_vision::track::{self, CameraTracker, Observation, TrackEvent, TrackerConfig};
+use dd_vision::detector::{Detection, Detector, EpActive, Rgb24Frame};
+use dd_vision::track::{
+    self, CameraTracker, Observation, SUB_MIN_VISIBLE_H, Source, TrackEvent, TrackState,
+    TrackerConfig, View,
+};
 use tokio::sync::mpsc::error::TrySendError;
 use uuid::Uuid;
 
-use crate::config::{camera_zones, classes, filter_settings, sampler_config, track_class};
-use crate::health::{CameraSnapshot, HealthState, INFER_WINDOW, ep_status};
+use crate::config::{
+    camera_zones, classes, filter_settings, main_sampler_config, sampler_config, track_class,
+};
+use crate::health::{CameraSnapshot, HealthState, INFER_WINDOW, MainSnapshot, ep_status};
 use crate::protocol::{
     BestSample, CameraConfig, CameraState, CameraStateChange, ConfigUpdate, DaemonMessage,
-    DetectionSettings, EndReason, Pause, Paused, Pose, Resume, Sample, TrackEnd, TrackStart,
-    TrackStats, TrackUpdate, ZoneEvent, ZoneEventKind, clamp_box,
+    DetectionSettings, EndReason, MainState, Pause, Paused, Pose, Resume, Sample, TrackClass,
+    TrackEnd, TrackHits, TrackStart, TrackStats, TrackUpdate, ZoneEvent, ZoneEventKind, clamp_box,
 };
 use crate::server::HubIn;
+use crate::smalldog::{Governor, PassError, Passes, SmallDog, to_detector_box, to_track_box};
 
 /// Minimum time between two `track.update` messages of one track.
 pub const UPDATE_INTERVAL_MS: i64 = 1_000;
@@ -56,9 +70,26 @@ pub fn rtsp_input(ffmpeg: std::path::PathBuf, hwaccel: HwAccel) -> InputFactory 
     })
 }
 
+/// The production main stream input: the camera's `mainInputUrl` (go2rtc loopback, riding on the
+/// recorder's producer), decoded to the main canvas.
+pub fn rtsp_main_input(ffmpeg: std::path::PathBuf, hwaccel: HwAccel) -> InputFactory {
+    Arc::new(move |cam: &CameraConfig| {
+        let url = cam
+            .main_input_url
+            .clone()
+            .ok_or_else(|| "no mainInputUrl".to_owned())?;
+        let input = Input::rtsp(url).map_err(|e| e.to_string())?;
+        Ok(main_canvas_command(ffmpeg.clone(), &input, hwaccel))
+    })
+}
+
 #[derive(Clone)]
 pub struct PipelineOptions {
     pub input: InputFactory,
+    /// The main stream input; `None` keeps the main stream pass off.
+    pub main_input: Option<InputFactory>,
+    /// Runs the main stream pass on the CPU execution provider too (tests).
+    pub main_on_cpu: bool,
     pub timing: SupervisorTiming,
     pub tracker: TrackerConfig,
 }
@@ -67,9 +98,19 @@ impl PipelineOptions {
     pub fn new(input: InputFactory) -> Self {
         Self {
             input,
+            main_input: None,
+            main_on_cpu: false,
             timing: SupervisorTiming::default(),
             tracker: TrackerConfig::default(),
         }
+    }
+
+    /// Adds the main stream input.
+    #[must_use]
+    pub fn with_main(mut self, main_input: InputFactory, main_on_cpu: bool) -> Self {
+        self.main_input = Some(main_input);
+        self.main_on_cpu = main_on_cpu;
+        self
     }
 }
 
@@ -110,6 +151,13 @@ impl Outbox {
     }
 }
 
+/// Which of a camera's two ingests something belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Sub,
+    Main,
+}
+
 /// What the pipeline thread is asked to do.
 #[derive(Debug)]
 pub enum Command {
@@ -119,6 +167,7 @@ pub enum Command {
     Resume(Resume),
     /// From an ingest's supervisor thread; `generation` filters out a stopped ingest's events.
     Ingest {
+        stream: Stream,
         generation: u64,
         event: IngestEvent,
     },
@@ -214,7 +263,81 @@ enum Feed {
 struct PendingUpdate {
     samples: Vec<Sample>,
     zones: Vec<ZoneEvent>,
+    /// The track's class changed to this (a dog/cat vote) since the last update.
+    class: Option<TrackClass>,
     last_flush_ms: Option<i64>,
+}
+
+impl PendingUpdate {
+    fn is_empty(&self) -> bool {
+        self.samples.is_empty() && self.zones.is_empty() && self.class.is_none()
+    }
+}
+
+/// The main stream ingest of a camera and its counters.
+struct MainIngest {
+    /// The main sampler's rates, or why the pass is off (`tileFps` 0, invalid rates).
+    sampler: Result<SamplerConfig, String>,
+    mailbox: Arc<Mailbox>,
+    control: Arc<SamplerControl>,
+    ingest: Option<CameraIngest>,
+    generation: u64,
+    feed: Feed,
+    /// Why the ingest is not wanted now (`None` while it is).
+    blocked: Option<(MainState, Option<String>)>,
+    /// Counters of stopped main ingests.
+    base: StatsSnapshot,
+    tile_passes: u64,
+    crops: u64,
+    inferred: u64,
+    tile_passes_skipped: u64,
+    /// When tile passes are due and which small dog tracks are cropped.
+    small: SmallDog,
+}
+
+impl MainIngest {
+    fn new(settings: &DetectionSettings, wakeup: &Arc<Wakeup>) -> Self {
+        Self {
+            sampler: main_sampler_config(settings),
+            mailbox: Arc::new(Mailbox::with_wakeup(Arc::clone(wakeup))),
+            control: Arc::new(SamplerControl::default()),
+            ingest: None,
+            generation: 0,
+            feed: Feed::Starting,
+            blocked: None,
+            base: StatsSnapshot::default(),
+            tile_passes: 0,
+            crops: 0,
+            inferred: 0,
+            tile_passes_skipped: 0,
+            small: SmallDog::default(),
+        }
+    }
+
+    fn snapshot(&self) -> MainSnapshot {
+        let (state, reason) = self.blocked.clone().unwrap_or_else(|| match &self.feed {
+            Feed::Starting => (MainState::Starting, None),
+            Feed::Analysing => (MainState::Analysing, None),
+            Feed::Error(e) => (MainState::StreamError, Some(e.clone())),
+        });
+        let cur = self
+            .ingest
+            .as_ref()
+            .map(CameraIngest::stats)
+            .unwrap_or_default();
+        MainSnapshot {
+            state,
+            reason,
+            frames_decoded: self.base.frames_decoded + cur.frames_decoded,
+            tile_passes: self.tile_passes,
+            crops: self.crops,
+            inferred: self.inferred,
+            tile_passes_skipped: self.tile_passes_skipped,
+            // The tracker's counters, filled in by the camera.
+            stale_frames: 0,
+            static_masked: 0,
+        }
+    }
 }
 
 struct Cam {
@@ -222,6 +345,7 @@ struct Cam {
     settings: DetectionSettings,
     classes: Vec<ObjectClass>,
     sampler: SamplerConfig,
+    main: MainIngest,
     mailbox: Arc<Mailbox>,
     control: Arc<SamplerControl>,
     ingest: Option<CameraIngest>,
@@ -302,10 +426,12 @@ impl Cam {
             options.tracker,
             filter_settings(&settings),
             pose_of(&config),
-        );
+        )
+        .with_association_group(&ObjectClass::SMALL_ANIMALS);
         Self {
             classes: classes(&settings),
             sampler: sampler_config(&settings),
+            main: MainIngest::new(&settings, wakeup),
             settings,
             mailbox: Arc::new(Mailbox::with_wakeup(Arc::clone(wakeup))),
             control: Arc::new(SamplerControl::default()),
@@ -357,6 +483,11 @@ impl Cam {
             decode_restarts: s.decode_restarts,
             last_frame_ms: s.last_frame_ms.map(ts),
             infer_ms: self.infer_ms.clone(),
+            main: self.config.enabled.then(|| MainSnapshot {
+                stale_frames: self.tracker.stale_frames(),
+                static_masked: u32::try_from(self.tracker.static_masked()).unwrap_or(u32::MAX),
+                ..self.main.snapshot()
+            }),
         }
     }
 
@@ -368,6 +499,32 @@ impl Cam {
             self.infer_ms[self.infer_next] = ms;
         }
         self.infer_next = (self.infer_next + 1) % INFER_WINDOW;
+    }
+
+    /// The detections of the camera's classes as tracker observations.
+    fn observations(&self, detections: &[Detection]) -> Vec<Observation<ObjectClass>> {
+        detections
+            .iter()
+            .filter(|d| self.classes.contains(&d.class))
+            .map(observation)
+            .collect()
+    }
+
+    /// Whether `class` counts as a dog for the active cues and follow crops: with Dog enabled,
+    /// any small animal (the dog/cat vote calls small distant dogs 'cat').
+    fn is_dog(&self, class: ObjectClass) -> bool {
+        self.classes.contains(&ObjectClass::Dog) && ObjectClass::SMALL_ANIMALS.contains(&class)
+    }
+
+    /// The sub sampler's active cue: a confirmed dog track the sub stream can see (any size
+    /// while the main stream is not searched).
+    fn sub_dog_active(&self) -> bool {
+        let main = self.main.ingest.is_some();
+        self.tracker.tracks().any(|t| {
+            self.is_dog(t.class)
+                && t.state != TrackState::Tentative
+                && (!main || t.bbox.h >= SUB_MIN_VISIBLE_H)
+        })
     }
 
     /// Tracker events -> `track.start`, batched `track.update` (at most one per track per
@@ -421,8 +578,12 @@ impl Cam {
                         ts_ms: ts(ts_ms),
                     });
                 }
+                TrackEvent::ClassChanged { track_id, class } => {
+                    self.pending_for(track_id).class = Some(track_class(class));
+                }
                 TrackEvent::Ended {
                     track_id,
+                    class,
                     end_ms,
                     reason,
                     stats,
@@ -430,12 +591,12 @@ impl Cam {
                 } => {
                     if let Some(i) = self.pending.iter().position(|(id, _)| *id == track_id) {
                         let (_, p) = self.pending.swap_remove(i);
-                        if !p.samples.is_empty() || !p.zones.is_empty() {
+                        if !p.is_empty() {
                             outbox.emit(update(track_id, p));
                         }
                     }
                     outbox.emit(DaemonMessage::TrackEnd(track_end(
-                        track_id, end_ms, reason, &stats, &best,
+                        track_id, class, end_ms, reason, &stats, &best,
                     )));
                 }
             }
@@ -444,10 +605,11 @@ impl Cam {
             let due = p
                 .last_flush_ms
                 .is_none_or(|last| now_ts - last >= UPDATE_INTERVAL_MS);
-            if due && (!p.samples.is_empty() || !p.zones.is_empty()) {
+            if due && !p.is_empty() {
                 let batch = PendingUpdate {
                     samples: std::mem::take(&mut p.samples),
                     zones: std::mem::take(&mut p.zones),
+                    class: p.class.take(),
                     last_flush_ms: None,
                 };
                 p.last_flush_ms = Some(now_ts);
@@ -472,12 +634,14 @@ fn update(track_id: Uuid, p: PendingUpdate) -> DaemonMessage {
         track_id,
         samples: p.samples,
         zones: p.zones,
+        class: p.class,
     })
 }
 
 #[allow(clippy::cast_possible_truncation)]
 fn track_end(
     track_id: Uuid,
+    class: ObjectClass,
     end_ms: i64,
     reason: track::EndReason,
     stats: &track::TrackStats,
@@ -485,6 +649,7 @@ fn track_end(
 ) -> TrackEnd {
     TrackEnd {
         track_id,
+        class: track_class(class),
         end_ms: ts(end_ms),
         reason: end_reason(reason),
         stats: TrackStats {
@@ -493,6 +658,11 @@ fn track_end(
             samples: stats.samples,
             stationary_ms: ts(stats.stationary_ms),
             moving_ms: ts(stats.moving_ms),
+            hits: TrackHits {
+                sub: stats.hits_by_source.sub,
+                tile: stats.hits_by_source.tile,
+                crop: stats.hits_by_source.crop,
+            },
         },
         best: BestSample {
             ts_ms: ts(best.ts_ms),
@@ -500,6 +670,72 @@ fn track_end(
             score: best.score as f32,
         },
     }
+}
+
+/// The tile period of `tile_fps` (> 0 while the main ingest runs).
+#[allow(clippy::cast_possible_truncation)] // at most 10 s
+fn tile_period_ms(tile_fps: f32) -> i64 {
+    (1000.0 / f64::from(tile_fps).max(0.1)).round() as i64
+}
+
+/// Runs a main frame's due tile pass and its follow crops, as the governor allows, and feeds
+/// the camera's tracker (tile view, then one crop view per crop).
+fn main_passes(
+    cam: &mut Cam,
+    detector: &mut dyn Detector,
+    passes: &mut Passes,
+    governor: &Governor,
+    outbox: &Outbox,
+    frame: &Frame,
+) -> Result<(), PassError> {
+    let canvas = Rgb24Frame::new(frame.width, frame.height, &frame.data)?;
+    let ts = frame.ts_ms;
+    let dogs = cam.classes.contains(&ObjectClass::Dog);
+    let is_dog = |c| dogs && ObjectClass::SMALL_ANIMALS.contains(&c);
+    let plan = cam.main.small.plan(
+        ts,
+        cam.tracker.tracks(),
+        is_dog,
+        tile_period_ms(cam.settings.tile_fps),
+    );
+    if plan.tile {
+        if governor.allows_tiles() {
+            let detections = passes.tile_pass(detector, &canvas, &cam.classes)?;
+            cam.main.tile_passes += 1;
+            cam.main.inferred += passes.grid.tiles().len() as u64;
+            let observations = cam.observations(&detections);
+            let events = cam.tracker.update_view(ts, &observations, View::tile());
+            cam.emit_events(events, ts, outbox);
+            // A small dog found by this pass is cropped from the next frame on.
+            cam.main.small.refresh(ts, cam.tracker.tracks(), is_dog);
+        } else {
+            cam.main.tile_passes_skipped += 1;
+        }
+    }
+    if plan.crops.is_empty() || !governor.allows_crops() {
+        return Ok(());
+    }
+    let targets: Vec<_> = plan
+        .crops
+        .iter()
+        .map(|&(_, b)| to_detector_box(b))
+        .collect();
+    for crop in passes.planner.plan(&targets) {
+        let detections = passes.detect_rect(detector, &canvas, crop.rect)?;
+        cam.main.crops += 1;
+        cam.main.inferred += 1;
+        let mapped = passes.planner.map_detections(crop.rect, &detections);
+        let observations = cam.observations(&mapped);
+        let ids: Vec<Uuid> = crop.targets.iter().map(|&t| plan.crops[t].0).collect();
+        cam.main.small.crop_result(&ids, !observations.is_empty());
+        let region = to_track_box(crop.rect.to_bbox(passes.canvas()));
+        let events = cam
+            .tracker
+            .update_view(ts, &observations, View::crop(region));
+        cam.emit_events(events, ts, outbox);
+    }
+    cam.main.small.refresh(ts, cam.tracker.tracks(), is_dog);
+    Ok(())
 }
 
 struct Worker {
@@ -512,7 +748,16 @@ struct Worker {
     health: HealthState,
     handle: PipelineHandle,
     next: usize,
+    /// The next camera whose main frame is analysed (round-robin like `next`).
+    next_main: usize,
+    /// Whether main frames go first in the next [`Self::infer_one`].
+    main_turn: bool,
     detect_errors: u64,
+    /// Whether the detector's active execution provider is `CoreML` (gates the main pass).
+    coreml: bool,
+    /// The thread's busy ratio: sheds tile passes, then crops.
+    governor: Governor,
+    passes: Passes,
 }
 
 #[derive(PartialEq, Eq)]
@@ -543,13 +788,20 @@ impl Worker {
             health,
             handle,
             next: 0,
+            next_main: 0,
+            main_turn: false,
             detect_errors: 0,
+            coreml: false,
+            governor: Governor::new(),
+            passes: Passes::new(),
         }
     }
 
     fn run(&mut self, runtime: ConfigUpdate, rx: &Receiver<Command>, wakeup: &Arc<Wakeup>) {
         if let Some(d) = &self.detector {
-            self.health.set_ep(ep_status(&d.info().ep));
+            let info = d.info();
+            self.coreml = info.ep.active == EpActive::Coreml;
+            self.health.set_ep(ep_status(&info.ep));
         }
         self.apply_config(runtime);
         self.publish();
@@ -571,7 +823,12 @@ impl Worker {
                     }
                 }
             }
+            let started = Instant::now();
             let worked = self.infer_one();
+            if worked {
+                self.governor.add_busy(started.elapsed());
+            }
+            self.governor.update(Instant::now());
             if let Some(d) = self.detector.as_mut()
                 && d.poll_ep()
             {
@@ -579,6 +836,7 @@ impl Worker {
                 tracing::info!(active = ?ep.active, coreml = ?ep.coreml, error = ?ep.error, "execution provider changed");
                 self.health.set_ep(ep);
             }
+            self.check_coreml();
             if Instant::now() >= next_publish {
                 self.publish();
                 next_publish = Instant::now() + PUBLISH_EVERY;
@@ -586,6 +844,22 @@ impl Worker {
             if !worked {
                 wakeup.wait(generation, IDLE_WAIT);
             }
+        }
+    }
+
+    /// Re-gates every main ingest when the active execution provider changed (`CoreML` compiles
+    /// in the background and can also fall back to the CPU).
+    fn check_coreml(&mut self) {
+        let coreml = self
+            .detector
+            .as_ref()
+            .is_some_and(|d| d.info().ep.active == EpActive::Coreml);
+        if coreml != self.coreml {
+            self.coreml = coreml;
+            for i in 0..self.cams.len() {
+                self.sync_main(i);
+            }
+            self.publish();
         }
     }
 
@@ -609,6 +883,8 @@ impl Worker {
                 } else {
                     tracing::warn!(camera = %pause.camera_id, "pause for an unknown camera");
                 }
+                // Both ingests have exited; health says so before Node hears `paused`.
+                self.publish();
                 self.outbox.emit(DaemonMessage::Paused(Paused {
                     request_id: pause.request_id,
                     camera_id: pause.camera_id,
@@ -619,7 +895,16 @@ impl Worker {
                     self.set_paused(i, false);
                 }
             }
-            Command::Ingest { generation, event } => self.ingest_event(generation, event),
+            Command::Ingest {
+                stream: Stream::Sub,
+                generation,
+                event,
+            } => self.ingest_event(generation, event),
+            Command::Ingest {
+                stream: Stream::Main,
+                generation,
+                event,
+            } => self.main_event(generation, event),
         }
         self.publish();
         Flow::Continue
@@ -649,6 +934,28 @@ impl Worker {
         self.refresh(i);
     }
 
+    /// A main ingest's state change: shown only in `health.main`, never in the camera's state.
+    fn main_event(&mut self, generation: u64, event: IngestEvent) {
+        let Some(i) = self.cam_index(&event.camera_id) else {
+            return;
+        };
+        let main = &mut self.cams[i].main;
+        if main.generation != generation || main.ingest.is_none() {
+            return;
+        }
+        match event.state {
+            IngestState::Starting => main.feed = Feed::Starting,
+            IngestState::Analysing => main.feed = Feed::Analysing,
+            IngestState::StreamError => {
+                let reason = event.reason.unwrap_or_else(|| "stream error".to_owned());
+                tracing::warn!(camera = %event.camera_id, run = event.run, %reason, "main stream error");
+                main.mailbox.clear();
+                main.feed = Feed::Error(reason);
+            }
+            IngestState::Stopped => {}
+        }
+    }
+
     fn apply_pose(&mut self, pose: &Pose) {
         let Some(i) = self.cam_index(&pose.camera_id) else {
             tracing::debug!(camera = %pose.camera_id, "pose for an unknown camera");
@@ -659,10 +966,15 @@ impl Worker {
         cam.config.pose.preset_id = pose.preset_id;
         cam.config.pose.pose_epoch = pose.pose_epoch;
         let now = now_ms();
-        let events = cam.tracker.set_pose(pose_of(&cam.config), now);
+        // report_pose: a stationary preset change is Node learning the startup preset, not a
+        // move (task #109). `reconfigure` keeps set_pose: a pose that changed while
+        // Node was disconnected may hide a move.
+        let events = cam.tracker.report_pose(pose_of(&cam.config), now);
         cam.emit_events(events, now, &self.outbox);
         if pose.moving {
+            // The main ffmpeg keeps running; the tracker gate drops frames until the head settles.
             cam.mailbox.clear();
+            cam.main.mailbox.clear();
         }
         self.refresh(i);
     }
@@ -748,6 +1060,11 @@ impl Worker {
         let sampler = sampler_config(&settings);
         let restart = cam.ingest.is_some()
             && (cam.config.input_url != config.input_url || cam.sampler != sampler);
+        let main_sampler = main_sampler_config(&settings);
+        let restart_main = cam.main.ingest.is_some()
+            && (cam.config.main_input_url != config.main_input_url
+                || cam.main.sampler != main_sampler);
+        cam.main.sampler = main_sampler;
         if cam.settings != settings {
             cam.tracker.set_filters(filter_settings(&settings));
             cam.classes = classes(&settings);
@@ -763,6 +1080,7 @@ impl Worker {
             cam.emit_events(events, now, &outbox);
             if config.pose.moving {
                 cam.mailbox.clear();
+                cam.main.mailbox.clear();
             }
         }
         if cam.config.enabled && !config.enabled {
@@ -777,22 +1095,134 @@ impl Worker {
         if restart {
             self.stop_ingest(i);
         }
+        if restart_main {
+            self.stop_main(i);
+        }
         self.sync_ingest(i);
         self.refresh(i);
     }
 
-    /// Starts or stops the camera's ffmpeg to match enabled, paused and detector presence.
+    /// Starts or stops the camera's ffmpegs to match enabled, paused and detector presence (and
+    /// the main stream's gates).
     fn sync_ingest(&mut self, i: usize) {
-        let want = {
-            let cam = &self.cams[i];
-            cam.config.enabled && !cam.config.paused && self.detector.is_some()
-        };
+        let want = self.sub_wanted(i);
         let running = self.cams[i].ingest.is_some();
         if want && !running {
             self.start_ingest(i);
         } else if !want && running {
             self.stop_ingest(i);
         }
+        self.sync_main(i);
+    }
+
+    fn sub_wanted(&self, i: usize) -> bool {
+        let cam = &self.cams[i];
+        cam.config.enabled && !cam.config.paused && self.detector.is_some()
+    }
+
+    /// Why the camera's main ingest must not run now, or `None` when it should.
+    fn main_blocked(&self, i: usize) -> Option<(MainState, Option<String>)> {
+        let cam = &self.cams[i];
+        if !self.sub_wanted(i) {
+            let reason = if !cam.config.enabled {
+                "disabled"
+            } else if cam.config.paused {
+                "paused"
+            } else {
+                "no detector"
+            };
+            return Some((MainState::Off, Some(reason.to_owned())));
+        }
+        if let Err(e) = &cam.main.sampler {
+            return Some((MainState::Off, Some(e.clone())));
+        }
+        if cam.config.main_input_url.is_none() {
+            return Some((MainState::Gated, None));
+        }
+        if self.options.main_input.is_none() {
+            return Some((MainState::Off, Some("no main input".to_owned())));
+        }
+        if !self.coreml && !self.options.main_on_cpu {
+            return Some((MainState::CpuEp, None));
+        }
+        None
+    }
+
+    /// Starts or stops the camera's main ffmpeg to match its gates.
+    fn sync_main(&mut self, i: usize) {
+        let blocked = self.main_blocked(i);
+        let running = self.cams[i].main.ingest.is_some();
+        if blocked.is_none() && !running {
+            self.start_main(i);
+        } else if blocked.is_some() && running {
+            self.stop_main(i);
+        }
+        self.cams[i].main.blocked = blocked;
+    }
+
+    fn start_main(&mut self, i: usize) {
+        let Some(factory) = self.options.main_input.clone() else {
+            return;
+        };
+        let Ok(sampler) = self.cams[i].main.sampler.clone() else {
+            return;
+        };
+        let cam = &mut self.cams[i];
+        cam.main.generation += 1;
+        let command = match factory(&cam.config) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!(camera = %cam.config.camera_id, error = %e, "main stream input refused");
+                cam.main.feed = Feed::Error(e);
+                return;
+            }
+        };
+        let generation = cam.main.generation;
+        let handle = self.handle.clone();
+        let sink: EventSink = Arc::new(move |event: IngestEvent| {
+            handle.send(Command::Ingest {
+                stream: Stream::Main,
+                generation,
+                event,
+            });
+        });
+        let config = IngestConfig {
+            camera_id: cam.config.camera_id.clone(),
+            command,
+            sampler,
+            timing: self.options.timing,
+        };
+        cam.main.feed = Feed::Starting;
+        match CameraIngest::start(
+            config,
+            Arc::clone(&cam.main.mailbox),
+            Arc::clone(&cam.main.control),
+            sink,
+        ) {
+            Ok(ingest) => cam.main.ingest = Some(ingest),
+            Err(e) => {
+                tracing::error!(camera = %cam.config.camera_id, error = %e, "starting the main stream ingest failed");
+                cam.main.feed = Feed::Error(format!("ingest start failed: {e}"));
+            }
+        }
+    }
+
+    /// Stops the camera's main ffmpeg; returns once it has exited (the pause contract).
+    fn stop_main(&mut self, i: usize) {
+        let main = &mut self.cams[i].main;
+        main.generation += 1;
+        if let Some(ingest) = main.ingest.take() {
+            let s = ingest.stats();
+            ingest.stop();
+            main.base.frames_decoded += s.frames_decoded;
+            main.base.frames_forwarded += s.frames_forwarded;
+            main.base.decode_restarts += s.decode_restarts;
+            main.base.last_frame_ms = main.base.last_frame_ms.max(s.last_frame_ms);
+        }
+        main.mailbox.clear();
+        main.control.set_dog_active(false, now_ms());
+        main.small.reset();
+        main.feed = Feed::Starting;
     }
 
     fn start_ingest(&mut self, i: usize) {
@@ -810,7 +1240,11 @@ impl Worker {
         let handle = self.handle.clone();
         let sink: EventSink = Arc::new(move |event: IngestEvent| {
             // Non-blocking: std mpsc is unbounded, and notify only takes a short lock.
-            handle.send(Command::Ingest { generation, event });
+            handle.send(Command::Ingest {
+                stream: Stream::Sub,
+                generation,
+                event,
+            });
         });
         let config = IngestConfig {
             camera_id: cam.config.camera_id.clone(),
@@ -882,8 +1316,19 @@ impl Worker {
         cam.reported = Some(next);
     }
 
-    /// Takes one frame (round-robin over cameras) and analyses it. False when none waited.
+    /// Analyses one waiting frame, sub and main in turn so a saturated sub stream cannot starve
+    /// the main frames' bookkeeping; the governor sheds their expensive passes instead. False
+    /// when none waited.
     fn infer_one(&mut self) -> bool {
+        self.main_turn = !self.main_turn;
+        if self.main_turn {
+            return self.infer_main() || self.infer_sub();
+        }
+        self.infer_sub() || self.infer_main()
+    }
+
+    /// Takes one sub frame (round-robin over cameras) and analyses it. False when none waited.
+    fn infer_sub(&mut self) -> bool {
         let n = self.cams.len();
         for k in 0..n {
             let i = (self.next + k) % n;
@@ -897,6 +1342,7 @@ impl Worker {
             }
             let now = now_ms();
             if cam.tracker.accepts_frames(frame.ts_ms)
+                && !cam.tracker.drop_stale(frame.ts_ms)
                 && let Some(detector) = self.detector.as_mut()
             {
                 let started = Instant::now();
@@ -905,12 +1351,14 @@ impl Worker {
                 match result {
                     Ok(detections) => {
                         cam.record_infer(started.elapsed().as_secs_f64() * 1000.0);
-                        let observations: Vec<_> = detections
-                            .iter()
-                            .filter(|d| cam.classes.contains(&d.class))
-                            .map(observation)
-                            .collect();
-                        let events = cam.tracker.update(frame.ts_ms, &observations);
+                        let observations = cam.observations(&detections);
+                        // With the main stream searched, small tracks are not missed by the sub.
+                        let view = if cam.main.ingest.is_some() {
+                            View::sub()
+                        } else {
+                            View::full(Source::Sub)
+                        };
+                        let events = cam.tracker.update_view(frame.ts_ms, &observations, view);
                         cam.emit_events(events, frame.ts_ms, &self.outbox);
                     }
                     Err(e) => {
@@ -921,8 +1369,48 @@ impl Worker {
                     }
                 }
             }
-            cam.control
-                .set_dog_active(cam.tracker.has_confirmed(ObjectClass::Dog), now);
+            cam.control.set_dog_active(cam.sub_dog_active(), now);
+            return true;
+        }
+        false
+    }
+
+    /// Takes one main frame (round-robin over cameras) and runs its tile pass and crops. False
+    /// when none waited.
+    fn infer_main(&mut self) -> bool {
+        let n = self.cams.len();
+        for k in 0..n {
+            let i = (self.next_main + k) % n;
+            let Some(frame) = self.cams[i].main.mailbox.take() else {
+                continue;
+            };
+            self.next_main = (i + 1) % n;
+            let cam = &mut self.cams[i];
+            if cam.main.ingest.is_none()
+                || !cam.tracker.accepts_frames(frame.ts_ms)
+                || cam.tracker.drop_stale(frame.ts_ms)
+            {
+                return true;
+            }
+            let Some(detector) = self.detector.as_deref_mut() else {
+                return true;
+            };
+            if let Err(e) = main_passes(
+                cam,
+                detector,
+                &mut self.passes,
+                &self.governor,
+                &self.outbox,
+                &frame,
+            ) {
+                self.detect_errors += 1;
+                if self.detect_errors.is_power_of_two() {
+                    tracing::warn!(camera = %cam.config.camera_id, error = %e, count = self.detect_errors, "main stream detection failed");
+                }
+            }
+            cam.main
+                .control
+                .set_dog_active(cam.main.small.wants_crop_rate(), now_ms());
             return true;
         }
         false
@@ -933,6 +1421,7 @@ impl Worker {
         for i in 0..self.cams.len() {
             let events = self.cams[i].tracker.end_all(track::EndReason::Shutdown);
             self.cams[i].emit_events(events, now, &self.outbox);
+            self.stop_main(i);
             self.stop_ingest(i);
         }
         self.publish();

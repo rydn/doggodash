@@ -502,6 +502,7 @@ mod tests {
             track_id: Uuid::now_v7(),
             samples: vec![],
             zones: vec![],
+            class: None,
         })
     }
 

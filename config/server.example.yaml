@@ -69,6 +69,15 @@ analytics:
   # Frames analysed per second, normally and while a dog is tracked: 2, 2.5, 5 or 10.
   idle_fps: 5
   active_fps: 10
+  # Small dogs: the daemon also reads each camera's main stream from go2rtc (the recorder's
+  # session, never an extra one; only after the recorder has recorded the main stream for 30 s)
+  # and looks at it in 2x2 tiles tile_fps times a second (0, 0.5, 1 or 2; 0 turns it off),
+  # then follows a small dog with crop_fps crops a second (2, 2.5 or 5). Cameras can override
+  # both in their detection settings. It runs only on CoreML unless main_on_cpu is true.
+  tile_fps: 1
+  crop_fps: 5
+  main_hwaccel: videotoolbox # none (software decode) or videotoolbox
+  main_on_cpu: false
 health:
   offline_after_s: 60
   online_after_s: 30

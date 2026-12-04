@@ -3,11 +3,13 @@ import {
   apiRoutes,
   type CameraDetection,
   type CameraDetectionPatch,
+  CROP_FPS,
   type DetectionClass,
   type DetectionOverrides,
   detectionOverridesSchema,
   type PoseLogEntry,
   type Preset,
+  TILE_FPS,
 } from "@doggodash/shared/api";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -182,11 +184,29 @@ const OVERRIDE_LABELS: Record<OverrideNumber, string> = {
   maxArea: "Largest box (% of frame)",
 };
 
-/** Form state: numbers as typed (empty = use the global setting), areas in percent. */
+const RATE_KEYS = ["tileFps", "cropFps"] as const;
+type RateKey = (typeof RATE_KEYS)[number];
+
+/** The main stream (small-dog) pass rates a camera can pick; the server config is the default. */
+const RATE_CHOICES: Record<RateKey, readonly number[]> = { tileFps: TILE_FPS, cropFps: CROP_FPS };
+
+const RATE_LABELS: Record<RateKey, string> = {
+  tileFps: "Small-dog search (main stream tiles per second)",
+  cropFps: "Small-dog follow (main stream crops per second)",
+};
+
+const rateText = (key: RateKey, fps: number) =>
+  key === "tileFps" && fps === 0 ? "Off" : `${fps} per second`;
+
+/**
+ * Form state: numbers as typed (empty = use the global setting), areas in percent; rates as the
+ * selected option ("" = use the server config's rate).
+ */
 export interface DetectionDraft {
   enabled: boolean;
   classes: DetectionClass[] | null;
   numbers: Record<OverrideNumber, string>;
+  rates: Record<RateKey, string>;
 }
 
 export function detectionDraft(d: CameraDetection): DetectionDraft {
@@ -204,6 +224,10 @@ export function detectionDraft(d: CameraDetection): DetectionDraft {
       minArea: shown("minArea"),
       maxArea: shown("maxArea"),
     },
+    rates: {
+      tileFps: d.overrides.tileFps === undefined ? "" : String(d.overrides.tileFps),
+      cropFps: d.overrides.cropFps === undefined ? "" : String(d.overrides.cropFps),
+    },
   };
 }
 
@@ -217,11 +241,18 @@ export function draftOverrides(draft: DetectionDraft): DetectionOverrides {
     const n = Number(text);
     overrides[key] = isArea(key) && Number.isFinite(n) ? fromPercent(n) : n;
   }
+  for (const key of RATE_KEYS) {
+    if (draft.rates[key] !== "") overrides[key] = Number(draft.rates[key]);
+  }
   return overrides;
 }
 
 const canonical = (o: DetectionOverrides) =>
-  JSON.stringify([o.classes ?? null, ...OVERRIDE_NUMBERS.map((k) => o[k] ?? null)]);
+  JSON.stringify([
+    o.classes ?? null,
+    ...OVERRIDE_NUMBERS.map((k) => o[k] ?? null),
+    ...RATE_KEYS.map((k) => o[k] ?? null),
+  ]);
 
 /** What to PATCH (overrides replace the whole object), or null when nothing changed. */
 export function detectionPatch(
@@ -346,6 +377,32 @@ function DetectionFields({
         ))}
       </div>
       <p className={styles["meta"]}>Leave a value empty to use the global setting.</p>
+      <div className={styles["zoneFields"]}>
+        {RATE_KEYS.map((key) => (
+          <label key={key}>
+            {RATE_LABELS[key]}
+            <select
+              value={draft.rates[key]}
+              onChange={(e) => {
+                const text = e.target.value;
+                setDraft((d) => ({ ...d, rates: { ...d.rates, [key]: text } }));
+              }}
+            >
+              <option value="">Server setting</option>
+              {RATE_CHOICES[key].map((fps) => (
+                <option key={fps} value={String(fps)}>
+                  {rateText(key, fps)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      <p className={styles["meta"]}>
+        The small-dog pass looks for dogs too small for the normal detector in the camera&apos;s
+        full-resolution stream. Off saves the most power; follow only runs while it tracks a small
+        dog.
+      </p>
       {problem && <p className={styles["problem"]}>{problem}</p>}
       <div className={styles["toolbar"]}>
         <button type="submit" className="primary" disabled={!patch || !!problem || save.isPending}>

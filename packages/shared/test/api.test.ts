@@ -171,6 +171,17 @@ const zone = {
   createdMs: T0,
   updatedMs: T0,
 };
+const mainAnalytics = {
+  state: "analysing",
+  reason: null,
+  fpsIn: 5,
+  tilePassesPerS: 1,
+  cropsPerS: 4.8,
+  inferPerS: 5.8,
+  tilePassesSkipped: 2,
+  staleFrames: 0,
+  staticMasked: 1,
+};
 const cameraAnalytics = {
   cameraId: "garden-1",
   enabled: true,
@@ -185,6 +196,7 @@ const cameraAnalytics = {
     inferMsP50: 16.5,
     inferMsP95: 31,
     lastFrameMs: T0,
+    main: mainAnalytics,
   },
   coverageToday: 0.98,
 };
@@ -415,6 +427,7 @@ const FIXTURES: Record<string, Sample[]> = {
     { type: "analytics.status", state: "degraded", detail: "model file missing" },
     { type: "analytics.status", state: "running", detail: null },
     { type: "track.started", cameraId: "garden-1", trackId: 11, class: "dog", startMs: T0 },
+    { type: "track.updated", cameraId: "garden-1", trackId: 11, class: "cat" },
     { type: "track.ended", cameraId: "garden-1", trackId: 11 },
     { type: "track.thumbnail", trackId: 11 },
   ),
@@ -533,7 +546,12 @@ const FIXTURES: Record<string, Sample[]> = {
   zoneParamsSchema: [
     { in: { cameraId: "garden-1", zoneId: "2" }, out: { cameraId: "garden-1", zoneId: 2 } },
   ],
-  detectionOverridesSchema: same({}, { threshold: 0.8, classes: ["dog"] }),
+  detectionOverridesSchema: same(
+    {},
+    { threshold: 0.8, classes: ["dog"] },
+    { tileFps: 0 },
+    { tileFps: 0.5, cropFps: 2.5 },
+  ),
   cameraDetectionSchema: same(
     { cameraId: "garden-1", enabled: true, overrides: {}, updatedMs: null },
     { cameraId: "garden-2", enabled: false, overrides: { minArea: 0.01 }, updatedMs: T0 },
@@ -548,7 +566,15 @@ const FIXTURES: Record<string, Sample[]> = {
     "error",
   ),
   analyticsCameraStateSchema: same("starting", "analysing", "paused", "ptz_moving", "stream_error"),
-  analyticsCameraStatusSchema: same(cameraAnalytics, idleCameraAnalytics),
+  analyticsMainHealthSchema: same(mainAnalytics, {
+    ...mainAnalytics,
+    state: "stream_error",
+    reason: "rtsp 404",
+  }),
+  analyticsCameraStatusSchema: same(cameraAnalytics, idleCameraAnalytics, {
+    ...cameraAnalytics,
+    health: { ...cameraAnalytics.health, main: null },
+  }),
   analyticsStatusSchema: same(
     {
       state: "running",
@@ -788,6 +814,10 @@ describe("API schemas reject bad input", () => {
     rejects(api.cameraDetectionPatchSchema, { overrides: { eventRetentionDays: 5 } });
     rejects(api.cameraDetectionPatchSchema, { overrides: { minScore: 2 } });
     rejects(api.cameraDetectionPatchSchema, { enabled: "yes" });
+    rejects(api.cameraDetectionPatchSchema, { overrides: { tileFps: 3 } });
+    rejects(api.cameraDetectionPatchSchema, { overrides: { cropFps: 0 } });
+    expect(api.TILE_FPS).toContain(api.DEFAULT_TILE_FPS);
+    expect(api.CROP_FPS).toContain(api.DEFAULT_CROP_FPS);
   });
 
   it("validates track queries", () => {

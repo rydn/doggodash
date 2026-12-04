@@ -2,7 +2,8 @@
 //   GET    /health                    -> {ok: true}
 //   GET    /status                    -> cameras, open RTSP sessions, go2rtc consumers, faults, PTZ
 //   GET    /faults                    -> active faults
-//   POST   /faults {camera, kind, seconds}  kind: drop | freeze | refuse  -> 201 {fault}
+//   POST   /faults {camera, kind, seconds, stream?}  kind: drop | freeze | refuse,
+//          stream: main | sub (only that stream; absent: the whole camera)  -> 201 {fault}
 //   DELETE /faults[?camera=&kind=]    -> ends faults now
 //   POST   /ptz/:camera/move {x, y, seconds?} -> moves the head like the Tapo app would (external move)
 // Example: curl -X POST 127.0.0.1:11985/faults -d '{"camera":"fake-1","kind":"drop","seconds":20}'

@@ -9,8 +9,8 @@ import {
   tracks,
   zones,
 } from "@doggodash/db";
-import { analyticsStatusSchema, type ServerEvent } from "@doggodash/shared";
-import { configUpdateSchema } from "@doggodash/shared/daemon";
+import { analyticsStatusSchema, type RecorderState, type ServerEvent } from "@doggodash/shared";
+import { configUpdateSchema, PROTOCOL_VERSION } from "@doggodash/shared/daemon";
 import { asc, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -22,6 +22,7 @@ import {
 } from "../../src/analytics/index.js";
 import { reconcileCameras } from "../../src/cameras/reconcile.js";
 import type { PoseChange } from "../../src/ptz/index.js";
+import { STOPPED_RECORDER } from "../../src/recorder/index.js";
 import type { Services } from "../../src/services.js";
 import { readPidFile } from "../../src/supervisor/pidfiles.js";
 import { tempDir, testServices } from "../helpers.js";
@@ -71,6 +72,19 @@ function fakePtz(services: Services) {
   };
 }
 
+/** RecorderService's analytics side; set() changes a camera's state and emits recorder.state. */
+function fakeRecorder(services: Services) {
+  const states = new Map<string, RecorderState>();
+  return {
+    state: (cameraId: string) => states.get(cameraId) ?? { ...STOPPED_RECORDER },
+    set(cameraId: string, state: RecorderState["state"], stream: RecorderState["stream"]) {
+      const recorder = { ...STOPPED_RECORDER, state, stream };
+      states.set(cameraId, recorder);
+      services.events.emit({ type: "recorder.state", cameraId, recorder });
+    },
+  };
+}
+
 interface Harness {
   dir: string;
   services: Services;
@@ -78,6 +92,7 @@ interface Harness {
   daemon: FakeDaemon;
   spawn: ReturnType<typeof fakeDaemonSpawn>;
   ptz: ReturnType<typeof fakePtz>;
+  recorder: ReturnType<typeof fakeRecorder>;
   events: ServerEvent[];
   binary: string;
   model: string;
@@ -93,6 +108,8 @@ async function harness(
     binary?: boolean;
     model?: boolean;
     enabled?: boolean;
+    /** More lines of the analytics section of the server yaml. */
+    yaml?: string;
     analytics?: AnalyticsOptions;
     daemon?: FakeDaemonOptions;
   } = {},
@@ -115,15 +132,16 @@ async function harness(
   binary: ${binary}
   model: ${model}
   port: ${daemon.port}
-`,
+${options.yaml ?? ""}`,
   });
   reconcileCameras(services.db.db, services.cameras, Date.now());
   const ptz = fakePtz(services);
+  const recorder = fakeRecorder(services);
   const spawn = fakeDaemonSpawn(daemon);
   const events: ServerEvent[] = [];
   services.events.subscribe((event) => events.push(event));
   const analytics = createAnalytics(
-    { ...services, ptz },
+    { ...services, ptz, recorder },
     {
       spawn: spawn.spawn,
       tickMs: 25,
@@ -143,6 +161,7 @@ async function harness(
     daemon,
     spawn,
     ptz,
+    recorder,
     events,
     binary,
     model,
@@ -252,7 +271,10 @@ describe("analytics supervision", () => {
     const [config] = h.daemon.messages("config");
     expect(config).toMatchObject({ type: "config", rev: file.runtime.rev });
     const status = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
-    expect(status.daemon).toMatchObject({ bootId: h.daemon.bootId, protocolVersion: 1 });
+    expect(status.daemon).toMatchObject({
+      bootId: h.daemon.bootId,
+      protocolVersion: PROTOCOL_VERSION,
+    });
     expect(status.model).toEqual({ name: "rfdetr-n", sha256: "a".repeat(64), inputSize: 384 });
     expect(status.cameras[0]).toMatchObject({
       cameraId: "fake-1",
@@ -281,7 +303,7 @@ describe("analytics supervision", () => {
   });
 
   it("reports a protocol mismatch as an error and sends the daemon nothing", async () => {
-    const h = await harness({ daemon: { protocolVersion: 2 } });
+    const h = await harness({ daemon: { protocolVersion: PROTOCOL_VERSION + 1 } });
     await h.analytics.start();
     await waitFor(() => h.analytics.analyticsStatus().state === "error", 3000, "error");
     expect(h.analytics.analyticsStatus().detail).toMatch(/protocol mismatch/);
@@ -532,6 +554,88 @@ describe("analytics config, poses and talk-back", () => {
     expect(analyticsStatusSchema.parse(h.analytics.analyticsStatus()).cameras[1]?.enabled).toBe(
       false,
     );
+  });
+
+  it("opens the main stream gate after the recorder held main, and closes it at once", async () => {
+    const h = await harness({ analytics: { mainGateHoldMs: 200 } });
+    await running(h);
+    const main1 = "rtsp://127.0.0.1:28554/fake-1_main?video";
+    const last = () => h.daemon.messages("config").at(-1);
+    const mainUrls = () => last()?.cameras.map((c) => c.mainInputUrl);
+    await waitFor(() => mainUrls() !== undefined, 3000, "first config");
+    expect(mainUrls()).toEqual([null, null]);
+
+    // Recording on the sub stream (degraded) never opens it.
+    h.recorder.set("fake-2", "degraded", "sub");
+    const t0 = Date.now();
+    h.recorder.set("fake-1", "recording", "main");
+    await waitFor(() => mainUrls()?.[0] === main1, 3000, "gate open");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
+    expect(mainUrls()).toEqual([main1, null]);
+    expect(h.readConfig().runtime.cameras[0]?.mainInputUrl).toBe(main1);
+
+    // Degraded: closed by the recorder.state event itself, without waiting for a tick.
+    h.recorder.set("fake-1", "degraded", "sub");
+    expect(h.readConfig().runtime.cameras[0]?.mainInputUrl).toBeNull();
+    await waitFor(() => mainUrls()?.[0] === null, 3000, "gate closed");
+    // Back on main: the hold starts over.
+    const t1 = Date.now();
+    h.recorder.set("fake-1", "recording", "main");
+    await waitFor(() => mainUrls()?.[0] === main1, 3000, "gate open again");
+    expect(Date.now() - t1).toBeGreaterThanOrEqual(190);
+  });
+
+  it("restarts the main gate hold on recorder flaps seen before the daemon launches", async () => {
+    const h = await harness({
+      binary: false,
+      model: false,
+      analytics: { mainGateHoldMs: 1000, tickMs: 100 },
+    });
+    const realNow = h.services.clock.now;
+    let now = 0;
+    h.services.clock.now = () => now;
+    try {
+      await h.analytics.start();
+      h.recorder.set("fake-1", "recording", "main");
+      await new Promise((r) => setTimeout(r, 250)); // a tick sees it recording since 0
+      now = 500;
+      h.recorder.set("fake-1", "backoff", "main");
+      now = 800;
+      h.recorder.set("fake-1", "recording", "main");
+      mkdirSync(join(h.dir, "bin"), { recursive: true });
+      writeFileSync(h.binary, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      mkdirSync(join(h.dir, "models"), { recursive: true });
+      writeFileSync(h.model, "x");
+      now = 1200; // 1200 ms after the first sighting, but only 400 ms after the last restart
+      await waitFor(() => h.analytics.analyticsStatus().state === "running", 3000, "launched");
+      expect(h.readConfig().runtime.cameras[0]?.mainInputUrl).toBeNull();
+      now = 1900; // the hold has now run out
+      await waitFor(
+        () => h.readConfig().runtime.cameras[0]?.mainInputUrl !== null,
+        3000,
+        "gate open",
+      );
+    } finally {
+      h.services.clock.now = realNow;
+    }
+  });
+
+  it("sends the main stream rates and a camera's tileFps override", async () => {
+    const h = await harness({ yaml: "  tile_fps: 2\n  crop_fps: 2.5\n  main_on_cpu: true\n" });
+    await running(h);
+    const last = () => h.daemon.messages("config").at(-1);
+    await waitFor(() => last() !== undefined, 3000, "first config");
+    expect(last()?.settings).toMatchObject({ tileFps: 2, cropFps: 2.5 });
+    expect(h.readConfig()).toMatchObject({ mainHwaccel: "videotoolbox", mainOnCpu: true });
+
+    h.services.db.db
+      .insert(detectionSettings)
+      .values({ cameraId: "fake-2", enabled: true, overrides: '{"tileFps":0}', updatedMs: 1 })
+      .run();
+    h.analytics.reloadConfig();
+    await waitFor(() => last()?.cameras[1]?.detection !== null, 3000, "override revision");
+    expect(last()?.cameras[0]?.detection).toBeNull();
+    expect(last()?.cameras[1]?.detection).toMatchObject({ tileFps: 0, cropFps: 2.5 });
   });
 
   it("pauses for talk-back until the daemon confirms, and resumes", async () => {

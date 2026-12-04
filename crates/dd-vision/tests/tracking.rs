@@ -1,11 +1,13 @@
 //! Tracking scenarios from the phase 2 test plan: the per-camera tracker driven with
-//! synthetic detections (no model needed) at the idle 5 fps unless stated otherwise.
+//! synthetic detections (no model needed) at the idle 5 fps unless stated otherwise. The
+//! phase 2b ones feed main-stream tile and crop views too.
 
 use std::collections::HashMap;
 
 use dd_vision::track::{
     BBox, CameraTracker, ClassFilter, EndReason, FilterSettings, LifecycleConfig, Observation,
-    Point, Pose, Sample, TrackEvent, TrackState, TrackerConfig, Zone, ZoneKind,
+    Point, Pose, Sample, SourceHits, TrackEvent, TrackState, TrackStats, TrackerConfig, View, Zone,
+    ZoneKind,
 };
 use uuid::Uuid;
 
@@ -33,6 +35,15 @@ fn dog(x: f64, y: f64) -> Observation<Class> {
     observation(Class::Dog, x, y, 0.9)
 }
 
+/// A distant dog, 0.1 of the frame high: under what the substream detector finds.
+fn small_dog(x: f64, y: f64) -> Observation<Class> {
+    Observation {
+        class: Class::Dog,
+        bbox: BBox::new(x, y, 0.06, 0.1),
+        score: 0.9,
+    }
+}
+
 /// x of a dog walking right from 0.1 at 0.15 of the frame width per second (5 fps).
 fn walk_x(frame: i32) -> f64 {
     0.1 + 0.03 * f64::from(frame)
@@ -47,12 +58,32 @@ struct Cam {
 
 impl Cam {
     fn new() -> Self {
-        Self::with(TrackerConfig::default(), Pose::default())
+        Self::with(&TrackerConfig::default(), Pose::default())
     }
 
-    fn with(config: TrackerConfig, pose: Pose) -> Self {
+    /// A camera whose tracker groups dog and cat, as the daemon's does.
+    fn grouped() -> Self {
+        let mut cam = Self::new();
+        cam.tracker = cam
+            .tracker
+            .with_association_group(&[Class::Dog, Class::Cat]);
+        cam
+    }
+
+    /// The final class of every ended track.
+    fn ended_classes(&self) -> Vec<Class> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                TrackEvent::Ended { class, .. } => Some(*class),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn with(config: &TrackerConfig, pose: Pose) -> Self {
         Self {
-            tracker: CameraTracker::new(config, FilterSettings::default(), pose),
+            tracker: CameraTracker::new(*config, FilterSettings::default(), pose),
             now: T0,
             events: Vec::new(),
         }
@@ -68,6 +99,37 @@ impl Cam {
     /// `n` frames without detections.
     fn empty(&mut self, n: usize) -> Vec<TrackEvent<Class>> {
         (0..n).flat_map(|_| self.frame(&[])).collect()
+    }
+
+    /// One frame that saw `view` at the current time; the clock then moves on by `FRAME_MS`.
+    fn view(&mut self, dets: &[Observation<Class>], view: View) -> Vec<TrackEvent<Class>> {
+        let events = self.tracker.update_view(self.now, dets, view);
+        self.now += FRAME_MS;
+        self.record(events)
+    }
+
+    /// `n` frames of `view` without detections.
+    fn empty_view(&mut self, n: usize, view: View) -> Vec<TrackEvent<Class>> {
+        (0..n).flat_map(|_| self.view(&[], view)).collect()
+    }
+
+    /// The state of the live track whose last box starts at `x`.
+    fn state_at(&self, x: f64) -> Option<TrackState> {
+        self.tracker
+            .tracks()
+            .find(|t| (t.bbox.x - x).abs() < 1e-9)
+            .map(|t| t.state)
+    }
+
+    /// The statistics of every ended track.
+    fn stats(&self) -> Vec<TrackStats> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                TrackEvent::Ended { stats, .. } => Some(*stats),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Keep events that come from calls other than `frame`.
@@ -148,21 +210,27 @@ struct Seen {
     last_ts: i64,
     inside: Vec<i64>,
     ended: bool,
+    class: Option<Class>,
 }
 
 /// The protocol relies on this: per track, `Started` first, samples in time order, zone
 /// enters and exits alternating, every zone left before `Ended`, nothing after `Ended`,
-/// and the moving and stationary time adding up to the duration.
+/// the moving and stationary time adding up to the duration, and `Ended` carrying the
+/// class of `Started` or of the latest `ClassChanged` (which must change it).
 fn assert_well_formed(events: &[TrackEvent<Class>]) {
     let mut seen: HashMap<Uuid, Seen> = HashMap::new();
     for event in events {
         let track = seen.entry(event.track_id()).or_default();
         assert!(!track.ended, "event after Ended: {event:?}");
         if let TrackEvent::Started {
-            start_ms, first, ..
+            start_ms,
+            first,
+            class,
+            ..
         } = event
         {
             assert_eq!(track.started, None, "started twice: {event:?}");
+            track.class = Some(*class);
             assert_eq!(first.ts_ms, *start_ms);
             track.started = Some(*start_ms);
             track.last_ts = *start_ms;
@@ -189,10 +257,22 @@ fn assert_well_formed(events: &[TrackEvent<Class>]) {
                 );
                 track.inside.retain(|z| z != zone_id);
             }
-            TrackEvent::Ended { end_ms, stats, .. } => {
+            TrackEvent::ClassChanged { class, .. } => {
+                assert_ne!(track.class, Some(*class), "class unchanged: {event:?}");
+                track.class = Some(*class);
+            }
+            TrackEvent::Ended {
+                end_ms,
+                stats,
+                class,
+                ..
+            } => {
+                assert_eq!(track.class, Some(*class), "ended with another class");
                 assert_eq!(track.inside, Vec::<i64>::new(), "ended inside a zone");
                 assert!(*end_ms >= track.last_ts);
                 assert_eq!(stats.moving_ms + stats.stationary_ms, end_ms - start_ms);
+                let by_source = stats.hits_by_source;
+                assert_eq!(stats.hits, by_source.sub + by_source.tile + by_source.crop);
                 track.ended = true;
             }
             TrackEvent::Started { .. } => unreachable!(),
@@ -453,13 +533,247 @@ fn persistent_class_switch_starts_a_new_track() {
 }
 
 #[test]
+fn grouped_dog_and_cat_detections_make_one_dog_track() {
+    // A small dog the detector calls a cat every third frame (at a lower score).
+    let mut cam = Cam::grouped();
+    for frame in 0..40 {
+        let det = if frame % 3 == 0 {
+            observation(Class::Cat, walk_x(frame), 0.4, 0.7)
+        } else {
+            dog(walk_x(frame), 0.4)
+        };
+        cam.frame(&[det]);
+        assert!(cam.tracker.tracks().count() <= 1, "frame {frame}");
+    }
+    assert_eq!(
+        cam.tracker.tracks().next().map(|t| t.class),
+        Some(Class::Dog)
+    );
+    cam.empty(20);
+    let classes: Vec<Class> = cam.started().iter().map(|s| s.1).collect();
+    assert_eq!(classes, [Class::Dog]);
+    assert_eq!(cam.ended_classes(), [Class::Dog]);
+    assert_eq!(cam.stats()[0].hits, 40);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_genuine_cat_stays_a_cat() {
+    // A cat, now and then scored as a dog.
+    let mut cam = Cam::grouped();
+    for frame in 0..30 {
+        let det = if frame % 4 == 3 {
+            observation(Class::Dog, walk_x(frame), 0.4, 0.6)
+        } else {
+            observation(Class::Cat, walk_x(frame), 0.4, 0.9)
+        };
+        cam.frame(&[det]);
+    }
+    cam.empty(20);
+    let classes: Vec<Class> = cam.started().iter().map(|s| s.1).collect();
+    assert_eq!(classes, [Class::Cat]);
+    assert_eq!(cam.ended_classes(), [Class::Cat]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_class_follows_the_vote_and_end_reports_the_final_class() {
+    // The persistent switch of the ungrouped test above: one track, whose class turns to
+    // cat once the cat scores outweigh the dog ones.
+    let mut cam = Cam::grouped();
+    for frame in 0..15 {
+        cam.frame(&[dog(walk_x(frame), 0.4)]);
+    }
+    for frame in 15..35 {
+        cam.frame(&[observation(Class::Cat, walk_x(frame), 0.4, 0.9)]);
+        let class = cam.tracker.tracks().next().map(|t| t.class);
+        // 15 dog detections at 0.9 lead until the 16th cat one.
+        let expected = if frame < 30 { Class::Dog } else { Class::Cat };
+        assert_eq!(class, Some(expected), "frame {frame}");
+    }
+    let changes: Vec<&TrackEvent<Class>> = cam
+        .events
+        .iter()
+        .filter(|e| matches!(e, TrackEvent::ClassChanged { .. }))
+        .collect();
+    let id = cam.started()[0].0;
+    assert_eq!(
+        changes,
+        [&TrackEvent::ClassChanged {
+            track_id: id,
+            class: Class::Cat
+        }]
+    );
+    cam.empty(20);
+    let classes: Vec<Class> = cam.started().iter().map(|s| s.1).collect();
+    assert_eq!(classes, [Class::Dog]);
+    assert_eq!(cam.ended_classes(), [Class::Cat]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_small_dog_main_stream_votes_outweigh_the_substream_cat() {
+    // The integration case: the substream (5 fps) sees the 0.1-high dog as a cat and confirms
+    // a cat track first; a tile pass (1 fps) then finds the dog. Small substream detections
+    // are unreliable, so the first main-stream detection decides the class.
+    let mut cam = Cam::grouped();
+    let small = |class, x, score| Observation {
+        class,
+        bbox: BBox::new(x, 0.4, 0.06, 0.1),
+        score,
+    };
+    for frame in 0..40 {
+        let x = 0.1 + 0.01 * f64::from(frame);
+        if frame % 5 == 4 {
+            cam.view(&[small(Class::Dog, x, 0.95)], View::tile());
+        } else {
+            cam.view(&[small(Class::Cat, x, 0.75)], View::sub());
+        }
+        assert!(cam.tracker.tracks().count() <= 1, "frame {frame}");
+    }
+    cam.empty(20);
+    let starts = cam.started();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(
+        starts[0].1,
+        Class::Cat,
+        "the substream confirmed it before the tiles"
+    );
+    assert!(cam.events.contains(&TrackEvent::ClassChanged {
+        track_id: starts[0].0,
+        class: Class::Dog
+    }));
+    assert_eq!(cam.ended_classes(), [Class::Dog]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_small_substream_only_track_keeps_its_substream_class() {
+    // Without the main-stream pass the small substream detections are all there is.
+    let mut cam = Cam::grouped();
+    for frame in 0..30 {
+        let class = if frame % 4 == 3 {
+            Class::Dog
+        } else {
+            Class::Cat
+        };
+        cam.view(
+            &[Observation {
+                class,
+                bbox: BBox::new(0.1 + 0.01 * f64::from(frame), 0.4, 0.06, 0.1),
+                score: 0.75,
+            }],
+            View::sub(),
+        );
+    }
+    cam.empty(20);
+    assert_eq!(cam.started().len(), 1);
+    assert_eq!(cam.ended_classes(), [Class::Cat]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_tracker_keeps_people_apart() {
+    let mut cam = Cam::grouped();
+    for frame in 0..15 {
+        cam.frame(&[dog(walk_x(frame), 0.4)]);
+    }
+    for frame in 15..35 {
+        cam.frame(&[observation(Class::Person, walk_x(frame), 0.4, 0.9)]);
+    }
+    cam.empty(20);
+    let classes: Vec<Class> = cam.started().iter().map(|s| s.1).collect();
+    assert_eq!(classes, [Class::Dog, Class::Person]);
+    assert_eq!(cam.ended_classes(), [Class::Dog, Class::Person]);
+    assert_well_formed(&cam.events);
+}
+
+/// The detector boxing one animal at `x` as both a dog and a cat (`IoU` about 0.7).
+fn dog_and_cat(x: f64, dog_score: f64, cat_score: f64) -> [Observation<Class>; 2] {
+    [
+        observation(Class::Dog, x, 0.4, dog_score),
+        observation(Class::Cat, x + 0.02, 0.41, cat_score),
+    ]
+}
+
+#[test]
+fn grouped_simultaneous_dog_and_cat_boxes_make_one_track() {
+    let mut cam = Cam::grouped();
+    for frame in 0..40 {
+        cam.frame(&dog_and_cat(walk_x(frame), 0.75, 0.85));
+        assert!(cam.tracker.tracks().count() <= 1, "frame {frame}");
+    }
+    cam.empty(20);
+    assert_eq!(cam.started().len(), 1, "{:?}", cam.started());
+    // Both boxes vote every frame: 40 x 0.85 cat over 40 x 0.75 dog.
+    assert_eq!(cam.ended_classes(), [Class::Cat]);
+    assert_eq!(cam.stats()[0].hits, 40);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_suppressed_box_still_votes_so_the_dominant_dog_wins() {
+    // Both boxes every frame; the cat box wins NMS on even frames (0.85 over 0.75) and
+    // loses it on odd ones (0.6). Dog 40 x 0.75 = 30 outweighs cat 20 x 0.85 + 20 x 0.6 =
+    // 29; counting only the surviving boxes would give cat 17 over dog 15.
+    let mut cam = Cam::grouped();
+    for frame in 0..40 {
+        let cat = if frame % 2 == 0 { 0.85 } else { 0.6 };
+        cam.frame(&dog_and_cat(walk_x(frame), 0.75, cat));
+        assert!(cam.tracker.tracks().count() <= 1, "frame {frame}");
+    }
+    assert_eq!(
+        cam.tracker.tracks().next().map(|t| t.class),
+        Some(Class::Dog)
+    );
+    cam.empty(20);
+    assert_eq!(cam.started().len(), 1);
+    assert_eq!(cam.ended_classes(), [Class::Dog]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_box_inside_another_class_box_is_one_animal() {
+    // A cat box on the dog's head, well under the IoU threshold but inside the dog box.
+    let mut cam = Cam::grouped();
+    for frame in 0..30 {
+        let x = walk_x(frame);
+        let head = Observation {
+            class: Class::Cat,
+            bbox: BBox::new(x + 0.01, 0.41, 0.05, 0.08),
+            score: 0.8,
+        };
+        cam.frame(&[dog(x, 0.4), head]);
+        assert!(cam.tracker.tracks().count() <= 1, "frame {frame}");
+    }
+    cam.empty(20);
+    assert_eq!(cam.started().len(), 1);
+    assert_eq!(cam.ended_classes(), [Class::Dog]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn grouped_dog_and_cat_side_by_side_stay_two_tracks() {
+    let mut cam = Cam::grouped();
+    for frame in 0..30 {
+        let x = walk_x(frame);
+        cam.frame(&[dog(x, 0.2), observation(Class::Cat, x + 0.05, 0.6, 0.85)]);
+    }
+    cam.empty(20);
+    let mut classes: Vec<Class> = cam.started().iter().map(|s| s.1).collect();
+    classes.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(classes, [Class::Cat, Class::Dog]);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
 fn ptz_move_ends_tracks_and_tracking_restarts_after_settling() {
     let preset_1 = Pose {
         moving: false,
         preset_id: Some(1),
         epoch: 1,
     };
-    let mut cam = Cam::with(TrackerConfig::default(), preset_1);
+    let mut cam = Cam::with(&TrackerConfig::default(), preset_1);
     for _ in 0..5 {
         cam.frame(&[dog(0.3, 0.4)]);
     }
@@ -525,6 +839,64 @@ fn ptz_move_ends_tracks_and_tracking_restarts_after_settling() {
         TrackEvent::Started { track_id, preset_id: Some(2), pose_epoch: 4, .. } if *track_id == second_id
     )));
     assert_eq!(cam.tracker.pose(), preset_2);
+    assert_well_formed(&cam.events);
+}
+
+/// Node learns the startup preset from the PTZ pose log a few seconds after launch and reports
+/// it as a stationary pose: that is not a move (task #109). Tracks keep their ids, frames are
+/// not gated, and the learnt preset's zones apply from then on.
+#[test]
+fn a_learnt_startup_preset_is_not_a_move() {
+    let unknown = Pose {
+        moving: false,
+        preset_id: None,
+        epoch: 0,
+    };
+    let mut cam = Cam::with(&TrackerConfig::default(), unknown);
+    let whole = || rect(0.0, 0.0, 1.0, 1.0);
+    cam.tracker
+        .set_zones(vec![zone(7, Some(3), ZoneKind::Include, whole())]);
+    for _ in 0..5 {
+        cam.frame(&[dog(0.3, 0.4)]);
+    }
+    let [(id, _, _)] = cam.started()[..] else {
+        panic!("one track: {:?}", cam.started());
+    };
+    assert_eq!(cam.zone_events(id), [], "no preset known yet");
+
+    let learnt = Pose {
+        moving: false,
+        preset_id: Some(3),
+        epoch: 1,
+    };
+    let events = cam.tracker.report_pose(learnt, cam.now);
+    cam.record(events);
+    assert_eq!(cam.ended(), []);
+    assert_eq!(cam.tracker.pose(), learnt);
+    assert!(cam.tracker.accepts_frames(cam.now));
+    let relabelled_at = cam.now;
+    for _ in 0..5 {
+        cam.frame(&[dog(0.3, 0.4)]);
+    }
+    assert_eq!(cam.started().len(), 1, "the same track goes on");
+    assert_eq!(cam.zone_events(id), [(true, 7, relabelled_at)]);
+
+    // The same report again, and a new epoch of it, change nothing.
+    assert_eq!(cam.tracker.report_pose(learnt, cam.now), []);
+    let again = Pose { epoch: 2, ..learnt };
+    assert_eq!(cam.tracker.report_pose(again, cam.now), []);
+
+    // A real move still ends the track.
+    let moving = Pose {
+        moving: true,
+        preset_id: None,
+        epoch: 3,
+    };
+    let events = cam.tracker.report_pose(moving, cam.now);
+    cam.record(events);
+    assert_eq!(cam.ended().len(), 1);
+    assert_eq!(cam.ended()[0].1, EndReason::PtzMove);
+    assert!(!cam.tracker.accepts_frames(cam.now));
     assert_well_formed(&cam.events);
 }
 
@@ -621,7 +993,7 @@ fn exclude_mask_drops_detections_for_its_classes_only() {
 #[test]
 fn zones_follow_the_preset_and_off_preset_has_none() {
     let mut cam = Cam::with(
-        TrackerConfig::default(),
+        &TrackerConfig::default(),
         Pose {
             moving: false,
             preset_id: Some(1),
@@ -735,7 +1107,7 @@ fn max_duration_splits_a_long_track_without_a_gap() {
         },
         ..TrackerConfig::default()
     };
-    let mut cam = Cam::with(config, Pose::default());
+    let mut cam = Cam::with(&config, Pose::default());
     cam.tracker.set_zones(vec![zone(
         9,
         None,
@@ -785,5 +1157,374 @@ fn end_all_reports_confirmed_tracks_and_forgets_tentative_ones() {
     cam.record(events);
     assert_eq!(cam.tracker.tracks().count(), 0);
     assert!(!cam.tracker.has_confirmed(Class::Dog));
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn the_sub_view_does_not_lose_a_small_track_and_tiles_do_not_lose_a_large_one() {
+    let mut cam = Cam::new();
+    // A distant dog walks right at 0.05 of the width per second; crops around it find it,
+    // 0.1 high. It has moved enough to confirm on the fifth detection.
+    let walk = |frame: i32| 0.3 + 0.01 * f64::from(frame);
+    let crop_at = |x: f64| View::crop(BBox::new(x - 0.1, 0.2, 0.3, 0.5));
+    for frame in 0..6 {
+        cam.view(&[small_dog(walk(frame), 0.4)], crop_at(walk(frame)));
+        assert_eq!(cam.started().len(), usize::from(frame >= 4));
+    }
+    let [(id, Class::Dog, T0)] = cam.started()[..] else {
+        panic!("one dog from the first crop: {:?}", cam.started());
+    };
+    // Two seconds of substream frames without it: the substream cannot see it.
+    cam.empty_view(10, View::sub());
+    assert_eq!(cam.state_at(walk(5)), Some(TrackState::Confirmed));
+    // A whole-frame tile pass without it: lost.
+    cam.empty_view(1, View::tile());
+    assert_eq!(cam.state_at(walk(5)), Some(TrackState::Lost));
+    // Seen by a tile pass again within 3 s, further along: the same track carries on.
+    cam.view(&[small_dog(walk(17), 0.4)], View::tile());
+    assert_eq!(cam.state_at(walk(17)), Some(TrackState::Confirmed));
+    assert_eq!(cam.started().len(), 1);
+    assert_eq!(cam.ended(), []);
+
+    // A dog half the frame high: a tile pass (which drops such boxes) does not lose it,
+    // a substream frame does.
+    let big = Observation {
+        class: Class::Cat,
+        bbox: BBox::new(0.1, 0.3, 0.3, 0.5),
+        score: 0.9,
+    };
+    for _ in 0..3 {
+        cam.view(&[big], View::sub());
+    }
+    assert_eq!(cam.started().len(), 2);
+    cam.empty_view(1, View::tile());
+    assert_eq!(cam.state_at(0.1), Some(TrackState::Confirmed));
+    cam.empty_view(1, View::sub());
+    assert_eq!(cam.state_at(0.1), Some(TrackState::Lost));
+    assert!(cam.ended().iter().all(|e| e.0 != id));
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn the_crop_view_leaves_tracks_outside_it_alone() {
+    let mut cam = Cam::new();
+    for _ in 0..3 {
+        cam.frame(&[dog(0.1, 0.4), dog(0.7, 0.4)]);
+    }
+    assert_eq!(cam.started().len(), 2);
+    let left = View::crop(BBox::new(0.0, 0.2, 0.4, 0.6));
+    cam.view(&[dog(0.1, 0.4)], left);
+    assert_eq!(cam.state_at(0.1), Some(TrackState::Confirmed));
+    assert_eq!(cam.state_at(0.7), Some(TrackState::Confirmed));
+    // The crop misses the left dog: only that one is lost.
+    cam.view(&[], left);
+    assert_eq!(cam.state_at(0.1), Some(TrackState::Lost));
+    assert_eq!(cam.state_at(0.7), Some(TrackState::Confirmed));
+    assert_eq!(cam.ended(), []);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn the_crop_view_leaves_tracks_it_cannot_contain_alone() {
+    let mut cam = Cam::new();
+    // A person half the frame high, sitting by a small dog: tracked from the substream.
+    let person = Observation {
+        class: Class::Person,
+        bbox: BBox::new(0.3, 0.2, 0.2, 0.5),
+        score: 0.9,
+    };
+    for _ in 0..3 {
+        cam.frame(&[person]);
+    }
+    assert_eq!(cam.started().len(), 1);
+    // A crop around the dog holds the person's centre but is smaller than the person: it
+    // drops the person's box as cut, so it does not lose the person.
+    let crop = View::crop(BBox::new(0.3, 0.3, 0.25, 0.3));
+    cam.empty_view(10, crop);
+    assert_eq!(cam.state_at(0.3), Some(TrackState::Confirmed));
+
+    // A dog whose box an interior crop edge cuts, though its centre is in the crop: not
+    // lost either; a crop holding the whole box loses it.
+    let mut cam = Cam::new();
+    for _ in 0..3 {
+        cam.frame(&[dog(0.1, 0.4)]);
+    }
+    cam.empty_view(5, View::crop(BBox::new(0.15, 0.2, 0.4, 0.6)));
+    assert_eq!(cam.state_at(0.1), Some(TrackState::Confirmed));
+    cam.empty_view(1, View::crop(BBox::new(0.05, 0.2, 0.4, 0.6)));
+    assert_eq!(cam.state_at(0.1), Some(TrackState::Lost));
+    assert_eq!(cam.ended(), []);
+    assert_well_formed(&cam.events);
+}
+
+/// The detector jitters a little around a spot.
+fn jitter(i: i64) -> f64 {
+    if i % 2 == 0 { 0.002 } else { -0.002 }
+}
+
+#[test]
+fn a_static_main_only_track_is_never_reported_and_its_spot_is_masked() {
+    let mut cam = Cam::new();
+    let statue = |i: i64| small_dog(0.5 + jitter(i), 0.5);
+    // Tile passes see a 0.9 "dog" that never moves, for the whole 60 s hold.
+    let mut i = 0;
+    while cam.now - T0 <= 60_000 {
+        cam.view(&[statue(i)], View::tile());
+        i += 1;
+        if cam.now - T0 == 30_000 {
+            let held = cam.tracker.tracks().next().expect("held track");
+            assert_eq!((held.state, held.start_ms), (TrackState::Tentative, T0));
+        }
+    }
+    assert_eq!(cam.tracker.static_masked(), 0);
+    // The next frame drops it and masks its spot; its own detection is already discarded.
+    cam.view(&[statue(i)], View::tile());
+    assert_eq!(cam.tracker.static_masked(), 1);
+    assert_eq!(cam.tracker.tracks().count(), 0);
+    // Tiles and crops there are discarded from now on.
+    let crop = View::crop(BBox::new(0.4, 0.4, 0.3, 0.3));
+    for i in 0..20 {
+        cam.view(&[statue(i)], View::tile());
+        cam.view(&[statue(i)], crop);
+    }
+    assert_eq!(cam.tracker.tracks().count(), 0);
+    assert_eq!(cam.events, []);
+    // The substream is never masked.
+    cam.view(&[statue(0)], View::sub());
+    assert_eq!(cam.tracker.tracks().count(), 1);
+}
+
+#[test]
+fn a_main_only_track_that_moves_confirms_from_its_first_detection() {
+    let mut cam = Cam::new();
+    // Resting for 20 s: held.
+    for i in 0..100 {
+        assert_eq!(
+            cam.view(&[small_dog(0.5 + jitter(i), 0.5)], View::tile()),
+            []
+        );
+    }
+    assert!(!cam.tracker.has_confirmed(Class::Dog));
+    // Then it gets up and walks right, followed by crops.
+    let mut x = 0.5;
+    let mut started = Vec::new();
+    for _ in 0..5 {
+        x += 0.01;
+        let events = cam.view(
+            &[small_dog(x, 0.5)],
+            View::crop(BBox::new(x - 0.1, 0.4, 0.3, 0.3)),
+        );
+        if started.is_empty() {
+            started = events;
+        }
+    }
+    // 0.04 of the width is 0.035 of the diagonal: confirmed on the fourth step.
+    let moved_at = T0 + 103 * FRAME_MS;
+    let [(id, Class::Dog, T0)] = cam.started()[..] else {
+        panic!("one dog from the first detection: {:?}", cam.started());
+    };
+    // The samples it held back come out with Started.
+    let held: Vec<i64> = started
+        .iter()
+        .filter_map(|e| match e {
+            TrackEvent::Sample { sample, .. } => Some(sample.ts_ms),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        held.len() >= 3 && held.iter().all(|&ts| ts < moved_at),
+        "{held:?}"
+    );
+    assert!(
+        cam.samples(id)
+            .iter()
+            .all(|s| s.ts_ms <= moved_at + 4 * FRAME_MS)
+    );
+    assert_eq!(cam.tracker.static_masked(), 0);
+    let events = cam.tracker.end_all(EndReason::Shutdown);
+    cam.record(events);
+    let [stats] = cam.stats()[..] else {
+        panic!("one end: {:?}", cam.ended());
+    };
+    assert_eq!(
+        stats.hits_by_source,
+        SourceHits {
+            sub: 0,
+            tile: 100,
+            crop: 5
+        }
+    );
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn a_track_the_substream_sees_confirms_without_moving_as_in_phase_2() {
+    let mut cam = Cam::new();
+    let resting = small_dog(0.5, 0.5);
+    cam.view(&[resting], View::sub());
+    cam.view(&[resting], View::tile());
+    let events = cam.view(&[resting], View::tile());
+    assert_eq!(
+        started(&events).iter().map(|s| s.2).collect::<Vec<_>>(),
+        [T0]
+    );
+
+    // Tiles alone: a resting dog taller than the substream limit confirms too.
+    let mut cam = Cam::new();
+    let tall = Observation {
+        class: Class::Dog,
+        bbox: BBox::new(0.2, 0.3, 0.1, 0.2),
+        score: 0.9,
+    };
+    for _ in 0..3 {
+        cam.view(&[tall], View::tile());
+    }
+    assert_eq!(cam.started().len(), 1);
+    assert_well_formed(&cam.events);
+}
+
+/// One tile-pass detection at `obs`, then nothing until its tentative track is dropped.
+fn flicker(cam: &mut Cam, obs: Observation<Class>) {
+    cam.view(&[obs], View::tile());
+    cam.empty_view(9, View::tile());
+}
+
+#[test]
+fn three_main_only_drops_at_one_spot_mask_it() {
+    let mut cam = Cam::new();
+    let blip = small_dog(0.3, 0.6);
+    flicker(&mut cam, blip);
+    // Elsewhere, and from the substream: neither counts.
+    flicker(&mut cam, small_dog(0.7, 0.2));
+    cam.view(&[blip], View::sub());
+    cam.empty_view(9, View::sub());
+    flicker(&mut cam, small_dog(0.301, 0.6));
+    assert_eq!(cam.tracker.static_masked(), 0);
+    assert_eq!(cam.tracker.tracks().count(), 0);
+    flicker(&mut cam, blip);
+    assert_eq!(cam.tracker.static_masked(), 1);
+    cam.view(&[blip], View::tile());
+    assert_eq!(cam.tracker.tracks().count(), 0);
+    assert_eq!(cam.events, []);
+}
+
+#[test]
+fn a_confirmed_track_keeps_its_detections_on_a_masked_spot() {
+    let mut cam = Cam::new();
+    // The dog's bed gets masked by blips there.
+    let bed = small_dog(0.3, 0.6);
+    for _ in 0..3 {
+        flicker(&mut cam, bed);
+    }
+    assert_eq!(cam.tracker.static_masked(), 1);
+    // A small dog walks in from the left, seen by tile passes only: confirmed on the way.
+    for i in 0..=10 {
+        cam.view(&[small_dog(0.2 + 0.01 * f64::from(i), 0.6)], View::tile());
+    }
+    assert_eq!(cam.started().len(), 1);
+    // It lies down on the bed for 20 s: every detection there still continues it.
+    for i in 0..100 {
+        cam.view(&[small_dog(0.3 + jitter(i), 0.6)], View::tile());
+    }
+    let [dog] = cam.tracker.tracks().collect::<Vec<_>>()[..] else {
+        panic!("one track");
+    };
+    assert_eq!(dog.state, TrackState::Confirmed);
+    assert_eq!(dog.last_seen_ms, cam.now - FRAME_MS);
+    assert_eq!(cam.ended(), []);
+    // A new track still cannot start there.
+    let events = cam.tracker.end_all(EndReason::Shutdown);
+    cam.record(events);
+    cam.view(&[bed], View::tile());
+    assert_eq!(cam.tracker.tracks().count(), 0);
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn a_ptz_move_clears_the_static_mask() {
+    let preset = |preset_id, epoch| Pose {
+        moving: false,
+        preset_id: Some(preset_id),
+        epoch,
+    };
+    let mut cam = Cam::with(&TrackerConfig::default(), preset(1, 1));
+    let blip = small_dog(0.3, 0.6);
+    for _ in 0..3 {
+        flicker(&mut cam, blip);
+    }
+    assert_eq!(cam.tracker.static_masked(), 1);
+    let moving = Pose {
+        moving: true,
+        preset_id: None,
+        epoch: 2,
+    };
+    cam.tracker.set_pose(moving, cam.now);
+    assert_eq!(cam.tracker.static_masked(), 0);
+    cam.tracker.set_pose(preset(2, 3), cam.now);
+    cam.now += 1_000;
+    cam.view(&[blip], View::tile());
+    assert_eq!(cam.tracker.tracks().count(), 1);
+}
+
+#[test]
+fn track_stats_count_hits_by_source() {
+    let mut cam = Cam::new();
+    let resting = dog(0.3, 0.4);
+    let crop = View::crop(BBox::new(0.2, 0.3, 0.35, 0.4));
+    let views = [View::sub(); 3].into_iter().chain([View::tile(); 2]);
+    for view in views.chain([crop; 4]) {
+        cam.view(&[resting], view);
+    }
+    let events = cam.tracker.end_all(EndReason::Shutdown);
+    cam.record(events);
+    let [stats] = cam.stats()[..] else {
+        panic!("one end: {:?}", cam.ended());
+    };
+    assert_eq!(stats.hits, 9);
+    assert_eq!(
+        stats.hits_by_source,
+        SourceHits {
+            sub: 3,
+            tile: 2,
+            crop: 4
+        }
+    );
+    assert_well_formed(&cam.events);
+}
+
+#[test]
+fn stale_frames_are_dropped_and_late_ones_clamped() {
+    let mut cam = Cam::new();
+    let at = |cam: &mut Cam, ts: i64, dets: &[Observation<Class>], view: View| {
+        let events = cam.tracker.update_view(ts, dets, view);
+        cam.record(events);
+    };
+    for ts in [T0, T0 + 200, T0 + 400] {
+        at(&mut cam, ts, &[dog(0.3, 0.4)], View::sub());
+    }
+    assert_eq!(cam.started().len(), 1);
+    // The main clock lags 250 ms: taken at the newest time instead.
+    let crop = View::crop(BBox::new(0.2, 0.3, 0.35, 0.4));
+    at(&mut cam, T0 + 150, &[dog(0.3, 0.4)], crop);
+    let track = cam.tracker.tracks().next().expect("track");
+    assert_eq!(track.last_seen_ms, T0 + 400);
+    assert_eq!(cam.tracker.stale_frames(), 0);
+    // 350 ms behind: dropped, detections and all.
+    at(&mut cam, T0 + 50, &[dog(0.7, 0.4)], View::tile());
+    assert_eq!(cam.tracker.stale_frames(), 1);
+    assert_eq!(cam.tracker.tracks().count(), 1);
+    assert!(!cam.tracker.drop_stale(T0 + 100));
+    assert!(cam.tracker.drop_stale(T0 + 99));
+    assert_eq!(cam.tracker.stale_frames(), 2);
+    at(&mut cam, T0 + 600, &[dog(0.3, 0.4)], View::sub());
+    assert_eq!(
+        cam.tracker.tracks().next().map(|t| t.last_seen_ms),
+        Some(T0 + 600)
+    );
+    // Once every track has ended, a clock may start anywhere.
+    let events = cam.tracker.end_all(EndReason::Paused);
+    cam.record(events);
+    assert!(!cam.tracker.drop_stale(T0));
+    assert_eq!(cam.ended().len(), 1);
     assert_well_formed(&cam.events);
 }

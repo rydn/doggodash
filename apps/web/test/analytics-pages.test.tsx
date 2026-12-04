@@ -14,7 +14,12 @@ import {
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CameraPage } from "../src/pages/camera/CameraPage.js";
+import {
+  CameraPage,
+  detectionDraft,
+  detectionPatch,
+  draftOverrides,
+} from "../src/pages/camera/CameraPage.js";
 import { ZoneEditor } from "../src/pages/camera/ZoneEditor.js";
 import { HealthPage } from "../src/pages/health/index.js";
 import { SettingsPage } from "../src/pages/settings/index.js";
@@ -335,6 +340,7 @@ describe("ZoneEditor on a camera without PTZ", () => {
     expect(await screen.findByText("Zones apply at any position of this camera.")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Edit Yard" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "New zone" }));
+    expect(screen.getByText(/Ignore areas also apply to the small-dog search/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Porch" } });
     fireEvent.click(screen.getByRole("button", { name: "Create zone" }));
     await waitFor(() => expect(bodyOf(s, "POST", "/api/cameras/fake-1/zones")).toBeDefined());
@@ -347,13 +353,26 @@ describe("ZoneEditor on a camera without PTZ", () => {
 });
 
 describe("CameraPage analytics tab", () => {
+  it("round-trips the small-dog rates through the draft (0 is off, not empty)", () => {
+    const current = detectionFixture({ overrides: { tileFps: 0, cropFps: 5 } });
+    const draft = detectionDraft(current);
+    expect(draft.rates).toEqual({ tileFps: "0", cropFps: "5" });
+    expect(draftOverrides(draft)).toEqual({ tileFps: 0, cropFps: 5 });
+    expect(detectionPatch(current, draft)).toBeNull();
+    const back = { ...draft, rates: { tileFps: "", cropFps: "5" } };
+    expect(detectionPatch(current, back)).toEqual({ overrides: { cropFps: 5 } });
+  });
+
   it("swaps the live player for the zone editor and saves detection settings", async () => {
     const s = stub({
       ...ptzRoutes(),
       "GET /api/cameras/fake-1": { body: camera },
       "GET /api/cameras/fake-1/detection": { body: detectionFixture() },
       "PATCH /api/cameras/fake-1/detection": {
-        body: detectionFixture({ enabled: false, overrides: { minScore: 0.6, minArea: 0.001 } }),
+        body: detectionFixture({
+          enabled: false,
+          overrides: { minScore: 0.6, minArea: 0.001, tileFps: 0, cropFps: 2.5 },
+        }),
       },
       "GET /api/settings": { body: settingsFixture() },
     });
@@ -385,11 +404,29 @@ describe("CameraPage analytics tab", () => {
     fireEvent.change(within(form).getByLabelText("Smallest box (% of frame)"), {
       target: { value: "0.1" },
     });
+    const tiles = within(form).getByLabelText(
+      "Small-dog search (main stream tiles per second)",
+    ) as HTMLSelectElement;
+    expect(tiles.value).toBe("");
+    expect([...tiles.options].map((o) => o.textContent)).toEqual([
+      "Server setting",
+      "Off",
+      "0.5 per second",
+      "1 per second",
+      "2 per second",
+    ]);
+    fireEvent.change(tiles, { target: { value: "0" } });
+    fireEvent.change(
+      within(form).getByLabelText("Small-dog follow (main stream crops per second)"),
+      {
+        target: { value: "2.5" },
+      },
+    );
     fireEvent.click(save);
     await waitFor(() => expect(bodyOf(s, "PATCH", "/api/cameras/fake-1/detection")).toBeDefined());
     expect(bodyOf(s, "PATCH", "/api/cameras/fake-1/detection")).toEqual({
       enabled: false,
-      overrides: { minScore: 0.6, minArea: 0.001 },
+      overrides: { minScore: 0.6, minArea: 0.001, tileFps: 0, cropFps: 2.5 },
     });
     expect(await within(form).findByText("Saved.")).toBeTruthy();
 
@@ -421,13 +458,58 @@ describe("HealthPage analytics card", () => {
     const table = within(card).getByRole("table", { name: "Analytics per camera" });
     const rows = within(table).getAllByRole("row");
     expect(within(rows[1] as HTMLElement).getByText("Front garden")).toBeTruthy();
-    expect(within(rows[1] as HTMLElement).getByText("analysing")).toBeTruthy();
+    // Camera state and main stream pass state.
+    expect(within(rows[1] as HTMLElement).getAllByText("analysing")).toHaveLength(2);
     expect(within(rows[1] as HTMLElement).getByText("10.0 / 5.0 fps")).toBeTruthy();
     expect(within(rows[1] as HTMLElement).getByText("3 / 1")).toBeTruthy();
     expect(within(rows[1] as HTMLElement).getByText("21 ms / 39 ms")).toBeTruthy();
     expect(within(rows[1] as HTMLElement).getByText("87%")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("Back garden")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("paused (talk)")).toBeTruthy();
+    // The main stream (small-dog) pass.
+    expect(
+      within(table).getByRole("columnheader", { name: "Small-dog pass (main stream)" }),
+    ).toBeTruthy();
+    const main = within(rows[1] as HTMLElement);
+    expect(main.getByText("1.0 tiles/s, 4.8 crops/s, 5.8 inferences/s")).toBeTruthy();
+    expect(
+      main.getByText("2 tile passes skipped, 0 stale frames, 1 static object ignored"),
+    ).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("not reported")).toBeTruthy();
+  });
+
+  it("labels a gated or failing main stream pass", async () => {
+    const status = analyticsStatusFixture();
+    const [first] = status.cameras;
+    if (!first?.health?.main) throw new Error("fixture lacks main health");
+    const gated = {
+      ...first,
+      health: { ...first.health, main: { ...first.health.main, state: "gated" as const } },
+    };
+    const failing = {
+      ...first,
+      cameraId: "fake-2",
+      health: {
+        ...first.health,
+        main: { ...first.health.main, state: "stream_error" as const, reason: "rtsp 404" },
+      },
+    };
+    stub({
+      ...base,
+      "GET /api/analytics/status": {
+        body: analyticsStatusFixture({ cameras: [gated, failing] }),
+      },
+    });
+    renderPage(HealthPage);
+    const card = await screen.findByRole("region", { name: "Analytics" });
+    const table = await within(card).findByRole("table", { name: "Analytics per camera" });
+    const rows = within(table).getAllByRole("row");
+    const gatedRow = within(rows[1] as HTMLElement);
+    expect(gatedRow.getByText("waiting for recording")).toBeTruthy();
+    expect(gatedRow.queryByText(/tiles\/s/)).toBeNull();
+    const failingRow = within(rows[2] as HTMLElement);
+    expect(failingRow.getByText("stream error (rtsp 404)").getAttribute("data-tone")).toBe("warn");
+    expect(failingRow.getByText(/tiles\/s/)).toBeTruthy();
   });
 
   it("explains a degraded daemon and survives a missing route", async () => {

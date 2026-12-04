@@ -49,6 +49,7 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
       void client.invalidateQueries({ queryKey: queryKeys.analytics.status() });
       return;
     case "track.started":
+    case "track.updated":
     case "track.ended":
       // The camera's timeline markers, and every event list and detail (a list may filter on
       // any camera, so all of them).

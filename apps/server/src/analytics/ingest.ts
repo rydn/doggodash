@@ -44,7 +44,7 @@ export interface IngestOutcome {
   duplicates: number;
   /** Envelopes that could not be stored even on their own, skipped for good (logged). */
   failed: number;
-  /** track.started / track.ended, to emit now that they are committed. */
+  /** track.started / track.updated / track.ended, to emit now that they are committed. */
   events: ServerEvent[];
   /** New camera.state bodies in order (committed), for coverage and status. */
   cameraStates: CameraStateChange[];
@@ -129,6 +129,7 @@ export function createIngest(deps: IngestDeps): Ingest {
       .select({
         id: tracks.id,
         cameraId: tracks.cameraId,
+        class: tracks.class,
         startMs: tracks.startMs,
         endMs: tracks.endMs,
         endReason: tracks.endReason,
@@ -234,7 +235,7 @@ export function createIngest(deps: IngestDeps): Ingest {
       .run();
   }
 
-  function updateTrack(tx: Tx, body: TrackUpdate): void {
+  function updateTrack(tx: Tx, body: TrackUpdate, acc: Accumulator): void {
     const track = trackByUuid(tx, body.trackId);
     if (!track) {
       log.debug({ trackId: body.trackId }, "track.update for an unknown track skipped");
@@ -257,6 +258,18 @@ export function createIngest(deps: IngestDeps): Ingest {
         .where(eq(tracks.id, track.id))
         .run();
     }
+    // A dog/cat track's class follows the vote of its detections.
+    if (body.class !== null) {
+      tx.update(tracks).set({ class: body.class }).where(eq(tracks.id, track.id)).run();
+      if (body.class !== track.class) {
+        acc.events.push({
+          type: "track.updated",
+          cameraId: track.cameraId,
+          trackId: track.id,
+          class: body.class,
+        });
+      }
+    }
     for (const event of body.zones) applyZoneEvent(tx, track.id, event);
   }
 
@@ -272,6 +285,8 @@ export function createIngest(deps: IngestDeps): Ingest {
     const [x, y, w, h] = body.best.box;
     tx.update(tracks)
       .set({
+        // The final class: dog and cat tracks are classed by vote and may change after start.
+        class: body.class,
         endMs,
         endReason: body.reason,
         lastSeenMs: Math.max(track.lastSeenMs, body.best.tsMs),
@@ -319,7 +334,7 @@ export function createIngest(deps: IngestDeps): Ingest {
         startTrack(tx, body, bootId, acc);
         break;
       case "track.update":
-        updateTrack(tx, body);
+        updateTrack(tx, body, acc);
         break;
       case "track.end":
         endTrack(tx, body, acc);

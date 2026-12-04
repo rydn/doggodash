@@ -11,9 +11,12 @@ import { fileURLToPath } from "node:url";
 import {
   cameraOfStream,
   DEFAULT_PORTS,
+  type DogWalkOptions,
   type FakeCameraSpec,
   type FakePorts,
   fakeCameras,
+  streamKindOf,
+  streamName,
 } from "./cameras.js";
 import { startControlServer } from "./control.js";
 import { type Fault, FaultController } from "./faults.js";
@@ -41,8 +44,11 @@ export interface FakeCameraOptions {
   /** Seconds the fake ONVIF clock is off (default 6 days, like the measured cameras). */
   clockSkewS?: number;
   go2rtcLogLevel?: "trace" | "debug" | "info" | "warn" | "error";
-  /** The dog-walk scene (scenes.ts) with this photo (fixtures.ts), on fake-1 unless `cameras`. */
-  dogWalk?: { image: string; cameras?: string[] };
+  /**
+   * A dog-walk scene (scenes.ts: "dog-walk" by default, or "dog-walk-small") with this photo
+   * (fixtures.ts), on fake-1 unless `cameras`; `heightFraction` resizes the dog.
+   */
+  dogWalk?: DogWalkOptions;
   log?: (line: string) => void;
 }
 
@@ -196,11 +202,13 @@ export async function startFakeCamera(options: FakeCameraOptions = {}): Promise<
 
   const faults = new FaultController({
     cameras: cameras.map((c) => c.id),
-    onChange: (camera, kind, active) => {
-      log(`[fault] ${camera} ${kind} ${active ? "started" : "ended"}`);
+    onChange: (camera, kind, active, stream) => {
+      const what = stream === undefined ? camera : `${camera} ${stream}`;
+      log(`[fault] ${what} ${kind} ${active ? "started" : "ended"}`);
       if (kind === "drop" && active) {
-        const n = proxy?.dropCamera(camera) ?? 0;
-        log(`[fault] ${camera}: cut ${n} RTSP session(s)`);
+        const name = stream === undefined ? undefined : streamName(cameras, camera, stream);
+        const n = proxy?.dropCamera(camera, name) ?? 0;
+        log(`[fault] ${what}: cut ${n} RTSP session(s)`);
       }
     },
   });
@@ -222,13 +230,16 @@ export async function startFakeCamera(options: FakeCameraOptions = {}): Promise<
       port: ports.rtsp,
       upstreamPort: ports.go2rtcRtsp,
       cameraOf: (stream) => cameraOfStream(cameras, stream),
-      admission: (camera) =>
-        faults.isActive(camera, "drop")
+      admission: (camera, stream) => {
+        const kind = streamKindOf(cameras, stream);
+        return faults.isActive(camera, "drop", kind)
           ? "drop"
-          : faults.isActive(camera, "refuse")
+          : faults.isActive(camera, "refuse", kind)
             ? "refuse"
-            : "allow",
-      isFrozen: (camera) => faults.isActive(camera, "freeze"),
+            : "allow";
+      },
+      isFrozen: (camera, stream) =>
+        faults.isActive(camera, "freeze", streamKindOf(cameras, stream)),
       credentials,
       maxSessionsPerCamera: options.maxSessionsPerCamera ?? 0,
       log,

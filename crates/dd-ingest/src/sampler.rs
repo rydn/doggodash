@@ -1,27 +1,32 @@
-//! Sampler: idle and active frame rates over the 10 fps decode.
+//! Sampler: idle and active frame rates over the constant decode rate of the output.
 //!
-//! Every frame is decoded (keyframes are 2.5 s apart), so the rate is chosen after decode: idle
-//! cameras forward `idle_fps` (default 5), and a camera with a confirmed dog track forwards
-//! `active_fps` (default 10) until [`DEFAULT_ACTIVE_HOLD_MS`] after the track ended.
+//! Every frame is decoded (keyframes are 2.5 s apart), so the rate is chosen after decode. On
+//! the sub stream (10 fps decode), idle cameras forward `idle_fps` (default 5), and a camera
+//! with a confirmed dog track forwards `active_fps` (default 10) until
+//! [`DEFAULT_ACTIVE_HOLD_MS`] after the track ended. On the main canvas (5 fps decode), idle is
+//! the tile rate and active the crop rate.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::args::DECODE_FPS;
+use crate::frame::SUB_OUTPUT;
 
 /// How long the active rate holds after the last dog track ended.
 pub const DEFAULT_ACTIVE_HOLD_MS: i64 = 5_000;
 
-/// Rates in thousandths of a frame per second, so 2.5 fps is exact.
-const DECODE_MFPS: u32 = DECODE_FPS * 1000;
+/// Rates are in thousandths of a frame per second (mfps), so 2.5 and 0.5 fps are exact.
+fn decode_mfps(decode_fps: u32) -> u32 {
+    decode_fps.max(1).saturating_mul(1000)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SamplerConfig {
-    /// Forwarded rate without a dog track, in (0, 10]; the design allows 2, 2.5, 5 or 10.
+    /// Forwarded rate without a dog track, in (0, decode fps]; the design allows 2, 2.5, 5 or
+    /// 10 on the sub and 0.5, 1 or 2 (tiles) on the main canvas.
     pub idle_fps: f64,
-    /// Forwarded rate while a dog track is active, in [`idle_fps`, 10].
+    /// Forwarded rate while a dog track is active, in [`idle_fps`, decode fps].
     pub active_fps: f64,
 }
 
@@ -43,8 +48,14 @@ pub struct SamplerConfigError {
 }
 
 impl SamplerConfig {
+    /// Validates the rates against the sub stream's decode rate.
     pub fn validate(&self) -> Result<(), SamplerConfigError> {
-        let max = f64::from(DECODE_FPS);
+        self.validate_for(SUB_OUTPUT.decode_fps)
+    }
+
+    /// Validates the rates against `decode_fps`, the most the sampler can forward.
+    pub fn validate_for(&self, decode_fps: u32) -> Result<(), SamplerConfigError> {
+        let max = f64::from(decode_fps);
         let ok = self.idle_fps > 0.0 && self.idle_fps <= self.active_fps && self.active_fps <= max;
         if ok {
             Ok(())
@@ -52,18 +63,18 @@ impl SamplerConfig {
             Err(SamplerConfigError {
                 idle: self.idle_fps,
                 active: self.active_fps,
-                max: DECODE_FPS,
+                max: decode_fps,
             })
         }
     }
 }
 
-/// fps -> mfps, clamped to [1 mfps, decode rate]; NaN becomes the decode rate.
-fn to_mfps(fps: f64) -> u32 {
+/// fps -> mfps, clamped to [1 mfps, `max_mfps`]; NaN becomes `max_mfps`.
+fn to_mfps(fps: f64, max_mfps: u32) -> u32 {
     if fps.is_nan() {
-        return DECODE_MFPS;
+        return max_mfps;
     }
-    let max = f64::from(DECODE_MFPS);
+    let max = f64::from(max_mfps);
     // In range after the clamp, so the cast cannot truncate or change sign.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let m = (fps * 1000.0).round().clamp(1.0, max) as u32;
@@ -109,9 +120,10 @@ impl SamplerControl {
     }
 }
 
-/// Per-run frame selector of one camera (runs on the reader thread).
+/// Per-run frame selector of one camera output (runs on the reader thread).
 #[derive(Debug, Clone)]
 pub struct Sampler {
+    decode_mfps: u32,
     idle_mfps: u32,
     active_mfps: u32,
     acc: u32,
@@ -119,15 +131,18 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Out-of-range rates are clamped; validate the config first to report them.
-    pub fn new(config: SamplerConfig) -> Self {
-        let idle_mfps = to_mfps(config.idle_fps);
-        let active_mfps = to_mfps(config.active_fps).max(idle_mfps);
+    /// A selector over frames decoded at `decode_fps`. Out-of-range rates are clamped; validate
+    /// the config first to report them.
+    pub fn new(config: SamplerConfig, decode_fps: u32) -> Self {
+        let max = decode_mfps(decode_fps);
+        let idle_mfps = to_mfps(config.idle_fps, max);
+        let active_mfps = to_mfps(config.active_fps, max).max(idle_mfps);
         Self {
+            decode_mfps: max,
             idle_mfps,
             active_mfps,
             // The first frame of a run is always forwarded.
-            acc: DECODE_MFPS - idle_mfps,
+            acc: max - idle_mfps,
             was_active: false,
         }
     }
@@ -135,7 +150,7 @@ impl Sampler {
     /// Whether the next decoded frame is forwarded. Switching to active forwards immediately.
     pub fn forward(&mut self, active: bool) -> bool {
         if active && !self.was_active {
-            self.acc = DECODE_MFPS;
+            self.acc = self.decode_mfps;
         } else {
             self.acc += if active {
                 self.active_mfps
@@ -144,8 +159,8 @@ impl Sampler {
             };
         }
         self.was_active = active;
-        if self.acc >= DECODE_MFPS {
-            self.acc -= DECODE_MFPS;
+        if self.acc >= self.decode_mfps {
+            self.acc -= self.decode_mfps;
             true
         } else {
             false
@@ -157,12 +172,28 @@ impl Sampler {
 mod tests {
     use super::*;
 
+    const SUB_FPS: u32 = SUB_OUTPUT.decode_fps;
+    const MAIN_FPS: u32 = crate::frame::MAIN_CANVAS.decode_fps;
+
     fn pattern(fps: f64, n: usize) -> Vec<bool> {
-        let mut s = Sampler::new(SamplerConfig {
-            idle_fps: fps,
-            active_fps: 10.0,
-        });
+        let mut s = Sampler::new(
+            SamplerConfig {
+                idle_fps: fps,
+                active_fps: 10.0,
+            },
+            SUB_FPS,
+        );
         (0..n).map(|_| s.forward(false)).collect()
+    }
+
+    fn main_sampler(tile_fps: f64, crop_fps: f64) -> Sampler {
+        Sampler::new(
+            SamplerConfig {
+                idle_fps: tile_fps,
+                active_fps: crop_fps,
+            },
+            MAIN_FPS,
+        )
     }
 
     fn count(fps: f64, n: usize) -> usize {
@@ -187,8 +218,44 @@ mod tests {
     }
 
     #[test]
+    fn main_canvas_tile_and_crop_rates() {
+        // Decode 5 fps: tiles at 1 fps are every 5th frame, starting with the first.
+        let mut s = main_sampler(1.0, 5.0);
+        let idle: Vec<bool> = (0..10).map(|_| s.forward(false)).collect();
+        let every_fifth: Vec<bool> = (0..10).map(|n| n % 5 == 0).collect();
+        assert_eq!(idle, every_fifth);
+        // Crops at 5 fps forward every frame.
+        assert!((0..25).all(|_| s.forward(true)));
+        let rate = |tile: f64| {
+            let mut s = main_sampler(tile, 5.0);
+            (0..50).filter(|_| s.forward(false)).count()
+        };
+        // 10 s of decode: 0.5, 1 and 2 fps.
+        assert_eq!((rate(0.5), rate(1.0), rate(2.0)), (5, 10, 20));
+        let mut s = main_sampler(1.0, 2.5);
+        assert_eq!((0..50).filter(|_| s.forward(true)).count(), 25);
+    }
+
+    #[test]
+    fn main_canvas_validation_uses_its_decode_rate() {
+        let crops = |active_fps| SamplerConfig {
+            idle_fps: 1.0,
+            active_fps,
+        };
+        assert!(crops(5.0).validate_for(MAIN_FPS).is_ok());
+        assert!(crops(2.5).validate_for(MAIN_FPS).is_ok());
+        let err = crops(10.0).validate_for(MAIN_FPS).unwrap_err();
+        assert_eq!(err.max, 5);
+        // The sub keeps its 10 fps ceiling.
+        assert!(crops(10.0).validate().is_ok());
+        // Clamped to the decode rate rather than panicking.
+        let mut s = main_sampler(1.0, 10.0);
+        assert_eq!((0..10).filter(|_| s.forward(true)).count(), 10);
+    }
+
+    #[test]
     fn active_forwards_every_frame_and_switches_immediately() {
-        let mut s = Sampler::new(SamplerConfig::default());
+        let mut s = Sampler::new(SamplerConfig::default(), SUB_FPS);
         assert!(s.forward(false));
         // Idle would skip this one; becoming active forwards it.
         assert!(s.forward(true));

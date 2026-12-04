@@ -10,7 +10,7 @@ use clap::Parser;
 use dd_daemon::auth::MIN_TOKEN_LEN;
 use dd_daemon::config::DaemonConfig;
 use dd_daemon::lifecycle::{Daemon, DaemonParts, wait_for_stop};
-use dd_daemon::pipeline::{DetectorSlot, PipelineOptions, rtsp_input};
+use dd_daemon::pipeline::{DetectorSlot, PipelineOptions, rtsp_input, rtsp_main_input};
 use dd_daemon::protocol::{ModelInfo, ModelInput};
 use dd_vision::detector::Detector;
 use dd_vision::rfdetr::{RfDetr, RfDetrConfig};
@@ -82,13 +82,17 @@ async fn run(config: DaemonConfig, token: String, detector: DetectorSlot) -> Exi
             name: config.model_name(),
             sha256: config.model.sha256.clone(),
             input: ModelInput {
-                width: dd_ingest::FRAME_WIDTH,
-                height: dd_ingest::FRAME_HEIGHT,
+                width: dd_ingest::SUB_OUTPUT.width,
+                height: dd_ingest::SUB_OUTPUT.height,
             },
         },
         detector,
         runtime: config.runtime.clone(),
-        pipeline: PipelineOptions::new(rtsp_input(config.ffmpeg.clone(), config.hwaccel)),
+        pipeline: PipelineOptions::new(rtsp_input(config.ffmpeg.clone(), config.hwaccel))
+            .with_main(
+                rtsp_main_input(config.ffmpeg.clone(), config.main_hwaccel),
+                config.main_on_cpu,
+            ),
     };
     let daemon = match Daemon::start(parts).await {
         Ok(d) => d,

@@ -29,6 +29,7 @@ import {
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { enabledCameras, type Go2rtcService } from "../go2rtc/index.js";
 import type { PtzService } from "../ptz/index.js";
+import type { RecorderService } from "../recorder/index.js";
 import type { ScheduledTask } from "../scheduler.js";
 import type { Component, ComponentStatus, Core } from "../services.js";
 import { pidFilePath } from "../supervisor/pidfiles.js";
@@ -45,6 +46,9 @@ import {
   buildRuntimeConfig,
   DAEMON_CONFIG_FILE,
   DAEMON_TOKEN_ENV,
+  MAIN_GATE_HOLD_MS,
+  MAIN_INPUT_QUERY,
+  MainStreamGate,
   runtimeConfigKey,
   SUB_INPUT_QUERY,
   serializeDaemonConfigFile,
@@ -57,6 +61,7 @@ export {
   DAEMON_CONFIG_FILE,
   DAEMON_TOKEN_ENV,
   type DaemonConfigFile,
+  MAIN_GATE_HOLD_MS,
 } from "./daemon-config.js";
 
 /** pauseForTalk waits at most this long for the daemon's `paused` (design-3 s13). */
@@ -75,6 +80,8 @@ export const DAEMON_STOP_TIMEOUT_MS = 8000;
 export interface AnalyticsDeps extends Core {
   go2rtc: Pick<Go2rtcService, "rtspUrl">;
   ptz: Pick<PtzService, "isMoving" | "onPoseChange">;
+  /** Gates the daemon's main stream reader (MainStreamGate). */
+  recorder: Pick<RecorderService, "state">;
 }
 
 /** Test seams; production uses the defaults. */
@@ -86,6 +93,8 @@ export interface AnalyticsOptions {
   tickMs?: number;
   /** WebSocket down this long: daemon_down coverage (default DAEMON_DOWN_AFTER_MS). */
   daemonDownAfterMs?: number;
+  /** Recording on main this long opens the main stream gate (default MAIN_GATE_HOLD_MS). */
+  mainGateHoldMs?: number;
   watchdogIntervalMs?: number;
   backoff?: Partial<BackoffOptions>;
   client?: Pick<
@@ -214,6 +223,7 @@ export function createAnalytics(
   const poses = new Map<string, CameraPose>();
   const paused = new Set<string>();
   const waiters = new Map<string, PauseWaiter>();
+  const mainGate = new MainStreamGate(options.mainGateHoldMs ?? MAIN_GATE_HOLD_MS);
 
   // ---- state ----------------------------------------------------------------------------------
 
@@ -272,7 +282,25 @@ export function createAnalytics(
     return poses.get(cameraId) ?? { moving: false, presetId: null, poseEpoch: 0 };
   }
 
+  /** The camera's main stream URL while its gate is open, else null (updates the gate). */
+  function mainInputUrl(cameraId: string, nowMs: number): string | null {
+    return mainGate.update(cameraId, deps.recorder.state(cameraId), nowMs)
+      ? `${deps.go2rtc.rtspUrl(cameraId, "main")}${MAIN_INPUT_QUERY}`
+      : null;
+  }
+
+  /** True when a camera's main stream gate opened or closed since the last runtime config. */
+  function mainGateChanged(nowMs: number): boolean {
+    let changed = false;
+    for (const cameraId of cameraIds) {
+      const sent = runtime?.cameras.find((cam) => cam.cameraId === cameraId)?.mainInputUrl ?? null;
+      if (mainInputUrl(cameraId, nowMs) !== sent) changed = true;
+    }
+    return changed;
+  }
+
   function buildRuntime(): ConfigUpdate {
+    const now = deps.clock.now();
     const enabled = new Set(enabledCameras(deps).map((cam) => cam.id));
     const detection = new Map(
       deps.db.db
@@ -291,11 +319,14 @@ export function createAnalytics(
       settings: deps.settings.get().analytics,
       idleFps: cfg.idle_fps,
       activeFps: cfg.active_fps,
+      tileFps: cfg.tile_fps,
+      cropFps: cfg.crop_fps,
       cameras: cameraIds.map((cameraId) => {
         const row = detection.get(cameraId);
         return {
           cameraId,
           inputUrl: `${deps.go2rtc.rtspUrl(cameraId, "sub")}${SUB_INPUT_QUERY}`,
+          mainInputUrl: mainInputUrl(cameraId, now),
           cameraEnabled: enabled.has(cameraId),
           detectionEnabled: row?.enabled ?? true,
           overrides: row ? parseOverrides(cameraId, row.overrides) : null,
@@ -610,11 +641,14 @@ export function createAnalytics(
 
   function tick(): void {
     if (!started) return;
+    const now = deps.clock.now();
+    // Checked on every tick (also before the launch, so the hold is already running): a gate
+    // opens here; a recorder.state event closes it at once.
+    const gateChanged = mainGateChanged(now);
     if (!launched) {
       launchIfReady();
       return;
     }
-    const now = deps.clock.now();
     if (client?.ready) {
       if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
         coverage.extend(now);
@@ -635,7 +669,7 @@ export function createAnalytics(
       }
     }
     reconcilePoses();
-    if (now - lastConfigCheckMs >= CONFIG_RECHECK_MS) applyConfig();
+    if (gateChanged || now - lastConfigCheckMs >= CONFIG_RECHECK_MS) applyConfig();
   }
 
   // ---- status -----------------------------------------------------------------------------------
@@ -694,6 +728,7 @@ export function createAnalytics(
                 inferMsP50: health.inferMsP50,
                 inferMsP95: health.inferMsP95,
                 lastFrameMs: health.lastFrameMs,
+                main: health.main,
               }
             : null,
           coverageToday: coverage.fraction(cameraId, dayStart, now, ready ? now : undefined),
@@ -738,9 +773,21 @@ export function createAnalytics(
           );
         }),
         deps.settings.onChange(() => safely("could not apply settings", () => applyConfig())),
-        // Enabling or disabling a camera restarts its recorder (system.updateCamera).
-        deps.events.on("recorder.state", () =>
-          safely("could not apply a camera change", () => applyConfig()),
+        // Enabling or disabling a camera restarts its recorder (system.updateCamera), and the
+        // recorder's state gates the main stream pass (a degraded recorder closes it at once).
+        deps.events.on("recorder.state", (event) =>
+          safely("could not apply a camera change", () => {
+            // The gate follows every flap, also before the daemon launches (applyConfig returns
+            // then): a recorder restarted since the last tick must restart the hold.
+            if (cameraIds.includes(event.cameraId)) {
+              mainGate.update(
+                event.cameraId,
+                deps.recorder.state(event.cameraId),
+                deps.clock.now(),
+              );
+            }
+            applyConfig();
+          }),
         ),
       );
       tickTask = deps.scheduler.every("analytics.tick", options.tickMs ?? ANALYTICS_TICK_MS, tick);

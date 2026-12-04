@@ -24,4 +24,12 @@ minArea: number, maxArea: number,
 /**
  * Analysed frames per second while idle (2, 2.5, 5 or 10) and while a dog track is active.
  */
-idleFps: number, activeFps: number, spoolMaxMb: number, spoolMaxAgeDays: number, };
+idleFps: number, activeFps: number, 
+/**
+ * Main stream 2x2 tile passes per second (0, 0.5, 1 or 2; 0 turns the main pass off).
+ */
+tileFps: number, 
+/**
+ * Main stream crops per second while a small dog track is followed (2, 2.5 or 5).
+ */
+cropFps: number, spoolMaxMb: number, spoolMaxAgeDays: number, };

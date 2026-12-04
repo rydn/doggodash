@@ -50,6 +50,13 @@ export const serverEventSchema = z.discriminatedUnion("type", [
     class: detectionClassSchema,
     startMs: msSchema,
   }),
+  /** A live track's class changed (the dog/cat vote flipped). */
+  z.object({
+    type: z.literal("track.updated"),
+    cameraId: cameraIdSchema,
+    trackId: dbIdSchema,
+    class: detectionClassSchema,
+  }),
   z.object({ type: z.literal("track.ended"), cameraId: cameraIdSchema, trackId: dbIdSchema }),
   z.object({ type: z.literal("track.thumbnail"), trackId: dbIdSchema }),
 ]);

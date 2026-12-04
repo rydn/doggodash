@@ -1,4 +1,4 @@
-//! Decoded rgb24 frame and the single-slot latest-frame mailbox.
+//! Decoded rgb24 frame, the output geometries and the single-slot latest-frame mailbox.
 //!
 //! The reader thread puts every forwarded frame into its camera's mailbox; a newer frame
 //! replaces one the inference thread has not taken yet (counted as dropped), so a slow detector
@@ -10,19 +10,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-/// Width of every decoded frame (the detector input).
-pub const FRAME_WIDTH: u32 = 384;
-/// Height of every decoded frame (the detector input).
-pub const FRAME_HEIGHT: u32 = 384;
-/// Bytes of one packed rgb24 frame.
-pub const FRAME_BYTES: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 3;
+/// What one ffmpeg run emits: `width x height` packed rgb24 frames at a constant `decode_fps`
+/// (the sampler forwards a subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSpec {
+    pub width: u32,
+    pub height: u32,
+    pub decode_fps: u32,
+}
+
+impl OutputSpec {
+    /// Bytes of one packed rgb24 frame.
+    pub const fn frame_bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 3
+    }
+}
+
+/// The sub stream, stretched (bilinear, no letterbox) to the 384x384 detector input at 10 fps,
+/// so normalised boxes map 1:1 back onto the 16:9 frame.
+pub const SUB_OUTPUT: OutputSpec = OutputSpec {
+    width: 384,
+    height: 384,
+    decode_fps: 10,
+};
+
+/// The main stream canvas (2.76 MB per frame) at 5 fps: dd-vision cuts the 2x2 tiles and the
+/// crops that follow small tracks from it.
+pub const MAIN_CANVAS: OutputSpec = OutputSpec {
+    width: 1280,
+    height: 720,
+    decode_fps: 5,
+};
 
 /// One decoded frame, packed rgb24, row-major, `width * height * 3` bytes.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
     /// ffmpeg run of this camera that produced the frame (1 for the first, +1 per restart).
     pub run: u64,
-    /// Frame number within the run, from 0, at the decode rate (10 fps).
+    /// Frame number within the run, from 0, at the decode rate.
     pub frame_num: u64,
     /// Estimated wall-clock capture time, UTC ms.
     pub ts_ms: i64,
@@ -221,6 +246,12 @@ mod tests {
         let w = Wakeup::new();
         let seen = w.generation();
         assert_eq!(w.wait(seen, Duration::from_millis(10)), seen);
+    }
+
+    #[test]
+    fn output_frame_sizes() {
+        assert_eq!(SUB_OUTPUT.frame_bytes(), 442_368);
+        assert_eq!(MAIN_CANVAS.frame_bytes(), 2_764_800);
     }
 
     #[test]

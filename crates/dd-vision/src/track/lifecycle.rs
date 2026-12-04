@@ -12,20 +12,26 @@
 //!   `stationary_iou`, and moving again once its centre leaves the spot by
 //!   `stationary_exit`;
 //! - a track longer than `max_duration_ms` ends and continues under a new id, so rows stay
-//!   bounded.
+//!   bounded;
+//! - a main-only track (never matched to a substream detection, every box under
+//!   `main_only_max_h`) also has to move `main_only_move` of the diagonal from its first
+//!   detection to confirm, so small static false positives of the main-stream tiles are
+//!   never reported. One that meets the score rule without moving is held, tentative, for
+//!   `static_hold_ms` from its first detection: it confirms (with everything it held back)
+//!   once it moves, or is dropped and its spot masked (see `static_mask.rs`).
 
 use std::collections::VecDeque;
 
 use uuid::{NoContext, Timestamp, Uuid};
 
-use super::Observation;
 use super::bytetrack::{Candidate, Role};
-use super::camera::{Pose, TrackView, TrackerConfig};
+use super::camera::{Pose, SUB_MIN_VISIBLE_H, TrackView, TrackerConfig};
 use super::events::{EndReason, Sample, Sampler, StatsAcc, TrackEvent};
 use super::filters::{ClassFilter, ScoreHistory};
 use super::geometry::{BBox, Point};
 use super::kalman::{KalmanConfig, KalmanState};
 use super::zones::{TrackZones, ZoneChange, ZoneSet};
+use super::{Observation, Source};
 
 /// Lifecycle timing, confirmation and stationary rules.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,6 +58,13 @@ pub struct LifecycleConfig {
     pub stationary_iou: f64,
     /// Frame width / height, to measure distances on the diagonal (16:9 substream).
     pub frame_aspect: f64,
+    /// A track never seen by the substream is main-only while every box is under this height.
+    pub main_only_max_h: f64,
+    /// A main-only track confirms only once its centre moved this fraction of the frame
+    /// diagonal from its first detection.
+    pub main_only_move: f64,
+    /// How long a main-only track that meets the score rule waits, tentative, to move.
+    pub static_hold_ms: i64,
 }
 
 impl Default for LifecycleConfig {
@@ -68,6 +81,9 @@ impl Default for LifecycleConfig {
             stationary_exit: 0.04,
             stationary_iou: 0.6,
             frame_aspect: 16.0 / 9.0,
+            main_only_max_h: SUB_MIN_VISIBLE_H,
+            main_only_move: 0.03,
+            static_hold_ms: 60_000,
         }
     }
 }
@@ -161,15 +177,41 @@ pub(crate) struct Track<C> {
     zones: TrackZones,
     sampler: Sampler,
     stats: StatsAcc,
+    /// Source of the latest detection.
+    last_source: Source,
+    /// Centre of the first detection (of the whole track, not of a `MaxDuration` part).
+    origin: Point,
+    /// Never matched to a substream detection, and every box so far under `main_only_max_h`.
+    main_only: bool,
+    /// The centre moved `main_only_move` from the first detection.
+    moved: bool,
+    /// Met the score rule while main-only and unmoved: waits `static_hold_ms` to move.
+    held: bool,
     /// Events not handed out yet: held while tentative, dropped if it never confirms.
     outbox: Vec<TrackEvent<C>>,
+    /// Summed detection scores per class: `class` is the leader (a track of an association
+    /// group, such as dog and cat, takes detections of every class of the group).
+    votes: Vec<Vote<C>>,
+}
+
+/// One class's share of a track's class vote.
+#[derive(Debug, Clone, Copy)]
+struct Vote<C> {
+    class: C,
+    /// Scores of main-stream detections and of substream ones the substream detector sees
+    /// reliably (at least [`SUB_MIN_VISIBLE_H`] high).
+    reliable: f64,
+    /// Scores of substream detections under [`SUB_MIN_VISIBLE_H`]: they only count while the
+    /// track has no reliable detection (the detector confuses small dogs and cats there).
+    small_sub: f64,
 }
 
 impl<C: Copy + Eq> Track<C> {
-    /// A tentative track from its first detection.
+    /// A tentative track from its first detection, from `source`.
     pub(crate) fn new(
         ts_ms: i64,
         obs: &Observation<C>,
+        source: Source,
         pose: Pose,
         config: &TrackerConfig,
         zones: &ZoneSet<C>,
@@ -197,9 +239,16 @@ impl<C: Copy + Eq> Track<C> {
             motion: Stationarity::new(ts_ms, obs.bbox),
             zones: TrackZones::default(),
             sampler: Sampler::new(&first),
-            stats: StatsAcc::new(first),
+            stats: StatsAcc::new(first, source),
+            last_source: source,
+            origin: obs.bbox.center(),
+            main_only: source != Source::Sub && obs.bbox.h < config.lifecycle.main_only_max_h,
+            moved: false,
+            held: false,
             outbox: Vec::new(),
+            votes: Vec::new(),
         };
+        track.vote(obs, source);
         track.observe_zones(zones);
         track
     }
@@ -210,6 +259,32 @@ impl<C: Copy + Eq> Track<C> {
 
     pub(crate) const fn is_stationary(&self) -> bool {
         self.motion.is_stationary()
+    }
+
+    /// The box it was last detected in.
+    pub(crate) const fn last_bbox(&self) -> BBox {
+        self.last.bbox
+    }
+
+    /// Never matched to a substream detection and every box small: only the main-stream
+    /// tiles and crops see it.
+    pub(crate) const fn is_main_only(&self) -> bool {
+        self.main_only
+    }
+
+    /// A main-only track that has not moved yet: it may not confirm.
+    pub(crate) const fn awaits_motion(&self) -> bool {
+        self.is_main_only() && !self.moved
+    }
+
+    /// Held for the whole static hold and never moved: a static false positive.
+    pub(crate) const fn is_static(&self) -> bool {
+        self.held && self.awaits_motion()
+    }
+
+    /// It met the score rule but awaits motion: wait the static hold.
+    pub(crate) const fn hold(&mut self) {
+        self.held = true;
     }
 
     /// How the track takes part in association.
@@ -243,15 +318,24 @@ impl<C: Copy + Eq> Track<C> {
         self.kalman_ts_ms = self.kalman_ts_ms.max(ts_ms);
     }
 
-    /// The track was matched to `obs` in the frame at `ts_ms`.
+    /// The track was matched to `obs`, from `source`, in the frame at `ts_ms`.
     pub(crate) fn hit(
         &mut self,
         ts_ms: i64,
         obs: &Observation<C>,
+        source: Source,
         config: &TrackerConfig,
         zones: &ZoneSet<C>,
     ) {
         config.kalman.update(&mut self.kalman, obs.bbox.to_xyah());
+        let lifecycle = &config.lifecycle;
+        self.main_only &= source != Source::Sub && obs.bbox.h < lifecycle.main_only_max_h;
+        self.moved |= obs
+            .bbox
+            .center()
+            .frame_distance(self.origin, lifecycle.frame_aspect)
+            >= lifecycle.main_only_move;
+        self.last_source = source;
         if self.state == TrackState::Lost {
             self.state = TrackState::Confirmed;
         }
@@ -264,13 +348,65 @@ impl<C: Copy + Eq> Track<C> {
             stationary,
         };
         self.scores.push(obs.score);
+        self.vote(obs, source);
         self.stats
-            .add(sample, ts_ms - self.last.ts_ms, was_stationary);
+            .add(sample, source, ts_ms - self.last.ts_ms, was_stationary);
         self.last = sample;
         if let Some(ready) = self.sampler.offer(sample, &config.samples) {
             self.push_sample(ready);
         }
         self.observe_zones(zones);
+    }
+
+    /// Add `obs`'s score (from `source`) to its class's vote. The class changes only when
+    /// another class's vote overtakes the current one; a confirmed track reports it.
+    pub(crate) fn vote(&mut self, obs: &Observation<C>, source: Source) {
+        let i = self
+            .votes
+            .iter()
+            .position(|v| v.class == obs.class)
+            .unwrap_or_else(|| {
+                self.votes.push(Vote {
+                    class: obs.class,
+                    reliable: 0.0,
+                    small_sub: 0.0,
+                });
+                self.votes.len() - 1
+            });
+        if source == Source::Sub && obs.bbox.h < SUB_MIN_VISIBLE_H {
+            self.votes[i].small_sub += obs.score;
+        } else {
+            self.votes[i].reliable += obs.score;
+        }
+        let any_reliable = self.votes.iter().any(|v| v.reliable > 0.0);
+        let weight = |v: &Vote<C>| {
+            if any_reliable {
+                v.reliable
+            } else {
+                v.small_sub
+            }
+        };
+        let current = self
+            .votes
+            .iter()
+            .find(|v| v.class == self.class)
+            .map_or(0.0, weight);
+        let Some(leader) = self
+            .votes
+            .iter()
+            .max_by(|a, b| weight(a).total_cmp(&weight(b)))
+        else {
+            return;
+        };
+        if weight(leader) > current && leader.class != self.class {
+            self.class = leader.class;
+            if self.state != TrackState::Tentative {
+                self.outbox.push(TrackEvent::ClassChanged {
+                    track_id: self.id,
+                    class: self.class,
+                });
+            }
+        }
     }
 
     /// The track was not matched in this frame.
@@ -283,7 +419,12 @@ impl<C: Copy + Eq> Track<C> {
     /// Whether the track's time is up at `ts_ms`.
     pub(crate) fn expiry(&self, ts_ms: i64, config: &LifecycleConfig) -> Option<Expiry> {
         if self.state == TrackState::Tentative {
-            return (ts_ms - self.start_ms > config.tentative_window_ms).then_some(Expiry::Drop);
+            let window_ms = if self.held {
+                config.static_hold_ms
+            } else {
+                config.tentative_window_ms
+            };
+            return (ts_ms - self.start_ms > window_ms).then_some(Expiry::Drop);
         }
         let max_lost_ms = if self.is_stationary() {
             config.max_lost_stationary_ms
@@ -293,7 +434,8 @@ impl<C: Copy + Eq> Track<C> {
         (ts_ms - self.last_seen_ms() > max_lost_ms).then_some(Expiry::End)
     }
 
-    /// Whether a tentative track meets the median rule.
+    /// Whether a tentative track meets the median rule (a main-only one also has to move:
+    /// see [`Self::awaits_motion`]).
     pub(crate) fn ready_to_confirm(&self, filter: &ClassFilter, min_hits: u32) -> bool {
         self.state == TrackState::Tentative
             && self.stats.hits() >= min_hits
@@ -323,6 +465,7 @@ impl<C: Copy + Eq> Track<C> {
         self.push_zone_changes(changes);
         self.outbox.push(TrackEvent::Ended {
             track_id: self.id,
+            class: self.class,
             end_ms: self.last_seen_ms(),
             reason,
             stats: self.stats.finish(),
@@ -340,7 +483,7 @@ impl<C: Copy + Eq> Track<C> {
         self.start_ms = first.ts_ms;
         self.first = first;
         self.sampler = Sampler::new(&first);
-        self.stats = StatsAcc::new(first);
+        self.stats = StatsAcc::new(first, self.last_source);
         out.push(self.started());
         let changes: Vec<ZoneChange> = self.zones.entries(first.ts_ms).collect();
         self.push_zone_changes(changes);
@@ -362,6 +505,7 @@ impl<C: Copy + Eq> Track<C> {
             state: self.state,
             stationary: self.is_stationary(),
             bbox: self.last.bbox,
+            predicted: self.kalman.bbox(),
             start_ms: self.start_ms,
             last_seen_ms: self.last_seen_ms(),
         }
@@ -507,12 +651,12 @@ mod tests {
             bbox: BBox::new(0.1 + 0.03 * f64::from(i), 0.4, 0.12, 0.2),
             score: 0.9,
         };
-        let mut track = Track::new(0, &at(0), Pose::default(), &config, &zones);
+        let mut track = Track::new(0, &at(0), Source::Sub, Pose::default(), &config, &zones);
         track.state = TrackState::Confirmed;
         for i in 1..10 {
             let ts = i64::from(i) * 200;
             track.predict(ts, &config.kalman);
-            track.hit(ts, &at(i), &config, &zones);
+            track.hit(ts, &at(i), Source::Sub, &config, &zones);
         }
         // Force the flag: a real stationary track would have slowed down first.
         track.motion.stationary = stationary;

@@ -5,6 +5,7 @@
 
 use uuid::Uuid;
 
+use super::Source;
 use super::geometry::BBox;
 
 /// Why a track ended.
@@ -65,10 +66,34 @@ pub struct TrackStats {
     pub samples: u32,
     /// Frames the track was detected in.
     pub hits: u32,
+    /// The same detections by source (they add up to `hits`).
+    pub hits_by_source: SourceHits,
     /// Time spent stationary between the first and the last detection.
     pub stationary_ms: i64,
     /// Time spent moving between the first and the last detection.
     pub moving_ms: i64,
+}
+
+/// Detections of a track per source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SourceHits {
+    /// Substream frames.
+    pub sub: u32,
+    /// Main-stream tile passes.
+    pub tile: u32,
+    /// Main-stream crops.
+    pub crop: u32,
+}
+
+impl SourceHits {
+    fn add(&mut self, source: Source) {
+        let count = match source {
+            Source::Sub => &mut self.sub,
+            Source::Tile => &mut self.tile,
+            Source::Crop => &mut self.crop,
+        };
+        *count = count.saturating_add(1);
+    }
 }
 
 /// What the tracker reports. A track's events always come in order: `Started`, then
@@ -98,9 +123,15 @@ pub enum TrackEvent<C> {
         zone_id: i64,
         ts_ms: i64,
     },
-    /// The track ended; `end_ms` is when it was last seen.
+    /// A confirmed track's class changed: a later class's vote overtook the one `Started` (or
+    /// the previous `ClassChanged`) reported. Only tracks of an association group change.
+    ClassChanged { track_id: Uuid, class: C },
+    /// The track ended; `end_ms` is when it was last seen. `class` is its final class,
+    /// which may differ from the one `Started` reported (see [`super::CameraTracker`]'s
+    /// association groups).
     Ended {
         track_id: Uuid,
+        class: C,
         end_ms: i64,
         reason: EndReason,
         stats: TrackStats,
@@ -117,6 +148,7 @@ impl<C> TrackEvent<C> {
             | Self::Sample { track_id, .. }
             | Self::ZoneEnter { track_id, .. }
             | Self::ZoneExit { track_id, .. }
+            | Self::ClassChanged { track_id, .. }
             | Self::Ended { track_id, .. } => *track_id,
         }
     }
@@ -200,6 +232,7 @@ const SCORE_BINS: usize = 101;
 pub(crate) struct StatsAcc {
     histogram: [u32; SCORE_BINS],
     hits: u32,
+    by_source: SourceHits,
     samples: u32,
     best: Sample,
     stationary_ms: i64,
@@ -207,13 +240,16 @@ pub(crate) struct StatsAcc {
 }
 
 impl StatsAcc {
-    /// Statistics of a track whose first detection (and first sample) is `first`.
-    pub(crate) fn new(first: Sample) -> Self {
+    /// Statistics of a track whose first detection (and first sample) is `first`, from `source`.
+    pub(crate) fn new(first: Sample, source: Source) -> Self {
         let mut histogram = [0; SCORE_BINS];
         histogram[score_bin(first.score)] = 1;
+        let mut by_source = SourceHits::default();
+        by_source.add(source);
         Self {
             histogram,
             hits: 1,
+            by_source,
             samples: 1,
             best: first,
             stationary_ms: 0,
@@ -221,10 +257,17 @@ impl StatsAcc {
         }
     }
 
-    /// One more detection, `elapsed_ms` after the previous one, during which the track was
-    /// stationary or not.
-    pub(crate) fn add(&mut self, sample: Sample, elapsed_ms: i64, was_stationary: bool) {
+    /// One more detection from `source`, `elapsed_ms` after the previous one, during which
+    /// the track was stationary or not.
+    pub(crate) fn add(
+        &mut self,
+        sample: Sample,
+        source: Source,
+        elapsed_ms: i64,
+        was_stationary: bool,
+    ) {
         self.hits = self.hits.saturating_add(1);
+        self.by_source.add(source);
         let bin = &mut self.histogram[score_bin(sample.score)];
         *bin = bin.saturating_add(1);
         if sample.score > self.best.score {
@@ -257,6 +300,7 @@ impl StatsAcc {
             median_score: self.median(),
             samples: self.samples,
             hits: self.hits,
+            hits_by_source: self.by_source,
             stationary_ms: self.stationary_ms,
             moving_ms: self.moving_ms,
         }
@@ -366,13 +410,21 @@ mod tests {
 
     #[test]
     fn stats_track_median_best_and_time_split() {
-        let mut stats = StatsAcc::new(sample(0, 0.5, false));
-        stats.add(sample(1_000, 0.9, false), 1_000, false);
-        stats.add(sample(3_000, 0.7, true), 2_000, false);
-        stats.add(sample(13_000, 0.6, true), 10_000, true);
+        let mut stats = StatsAcc::new(sample(0, 0.5, false), Source::Sub);
+        stats.add(sample(1_000, 0.9, false), Source::Tile, 1_000, false);
+        stats.add(sample(3_000, 0.7, true), Source::Crop, 2_000, false);
+        stats.add(sample(13_000, 0.6, true), Source::Crop, 10_000, true);
         stats.sampled();
         let s = stats.finish();
         assert_eq!((s.hits, s.samples), (4, 2));
+        assert_eq!(
+            s.hits_by_source,
+            SourceHits {
+                sub: 1,
+                tile: 1,
+                crop: 2
+            }
+        );
         assert!((s.max_score - 0.9).abs() < 1e-12);
         assert_eq!(stats.best().ts_ms, 1_000);
         // Scores 0.5, 0.6, 0.7, 0.9: median 0.65.

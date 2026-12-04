@@ -26,6 +26,10 @@ impl ObjectClass {
     /// Every class, in COCO id order. Also the default class list of the detector.
     pub const ALL: [Self; 4] = [Self::Person, Self::Bird, Self::Cat, Self::Dog];
 
+    /// The classes the detector confuses on small, distant animals: the tracker associates
+    /// them as one group and classes each track by the score-weighted vote of its detections.
+    pub const SMALL_ANIMALS: [Self; 2] = [Self::Dog, Self::Cat];
+
     /// The COCO category id, which is also the column of RF-DETR's `labels` output.
     pub const fn coco_id(self) -> usize {
         match self {

@@ -1,18 +1,25 @@
 //! ffmpeg argument builder for one camera input (no credentials ever reach argv).
 //!
-//! Every camera is decoded to 384x384 rgb24 at a constant 10 fps: the stretch (bilinear, no
-//! letterbox) is the detector's input contract, so normalised boxes map 1:1 back onto the 16:9
-//! frame. Rate control happens after decode, in the sampler.
+//! Each command decodes to one [`OutputSpec`] of packed rgb24 at a constant rate:
+//! - the sub stream to 384x384 at 10 fps ([`ffmpeg_command`]); the stretch (bilinear, no
+//!   letterbox) is the detector's input contract, so normalised boxes map 1:1 back onto the
+//!   16:9 frame;
+//! - the main stream to the 1280x720 canvas at 5 fps ([`main_canvas_command`]), which the
+//!   daemon cuts into tiles and crops.
+//!
+//! With `videotoolbox` the main stream stays on the GPU through the scale
+//! ([`main_canvas_command`]); the command then carries the software-scale chain as its
+//! [`CommandSpec::fallback_args`], which the supervisor switches to once when the GPU chain
+//! fails to start (no `scale_vt` in this ffmpeg, or frames that `VideoToolbox` cannot decode).
+//!
+//! Rate control happens after decode, in the sampler.
 
 use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::frame::{FRAME_HEIGHT, FRAME_WIDTH};
-
-/// Frames per second ffmpeg emits for every camera (the sampler forwards a subset).
-pub const DECODE_FPS: u32 = 10;
+use crate::frame::{MAIN_CANVAS, OutputSpec, SUB_OUTPUT};
 
 /// RTSP socket I/O timeout in microseconds (ffmpeg 8's rtsp demuxer `-timeout`), the same as
 /// the recorder: shorter than a typical Wi-Fi blip, so "Failed reading RTSP data" is logged
@@ -20,7 +27,8 @@ pub const DECODE_FPS: u32 = 10;
 pub const RTSP_IO_TIMEOUT_US: u64 = 5_000_000;
 
 /// Decoder choice. Software decode of a 640x360 H.264 sub stream costs 2-3 % of one core;
-/// `videotoolbox` exists so the soak can compare.
+/// `videotoolbox` exists so the soak can compare, and is the main stream's default (set by the
+/// daemon config, not here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HwAccel {
@@ -75,11 +83,18 @@ pub enum ArgsError {
     CredentialsInUrl,
 }
 
-/// A program and its arguments; the supervisor spawns exactly this.
+/// A program and its arguments; the supervisor spawns exactly this and reads frames of
+/// `output` from its stdout.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CommandSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Geometry and rate of the frames the command writes.
+    pub output: OutputSpec,
+    /// Arguments of an equivalent command without the GPU scale chain, for the supervisor to
+    /// use instead once the primary one fails to start with a filter or hwaccel error. Same
+    /// program and output.
+    pub fallback_args: Option<Vec<String>>,
 }
 
 impl fmt::Debug for CommandSpec {
@@ -88,20 +103,92 @@ impl fmt::Debug for CommandSpec {
         f.debug_struct("CommandSpec")
             .field("program", &self.program)
             .field("args", &args)
+            .field("output", &self.output)
+            .field(
+                "fallback_args",
+                &self
+                    .fallback_args
+                    .as_ref()
+                    .map(|a| a.iter().map(|a| redact_url(a)).collect::<Vec<_>>()),
+            )
             .finish()
     }
 }
 
-/// The video filter: constant 10 fps, stretched to the model input, packed rgb24.
-pub fn video_filter() -> String {
-    format!("fps={DECODE_FPS},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=bilinear,format=rgb24")
+/// The video filter: constant rate first (so frames are dropped before the scale), stretched
+/// to the output size, packed rgb24.
+pub fn video_filter(output: OutputSpec) -> String {
+    let OutputSpec {
+        width,
+        height,
+        decode_fps,
+    } = output;
+    format!("fps={decode_fps},scale={width}:{height}:flags=bilinear,format=rgb24")
 }
 
-/// The ffmpeg command of one camera:
+/// The GPU video filter for frames decoded by `VideoToolbox` into GPU surfaces
+/// (`-hwaccel_output_format videotoolbox_vld`): constant rate first, `scale_vt` on the GPU,
+/// then only the scaled NV12 frame is downloaded and converted to packed rgb24 on the CPU.
+/// Verified with ffmpeg 8.0.1 on Apple Silicon: same 1280x720 rgb24 as [`video_filter`] (mean
+/// absolute difference about 1 level per channel on testsrc2).
+pub fn video_filter_vt(output: OutputSpec) -> String {
+    let OutputSpec {
+        width,
+        height,
+        decode_fps,
+    } = output;
+    format!("fps={decode_fps},scale_vt=w={width}:h={height},hwdownload,format=nv12,format=rgb24")
+}
+
+/// The sub stream command of one camera ([`SUB_OUTPUT`]):
 /// `ffmpeg -hide_banner -nostdin -nostats -loglevel warning -rtsp_transport tcp -timeout 5000000
-/// -i <url> -an -sn -dn -vf fps=10,scale=384:384:flags=bilinear,format=rgb24 -f rawvideo
-/// -pix_fmt rgb24 pipe:1`.
+/// -use_wallclock_as_timestamps 1 -i <url> -an -sn -dn
+/// -vf fps=10,scale=384:384:flags=bilinear,format=rgb24 -f rawvideo -pix_fmt rgb24 pipe:1`.
 pub fn ffmpeg_command(program: impl Into<PathBuf>, input: &Input, hwaccel: HwAccel) -> CommandSpec {
+    output_command(program, input, hwaccel, SUB_OUTPUT)
+}
+
+/// The main stream command of one camera ([`MAIN_CANVAS`]): as [`ffmpeg_command`] with
+/// `-vf fps=5,scale=1280:720:flags=bilinear,format=rgb24`. The input is the go2rtc loopback
+/// `<cam>_main?video`, which rides on the recorder's producer (no extra camera session).
+///
+/// With [`HwAccel::VideoToolbox`] on an RTSP input the frames stay on the GPU until scaled
+/// (`-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld` and [`video_filter_vt`]),
+/// so the CPU never touches the 2K frame (task #109); the software-scale command is the
+/// fallback.
+pub fn main_canvas_command(
+    program: impl Into<PathBuf>,
+    input: &Input,
+    hwaccel: HwAccel,
+) -> CommandSpec {
+    let mut cmd = output_command(program, input, hwaccel, MAIN_CANVAS);
+    if hwaccel == HwAccel::VideoToolbox && matches!(input, Input::Rtsp(_)) {
+        let software = cmd.args.clone();
+        let mut gpu = Vec::with_capacity(software.len() + 2);
+        let mut it = software.iter();
+        while let Some(a) = it.next() {
+            gpu.push(a.clone());
+            if a == "-hwaccel" {
+                gpu.extend(it.next().cloned());
+                gpu.extend(["-hwaccel_output_format".into(), "videotoolbox_vld".into()]);
+            } else if a == "-vf" {
+                it.next();
+                gpu.push(video_filter_vt(MAIN_CANVAS));
+            }
+        }
+        cmd.args = gpu;
+        cmd.fallback_args = Some(software);
+    }
+    cmd
+}
+
+/// The command that decodes `input` to `output`.
+pub fn output_command(
+    program: impl Into<PathBuf>,
+    input: &Input,
+    hwaccel: HwAccel,
+    output: OutputSpec,
+) -> CommandSpec {
     let mut args: Vec<String> = [
         "-hide_banner",
         "-nostdin",
@@ -115,6 +202,11 @@ pub fn ffmpeg_command(program: impl Into<PathBuf>, input: &Input, hwaccel: HwAcc
         Input::Rtsp(url) => {
             args.extend(["-rtsp_transport".into(), "tcp".into()]);
             args.extend(["-timeout".into(), RTSP_IO_TIMEOUT_US.to_string()]);
+            // Arrival-time PTS: when go2rtc reopens the source under this session (another
+            // consumer wants audio, or a short camera blip), the source PTS jumps by hours and
+            // the fps filter would fill the jump with duplicates (task #97). The cameras send no
+            // B-frames, so arrival order is presentation order.
+            args.extend(["-use_wallclock_as_timestamps".into(), "1".into()]);
             if hwaccel == HwAccel::VideoToolbox {
                 args.extend(["-hwaccel".into(), "videotoolbox".into()]);
             }
@@ -126,11 +218,13 @@ pub fn ffmpeg_command(program: impl Into<PathBuf>, input: &Input, hwaccel: HwAcc
         }
     }
     args.extend(["-an", "-sn", "-dn", "-vf"].map(String::from));
-    args.push(video_filter());
+    args.push(video_filter(output));
     args.extend(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"].map(String::from));
     CommandSpec {
         program: program.into(),
         args,
+        output,
+        fallback_args: None,
     }
 }
 
@@ -166,9 +260,71 @@ mod tests {
         assert_eq!(
             cmd.args.join(" "),
             "-hide_banner -nostdin -nostats -loglevel warning -rtsp_transport tcp -timeout 5000000 \
-             -i rtsp://127.0.0.1:8554/garden_sub?video -an -sn -dn \
+             -use_wallclock_as_timestamps 1 -i rtsp://127.0.0.1:8554/garden_sub?video -an -sn -dn \
              -vf fps=10,scale=384:384:flags=bilinear,format=rgb24 -f rawvideo -pix_fmt rgb24 pipe:1"
         );
+    }
+
+    #[test]
+    fn main_canvas_args_match_the_design() {
+        let input = Input::rtsp("rtsp://127.0.0.1:8554/garden_main?video").unwrap();
+        let cmd = main_canvas_command("ffmpeg", &input, HwAccel::VideoToolbox);
+        assert_eq!(cmd.output, MAIN_CANVAS);
+        assert_eq!(
+            cmd.args.join(" "),
+            "-hide_banner -nostdin -nostats -loglevel warning -rtsp_transport tcp -timeout 5000000 \
+             -use_wallclock_as_timestamps 1 -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld \
+             -i rtsp://127.0.0.1:8554/garden_main?video -an -sn -dn \
+             -vf fps=5,scale_vt=w=1280:h=720,hwdownload,format=nv12,format=rgb24 \
+             -f rawvideo -pix_fmt rgb24 pipe:1"
+        );
+        // The fallback is the software-scale chain (VideoToolbox decode to system memory).
+        assert_eq!(
+            cmd.fallback_args.as_ref().unwrap().join(" "),
+            "-hide_banner -nostdin -nostats -loglevel warning -rtsp_transport tcp -timeout 5000000 \
+             -use_wallclock_as_timestamps 1 -hwaccel videotoolbox -i rtsp://127.0.0.1:8554/garden_main?video -an -sn -dn \
+             -vf fps=5,scale=1280:720:flags=bilinear,format=rgb24 -f rawvideo -pix_fmt rgb24 pipe:1"
+        );
+        let at = |a: &str| cmd.args.iter().position(|x| x == a).unwrap();
+        assert!(at("-hwaccel") < at("-i"));
+        assert!(at("-hwaccel_output_format") < at("-i"));
+        // An input option: it must precede -i.
+        assert_eq!(cmd.args[at("-use_wallclock_as_timestamps") + 1], "1");
+        assert!(at("-use_wallclock_as_timestamps") < at("-i"));
+        // fps before scale: frames are dropped before the 2K frame is scaled.
+        let vf = &cmd.args[at("-vf") + 1];
+        assert!(vf.find("fps=5").unwrap() < vf.find("scale_vt=").unwrap());
+        // The same refusal as the sub: no credentials in argv.
+        assert_eq!(
+            Input::rtsp("rtsp://admin:pw@127.0.0.1:8554/garden_main?video"),
+            Err(ArgsError::CredentialsInUrl)
+        );
+        // The sub command carries its own output.
+        assert_eq!(
+            ffmpeg_command("ffmpeg", &input, HwAccel::None).output,
+            SUB_OUTPUT
+        );
+    }
+
+    #[test]
+    fn main_canvas_without_videotoolbox_is_the_software_chain() {
+        let input = Input::rtsp("rtsp://127.0.0.1:8554/garden_main?video").unwrap();
+        let cmd = main_canvas_command("ffmpeg", &input, HwAccel::None);
+        assert_eq!(cmd.fallback_args, None);
+        assert_eq!(
+            cmd.args.join(" "),
+            "-hide_banner -nostdin -nostats -loglevel warning -rtsp_transport tcp -timeout 5000000 \
+             -use_wallclock_as_timestamps 1 -i rtsp://127.0.0.1:8554/garden_main?video -an -sn -dn \
+             -vf fps=5,scale=1280:720:flags=bilinear,format=rgb24 -f rawvideo -pix_fmt rgb24 pipe:1"
+        );
+        // lavfi never takes the GPU chain (no hwaccel for a filter source).
+        let lavfi = main_canvas_command("ffmpeg", &Input::lavfi("testsrc2"), HwAccel::VideoToolbox);
+        assert_eq!(lavfi.fallback_args, None);
+        assert!(!lavfi.args.join(" ").contains("scale_vt"));
+        // The sub keeps plain VideoToolbox decode with the software scale.
+        let sub = ffmpeg_command("ffmpeg", &input, HwAccel::VideoToolbox);
+        assert_eq!(sub.fallback_args, None);
+        assert!(!sub.args.join(" ").contains("videotoolbox_vld"));
     }
 
     #[test]
@@ -188,6 +344,7 @@ mod tests {
         assert!(joined.contains("-re -f lavfi -i testsrc2"));
         assert!(!joined.contains("rtsp_transport"));
         assert!(!joined.contains("hwaccel"));
+        assert!(!joined.contains("use_wallclock_as_timestamps"));
     }
 
     #[test]
@@ -209,6 +366,8 @@ mod tests {
         let spec = CommandSpec {
             program: "ffmpeg".into(),
             args: vec!["rtsp://u:secret@h/x".into()],
+            output: SUB_OUTPUT,
+            fallback_args: Some(vec!["rtsp://u:secret@h/y".into()]),
         };
         assert!(!format!("{spec:?}").contains("secret"));
     }

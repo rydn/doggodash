@@ -257,6 +257,28 @@ describe("ingest", () => {
     expect(trackRow(db, fromA)).toMatchObject({ endMs: T0 + 5000, endReason: "lost" });
   });
 
+  it("follows the class of a dog/cat track through track.update and track.end", () => {
+    const id = randomUUID();
+    ingest.ingest(envelopes(trackStart(id, "fake-1", T0, { class: "cat" })), BOOT_A);
+    expect(trackRow(db, id)).toMatchObject({ class: "cat" });
+    // A class change alone (no samples) still updates the row.
+    const flip = ingest.ingest(envelopes(trackUpdate(id, [], [], "dog")), BOOT_A);
+    expect(trackRow(db, id)).toMatchObject({ class: "dog", sampleCount: 1 });
+    // ...and is announced, so the web refreshes a live track list.
+    expect(flip.events).toEqual([
+      { type: "track.updated", cameraId: "fake-1", trackId: trackRow(db, id)?.id, class: "dog" },
+    ]);
+    // The same class again announces nothing.
+    const same = ingest.ingest(envelopes(trackUpdate(id, [sample(T0 + 1000)], [], "dog")), BOOT_A);
+    expect(same.events).toEqual([]);
+    expect(trackRow(db, id)).toMatchObject({ class: "dog", sampleCount: 2 });
+    ingest.ingest(envelopes(trackEnd(id, T0 + 10_000, { class: "cat" })), BOOT_A);
+    expect(trackRow(db, id)).toMatchObject({ class: "cat", endMs: T0 + 10_000 });
+    ingest.ingest(envelopes(trackEnd(id, T0 + 10_000, { class: "dog" })), BOOT_A);
+    // An end is final.
+    expect(trackRow(db, id)).toMatchObject({ class: "cat", endMs: T0 + 10_000 });
+  });
+
   it("skips a message that cannot be stored and keeps the rest of the frame", () => {
     db.sqlite.exec(`CREATE TRIGGER poison BEFORE INSERT ON track_samples
       WHEN NEW.score = 0.125 BEGIN SELECT RAISE(ABORT, 'poison'); END`);

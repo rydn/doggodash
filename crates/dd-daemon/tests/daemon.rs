@@ -52,6 +52,8 @@ fn settings() -> DetectionSettings {
         max_area: 0.6,
         idle_fps: 5.0,
         active_fps: 10.0,
+        tile_fps: 1.0,
+        crop_fps: 5.0,
         spool_max_mb: 256,
         spool_max_age_days: 7,
     }
@@ -61,6 +63,7 @@ fn camera(id: &str) -> CameraConfig {
     CameraConfig {
         camera_id: id.to_owned(),
         input_url: format!("rtsp://127.0.0.1:1/{id}_sub?video"),
+        main_input_url: None,
         enabled: true,
         paused: false,
         pose: CameraPose {

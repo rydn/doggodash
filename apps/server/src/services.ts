@@ -1,6 +1,10 @@
 import type { DbHandle } from "@doggodash/db";
 import type { CameraConfig, ServerConfig, ServerDataPaths } from "@doggodash/shared";
-import { type AnalyticsService, createAnalytics } from "./analytics/index.js";
+import {
+  type AnalyticsOptions,
+  type AnalyticsService,
+  createAnalytics,
+} from "./analytics/index.js";
 import { type AuthService, createAuth } from "./auth/index.js";
 import { type BackupService, createBackup } from "./backup/index.js";
 import type { SettingsStore } from "./config.js";
@@ -12,7 +16,7 @@ import type { Logger } from "./log.js";
 import { createNotify, type NotifyService } from "./notify/index.js";
 import { createPlayback, type PlaybackService } from "./playback/index.js";
 import { createPtz, type PtzService } from "./ptz/index.js";
-import { createRecorder, type RecorderService } from "./recorder/index.js";
+import { createRecorder, type RecorderOptions, type RecorderService } from "./recorder/index.js";
 import { createRetention, type RetentionService } from "./retention/index.js";
 import type { Clock, Scheduler } from "./scheduler.js";
 import type { Secrets } from "./secrets.js";
@@ -114,19 +118,25 @@ export const STOP_ORDER: readonly AreaName[] = [
   "auth",
 ];
 
+/** Test seams of the areas that have them (shorter timings); production passes none. */
+export interface AreaOptions {
+  recorder?: Partial<RecorderOptions>;
+  analytics?: AnalyticsOptions;
+}
+
 /** Build every area service. Dependencies between areas are explicit and acyclic. */
-export function createAreas(core: Core): Areas {
+export function createAreas(core: Core, options: AreaOptions = {}): Areas {
   const notify = createNotify(core);
   const auth = createAuth(core);
   const go2rtc = createGo2rtc(core);
-  const recorder = createRecorder({ ...core, go2rtc, notify });
+  const recorder = createRecorder({ ...core, go2rtc, notify }, options.recorder);
   const health = createHealth({ ...core, go2rtc, recorder, notify });
   const retention = createRetention({ ...core, recorder, notify });
   const backup = createBackup({ ...core, notify });
   const playback = createPlayback(core);
   const ptz = createPtz(core);
   const live = createLive({ ...core, go2rtc });
-  const analytics = createAnalytics({ ...core, go2rtc, ptz });
+  const analytics = createAnalytics({ ...core, go2rtc, ptz, recorder }, options.analytics);
   // Talk-back pauses analytics on its camera before freeing the sub stream (design-3 s13).
   const talkbackDeps = { ...core, go2rtc, live, analytics };
   const talkback = createTalkback(talkbackDeps);

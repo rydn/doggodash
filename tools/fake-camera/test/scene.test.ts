@@ -10,11 +10,15 @@ import { DOG_PHOTO, ensureDogPhoto, ensureFixture } from "../src/fixtures.js";
 import { filterGraph } from "../src/go2rtc-config.js";
 import {
   DOG_WALK,
+  DOG_WALK_SCENES,
   dogHeight,
   dogWalkAt,
+  dogWalkFilters,
+  dogWalkLayout,
   dogWalkPhase,
   filterPath,
   GARDEN_COLOUR,
+  isDogWalkScene,
 } from "../src/scenes.js";
 
 const run = promisify(execFile);
@@ -51,6 +55,66 @@ describe("dog-walk timeline", () => {
     expect(dogHeight(360)).toBe(126);
     expect(dogHeight(720)).toBe(252);
   });
+
+  it("sizes the small dog to 12% of the frame height (even, at least 16 px)", () => {
+    expect(dogHeight(720, 0.12)).toBe(86);
+    expect(dogHeight(360, 0.12)).toBe(44);
+    expect(dogHeight(1620, 0.12)).toBe(194);
+    expect(dogHeight(100, 0.01)).toBe(16);
+  });
+});
+
+describe("dog-walk scenes and layouts", () => {
+  it("knows dog-walk (35%, resting on the lawn) and dog-walk-small (12%, at the centre)", () => {
+    expect(dogWalkLayout()).toEqual({ heightFraction: DOG_WALK.heightFraction, rest: "lawn" });
+    expect(dogWalkLayout({ scene: "dog-walk-small" })).toEqual({
+      heightFraction: 0.12,
+      rest: "centre",
+    });
+    expect(Object.keys(DOG_WALK_SCENES)).toEqual(["dog-walk", "dog-walk-small"]);
+    expect(isDogWalkScene("dog-walk-small")).toBe(true);
+    expect(isDogWalkScene("toString")).toBe(false);
+  });
+
+  it("lets heightFraction resize the dog of either scene", () => {
+    expect(dogWalkLayout({ heightFraction: 0.2 })).toEqual({ heightFraction: 0.2, rest: "lawn" });
+    expect(dogWalkLayout({ scene: "dog-walk-small", heightFraction: 0.08 })).toEqual({
+      heightFraction: 0.08,
+      rest: "centre",
+    });
+    expect(dogWalkLayout({ heightFraction: 1 }).heightFraction).toBe(1);
+  });
+
+  it.each([0, -0.1, 1.01, Number.NaN, Number.POSITIVE_INFINITY])(
+    "refuses heightFraction %s",
+    (heightFraction) => {
+      expect(() => dogWalkLayout({ heightFraction })).toThrow(/heightFraction must be in \(0, 1\]/);
+    },
+  );
+
+  it("refuses an unknown scene", () => {
+    expect(() => dogWalkLayout({ scene: "cat-walk" })).toThrow(/unknown dog-walk scene cat-walk/);
+  });
+
+  it("keeps the dog-walk graph as it was and moves the small dog to the frame centre", () => {
+    const lawn = dogWalkFilters("/d.jpg", 360, "bg", "out");
+    expect(lawn).toBe(dogWalkFilters("/d.jpg", 360, "bg", "out", DOG_WALK_SCENES["dog-walk"]));
+    expect(lawn).toContain("scale=-2:126,");
+    expect(lawn).toContain(":y='H-h-H/10':");
+    const small = dogWalkFilters(
+      "/d.jpg",
+      720,
+      "bg",
+      "out",
+      dogWalkLayout({ scene: "dog-walk-small" }),
+    );
+    expect(small).toContain("scale=-2:86,");
+    expect(small).toContain(":y='(H-h)/2':");
+    // Same timeline, same x: rests at (W-w)/2, so the box centre is the frame centre.
+    expect(small.replace("(H-h)/2", "H-h-H/10").replace("scale=-2:86", "scale=-2:252")).toBe(
+      dogWalkFilters("/d.jpg", 720, "bg", "out"),
+    );
+  });
 });
 
 describe("dog-walk filter graph", () => {
@@ -81,6 +145,30 @@ describe("dog-walk filter graph", () => {
   it("can put the scene on other cameras", () => {
     const both = fakeCameras({ dogWalk: { image: "/x/dog.jpg", cameras: ["fake-2"] } });
     expect(both.map((c) => c.dogImage)).toEqual([undefined, "/x/dog.jpg"]);
+    expect(both.map((c) => c.dogLayout)).toEqual([undefined, dogWalkLayout()]);
+  });
+
+  it("puts the small scene on both streams of its cameras, sized per stream", () => {
+    const cams = fakeCameras({
+      light: true,
+      dogWalk: { image: "/x/dog.jpg", scene: "dog-walk-small", cameras: ["fake-1", "fake-2"] },
+    });
+    for (const camera of cams) {
+      expect(camera.dogLayout).toEqual({ heightFraction: 0.12, rest: "centre" });
+      expect(filterGraph(camera, camera.main)).toContain("scale=-2:86,");
+      expect(filterGraph(camera, camera.sub)).toContain("scale=-2:44,");
+      expect(filterGraph(camera, camera.sub)).toContain(":y='(H-h)/2':");
+    }
+    const custom = fakeCameras({
+      dogWalk: { image: "/x/dog.jpg", scene: "dog-walk-small", heightFraction: 0.1 },
+    });
+    // The full-size main stream (2880x1620): 10% is 162 lines.
+    expect(filterGraph(custom[0] ?? fake1, custom[0]?.main ?? fake1.main)).toContain(
+      "scale=-2:162,",
+    );
+    expect(() =>
+      fakeCameras({ dogWalk: { image: "/x/dog.jpg", scene: "dog-walk-small", heightFraction: 2 } }),
+    ).toThrow(/heightFraction/);
   });
 
   it("refuses image paths the filter syntax cannot carry", () => {
@@ -200,5 +288,65 @@ describe.skipIf(!photo.path || !ffmpegOk)("dog-walk scene rendered by ffmpeg", (
     expect(seen["dropout"]?.max).toBe(0);
     expect(seen["absent"]?.max).toBe(0);
     expect(seen["entering"]?.max).toBeGreaterThan(3000);
+  }, 60_000);
+
+  it("walks the small dog along the middle and rests it on the frame centre (the tile seams)", async () => {
+    const [fake1] = fakeCameras({
+      light: true,
+      dogWalk: { image: photo.path ?? "", scene: "dog-walk-small" },
+    });
+    if (!fake1) throw new Error("no camera");
+    const [W, H] = [640, 360];
+    const SIZE = W * H;
+    const FRAMES = DOG_WALK.cycleS * 2;
+    const file = join(tmp, "small.lavfi");
+    writeFileSync(file, filterGraph(fake1, fake1.sub).replace(",realtime", ",fps=2"));
+    const startedMs = Date.now();
+    const { stdout: frames } = await run(
+      FFMPEG,
+      [
+        ...["-hide_banner", "-loglevel", "error", "-/filter_complex", file],
+        ...["-map", "[v]", "-frames:v", String(FRAMES), "-f", "rawvideo", "-pix_fmt", "gray"],
+        ...["-", "-map", "[a]", "-t", "0.1", "-f", "null", "-"],
+      ],
+      { encoding: "buffer", maxBuffer: FRAMES * SIZE + 1024 },
+    );
+    expect(frames.length).toBe(FRAMES * SIZE);
+    /** Bounding box of the pixels below the clock (row 80 on) that are not lawn. */
+    const box = (k: number) => {
+      const lawn = frames[(k + 1) * SIZE - W] ?? 0;
+      let [x0, y0, x1, y1] = [W, H, -1, -1];
+      for (let y = 80; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (Math.abs((frames[k * SIZE + y * W + x] ?? 0) - lawn) <= 24) continue;
+          [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+        }
+      }
+      return x1 < 0
+        ? null
+        : { cx: (x0 + x1 + 1) / 2, cy: (y0 + y1 + 1) / 2, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+    };
+    const byPhase: Record<string, Array<ReturnType<typeof box>>> = {};
+    for (let k = 0; k < FRAMES; k++) {
+      const at = (ms: number) => dogWalkPhase(startedMs + k * 500 + ms).phase;
+      const phase = at(0);
+      if (at(1000) !== phase) continue; // too close to a phase boundary to judge
+      byPhase[phase] = [...(byPhase[phase] ?? []), box(k)];
+    }
+    const resting = byPhase["resting"] ?? [];
+    expect(resting.length).toBeGreaterThan(10);
+    for (const b of resting) {
+      // 44 lines high (12% of 360), centred on the frame centre: across both tile seams.
+      expect(b).not.toBeNull();
+      expect(Math.abs((b?.cx ?? 0) - W / 2)).toBeLessThanOrEqual(3);
+      expect(Math.abs((b?.cy ?? 0) - H / 2)).toBeLessThanOrEqual(3);
+      expect(b?.h).toBeGreaterThanOrEqual(36);
+      expect(b?.h).toBeLessThanOrEqual(dogHeight(H, 0.12));
+    }
+    const entering = (byPhase["entering"] ?? []).filter((b) => b !== null);
+    expect(entering.length).toBeGreaterThan(5);
+    for (const b of entering) expect(Math.abs((b?.cy ?? 0) - H / 2)).toBeLessThanOrEqual(3);
+    expect(byPhase["dropout"]?.every((b) => b === null)).toBe(true);
+    expect(byPhase["absent"]?.every((b) => b === null)).toBe(true);
   }, 60_000);
 });

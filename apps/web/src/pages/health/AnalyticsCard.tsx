@@ -5,6 +5,8 @@
 import {
   type AnalyticsCameraState,
   type AnalyticsCameraStatus,
+  type AnalyticsMainHealth,
+  type AnalyticsMainState,
   type AnalyticsState,
   type AnalyticsStatus,
   apiRoutes,
@@ -66,6 +68,49 @@ const CAMERA_LABEL: Record<AnalyticsCameraState, string> = {
   disabled: "off",
   error: "error",
 };
+
+const MAIN_TONE: Record<AnalyticsMainState, Tone> = {
+  analysing: "ok",
+  starting: "muted",
+  off: "muted",
+  gated: "muted",
+  stream_error: "warn",
+  cpu_ep: "warn",
+};
+
+const MAIN_LABEL: Record<AnalyticsMainState, string> = {
+  analysing: "analysing",
+  starting: "starting",
+  off: "off",
+  gated: "waiting for recording",
+  stream_error: "stream error",
+  cpu_ep: "waiting for CoreML",
+};
+
+/** The main stream (small-dog) pass state with its reason, or why there is none. */
+export function mainStateText(main: AnalyticsMainHealth | null | undefined): {
+  text: string;
+  tone: Tone;
+} {
+  if (!main) return { text: "not reported", tone: "muted" };
+  const label = MAIN_LABEL[main.state];
+  return { text: main.reason ? `${label} (${main.reason})` : label, tone: MAIN_TONE[main.state] };
+}
+
+/** "1.0 tiles/s, 4.8 crops/s, 5.8 inferences/s". */
+export function mainRates(main: AnalyticsMainHealth): string {
+  return `${main.tilePassesPerS.toFixed(1)} tiles/s, ${main.cropsPerS.toFixed(1)} crops/s, ${main.inferPerS.toFixed(1)} inferences/s`;
+}
+
+/** "2 tile passes skipped, 0 stale frames, 1 static object ignored". */
+export function mainCounts(main: AnalyticsMainHealth): string {
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  return [
+    n(main.tilePassesSkipped, "tile pass skipped", "tile passes skipped"),
+    n(main.staleFrames, "stale frame", "stale frames"),
+    n(main.staticMasked, "static object ignored", "static objects ignored"),
+  ].join(", ");
+}
 
 /** "CoreML", "CPU (CoreML compiling)", "CPU (CoreML failed: …)". */
 export function describeEp(ep: AnalyticsStatus["ep"]): string {
@@ -184,6 +229,7 @@ function AnalyticsDetails({
                 <th>Inference p50 / p95</th>
                 <th>Last frame</th>
                 <th>Analysed today</th>
+                <th>Small-dog pass (main stream)</th>
               </tr>
             </thead>
             <tbody>
@@ -206,12 +252,32 @@ function AnalyticsDetails({
                     <td>{h ? `${formatMs(h.inferMsP50)} / ${formatMs(h.inferMsP95)}` : "-"}</td>
                     <td>{formatAge(h?.lastFrameMs ?? null, nowMs)}</td>
                     <td>{formatCoverage(c.coverageToday)}</td>
+                    <td>
+                      <MainCell main={h?.main} />
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+      )}
+    </>
+  );
+}
+
+function MainCell({ main }: { main: AnalyticsMainHealth | null | undefined }) {
+  const state = mainStateText(main);
+  return (
+    <>
+      <span className={styles["state"]} data-tone={state.tone}>
+        {state.text}
+      </span>
+      {main && main.state !== "off" && main.state !== "gated" && (
+        <>
+          <div className={common["muted"]}>{mainRates(main)}</div>
+          <div className={common["muted"]}>{mainCounts(main)}</div>
+        </>
       )}
     </>
   );

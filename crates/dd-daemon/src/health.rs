@@ -11,7 +11,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::protocol::{
-    ActiveEp, CameraHealth, CameraState, CameraStatus, CoremlState, EpStatus, Health, SpoolHealth,
+    ActiveEp, CameraHealth, CameraState, CameraStatus, CoremlState, EpStatus, Health, MainHealth,
+    MainState, SpoolHealth,
 };
 
 /// Inference times kept per camera for the percentiles.
@@ -29,6 +30,48 @@ pub struct CameraSnapshot {
     pub last_frame_ms: Option<u64>,
     /// Recent inference times, ms (at most [`INFER_WINDOW`]).
     pub infer_ms: Vec<f64>,
+    /// The main stream pass, `None` when there is nothing to report (camera disabled).
+    pub main: Option<MainSnapshot>,
+}
+
+/// Cumulative counters of one camera's main stream pass.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MainSnapshot {
+    pub state: MainState,
+    pub reason: Option<String>,
+    pub frames_decoded: u64,
+    pub tile_passes: u64,
+    pub crops: u64,
+    /// Every main stream inference (tiles and crops).
+    pub inferred: u64,
+    pub tile_passes_skipped: u64,
+    pub stale_frames: u64,
+    pub static_masked: u32,
+}
+
+impl MainSnapshot {
+    pub const fn new(state: MainState, reason: Option<String>) -> Self {
+        Self {
+            state,
+            reason,
+            frames_decoded: 0,
+            tile_passes: 0,
+            crops: 0,
+            inferred: 0,
+            tile_passes_skipped: 0,
+            stale_frames: 0,
+            static_masked: 0,
+        }
+    }
+
+    const fn counters(&self) -> [u64; 4] {
+        [
+            self.frames_decoded,
+            self.tile_passes,
+            self.crops,
+            self.inferred,
+        ]
+    }
 }
 
 impl CameraSnapshot {
@@ -42,6 +85,7 @@ impl CameraSnapshot {
             decode_restarts: 0,
             last_frame_ms: None,
             infer_ms: Vec::new(),
+            main: None,
         }
     }
 }
@@ -52,6 +96,8 @@ struct Inner {
     cameras: Vec<CameraSnapshot>,
     /// (decoded, inferred) at the previous report, per camera.
     previous: HashMap<String, (u64, u64)>,
+    /// Main stream (decoded, tile passes, crops, inferred) at the previous report, per camera.
+    previous_main: HashMap<String, [u64; 4]>,
     previous_ms: Option<u64>,
     last: Option<Health>,
 }
@@ -86,6 +132,7 @@ impl HealthState {
                 ep,
                 cameras: Vec::new(),
                 previous: HashMap::new(),
+                previous_main: HashMap::new(),
                 previous_ms: None,
                 last: None,
             })),
@@ -133,6 +180,7 @@ impl HealthState {
             .previous_ms
             .map_or(0.0, |p| now_ms.saturating_sub(p) as f64 / 1000.0);
         let mut previous = HashMap::new();
+        let mut previous_main = HashMap::new();
         let cameras = inner
             .cameras
             .iter()
@@ -152,6 +200,26 @@ impl HealthState {
                 };
                 let mut sorted = c.infer_ms.clone();
                 sorted.sort_by(f64::total_cmp);
+                let main = c.main.as_ref().map(|m| {
+                    let now = m.counters();
+                    let before = inner
+                        .previous_main
+                        .get(&c.camera_id)
+                        .copied()
+                        .unwrap_or(now);
+                    previous_main.insert(c.camera_id.clone(), now);
+                    MainHealth {
+                        state: m.state,
+                        reason: m.reason.clone(),
+                        fps_in: round2(rate(now[0], before[0])),
+                        tile_passes_per_s: round2(rate(now[1], before[1])),
+                        crops_per_s: round2(rate(now[2], before[2])),
+                        infer_per_s: round2(rate(now[3], before[3])),
+                        tile_passes_skipped: m.tile_passes_skipped,
+                        stale_frames: m.stale_frames,
+                        static_masked: m.static_masked,
+                    }
+                });
                 CameraHealth {
                     camera_id: c.camera_id.clone(),
                     state: c.state,
@@ -162,6 +230,7 @@ impl HealthState {
                     infer_ms_p50: percentile(&sorted, 0.5),
                     infer_ms_p95: percentile(&sorted, 0.95),
                     last_frame_ms: c.last_frame_ms,
+                    main,
                 }
             })
             .collect();
@@ -172,6 +241,7 @@ impl HealthState {
             spool,
         };
         inner.previous = previous;
+        inner.previous_main = previous_main;
         inner.previous_ms = Some(now_ms);
         inner.last = Some(health.clone());
         health
@@ -302,5 +372,49 @@ mod tests {
         assert_eq!(http.uptime_ms, 25_000);
         assert_eq!(http.health.as_ref().map(|x| x.cameras.len()), Some(1));
         assert_eq!(h.camera_states()[0].state, CameraState::Analysing);
+        assert_eq!(c.main, None);
+    }
+
+    #[test]
+    fn report_turns_main_counters_into_rates() {
+        let h = HealthState::new(ep(), Uuid::now_v7(), 0);
+        let mut cam = CameraSnapshot::new("garden", CameraState::Analysing);
+        cam.main = Some(MainSnapshot::new(MainState::Analysing, None));
+        h.set_cameras(vec![cam.clone()]);
+        let spool = SpoolHealth {
+            bytes: 0,
+            oldest_ms: None,
+            dropped_updates: 0,
+        };
+        let first = h.report(spool, 10_000);
+        let m = first.cameras[0].main.as_ref().unwrap();
+        assert_eq!(m.state, MainState::Analysing);
+        assert!(m.fps_in.abs() < f64::EPSILON);
+        let main = cam.main.as_mut().unwrap();
+        main.frames_decoded = 50;
+        main.tile_passes = 10;
+        main.crops = 20;
+        main.inferred = 60;
+        main.tile_passes_skipped = 3;
+        main.stale_frames = 1;
+        main.static_masked = 2;
+        h.set_cameras(vec![cam.clone()]);
+        let second = h.report(spool, 20_000);
+        let m = second.cameras[0].main.as_ref().unwrap();
+        assert!((m.fps_in - 5.0).abs() < 1e-9);
+        assert!((m.tile_passes_per_s - 1.0).abs() < 1e-9);
+        assert!((m.crops_per_s - 2.0).abs() < 1e-9);
+        assert!((m.infer_per_s - 6.0).abs() < 1e-9);
+        assert_eq!(
+            (m.tile_passes_skipped, m.stale_frames, m.static_masked),
+            (3, 1, 2)
+        );
+        // A gated main reports its state with zero rates.
+        cam.main = Some(MainSnapshot::new(MainState::Gated, None));
+        h.set_cameras(vec![cam]);
+        let third = h.report(spool, 30_000);
+        let m = third.cameras[0].main.as_ref().unwrap();
+        assert_eq!(m.state, MainState::Gated);
+        assert!(m.fps_in.abs() < f64::EPSILON);
     }
 }

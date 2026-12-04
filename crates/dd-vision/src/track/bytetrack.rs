@@ -12,7 +12,8 @@
 //! 4. tentative tracks against the high-score detections still unmatched;
 //! 5. the high-score detections still unmatched may start tentative tracks.
 //!
-//! Detections and tracks of different classes never match. `ByteTrack`'s duplicate removal
+//! Detections and tracks of different classes never match (the camera tracker passes an
+//! association key as the class, so the classes of one group share a key). `ByteTrack`'s duplicate removal
 //! (dropping the younger of a tracked and a lost track overlapping by `IoU` > 0.85) is left
 //! out: a detection overlapping a lost track that much already goes to that track in pass 1
 //! or 3, before any new track can start from it, unless another track of the class took it.

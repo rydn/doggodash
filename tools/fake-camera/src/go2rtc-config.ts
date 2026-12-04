@@ -25,7 +25,7 @@ export function filterGraph(camera: FakeCameraSpec, stream: FakeStream): string 
   ].join(",");
   const finish = [clockFilters(stream.height), "setpts=PTS-STARTPTS", "realtime"].join(",");
   const video = camera.dogImage
-    ? `${source}[bg];\n${dogWalkFilters(camera.dogImage, stream.height, "bg", "scene")};\n` +
+    ? `${source}[bg];\n${dogWalkFilters(camera.dogImage, stream.height, "bg", "scene", camera.dogLayout)};\n` +
       `[scene]format=yuv420p,${finish}`
     : `${source},${finish}`;
   const audio = `sine=frequency=${camera.toneHz}:sample_rate=8000:samples_per_frame=320,arealtime`;

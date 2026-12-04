@@ -9,4 +9,5 @@ pub mod lifecycle;
 pub mod pipeline;
 pub mod protocol;
 pub mod server;
+pub mod smalldog;
 pub mod spool;

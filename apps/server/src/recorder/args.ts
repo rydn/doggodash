@@ -24,9 +24,19 @@ export const RTSP_IO_TIMEOUT_US = 5_000_000;
 export const RECORDER_ENV: Readonly<Record<string, string>> = { TZ: "UTC" };
 
 /**
+ * Options of the mp4 muxer inside the segment muxer. `flush_packets=1` writes each fragment to the
+ * file as soon as the muxer emits it (one write per keyframe, since fMP4 buffers the fragment
+ * itself). Without it ffmpeg 8 holds the output in a 256 KiB AVIO buffer: a quiet scene at a low
+ * bitrate (20 KB/s) then grows the file only every 13 s, which trips the recorder's 12 s growth
+ * watchdog (task #108). A top-level `-flush_packets 1` does not reach the segment's inner muxer.
+ */
+export const SEGMENT_FORMAT_OPTIONS =
+  "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1";
+
+/**
  * ffmpeg arguments of one recorder: video copied, audio (camera G.711) to AAC because fMP4 cannot
- * carry pcm_alaw, fragmented MP4 segments cut on keyframes at the clock boundary, and one csv line
- * "<basename>,<start>,<end>" on stdout per closed segment.
+ * carry pcm_alaw, fragmented MP4 segments cut on keyframes at the clock boundary and flushed to
+ * the file per fragment, and one csv line "<basename>,<start>,<end>" on stdout per closed segment.
  */
 export function buildRecorderArgs(input: RecorderArgsInput): string[] {
   return [
@@ -68,7 +78,7 @@ export function buildRecorderArgs(input: RecorderArgsInput): string[] {
     "-segment_format",
     "mp4",
     "-segment_format_options",
-    "movflags=+frag_keyframe+empty_moov+default_base_moof",
+    SEGMENT_FORMAT_OPTIONS,
     "-strftime",
     "1",
     "-segment_list",

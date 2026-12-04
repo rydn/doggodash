@@ -76,15 +76,31 @@ impl BBox {
         Point::new(self.x + self.w / 2.0, self.y + self.h)
     }
 
-    /// Intersection over union; 0 when the boxes do not overlap or are empty.
-    pub fn iou(self, other: Self) -> f64 {
+    /// Area of the overlap of the two boxes (0 when they do not overlap).
+    pub fn intersection(self, other: Self) -> f64 {
         let left = self.x.max(other.x);
         let top = self.y.max(other.y);
         let right = (self.x + self.w).min(other.x + other.w);
         let bottom = (self.y + self.h).min(other.y + other.h);
-        let inter = (right - left).max(0.0) * (bottom - top).max(0.0);
+        (right - left).max(0.0) * (bottom - top).max(0.0)
+    }
+
+    /// Intersection over union; 0 when the boxes do not overlap or are empty.
+    pub fn iou(self, other: Self) -> f64 {
+        let inter = self.intersection(other);
         let union = self.area() + other.area() - inter;
         if union > 0.0 { inter / union } else { 0.0 }
+    }
+
+    /// Intersection over the smaller box's area: 1 when one box lies inside the other, 0
+    /// when they do not overlap or either is empty.
+    pub fn containment(self, other: Self) -> f64 {
+        let smaller = self.area().min(other.area());
+        if smaller > 0.0 {
+            self.intersection(other) / smaller
+        } else {
+            0.0
+        }
     }
 
     /// (centre x, centre y, aspect w/h, height): the Kalman filter's measurement.

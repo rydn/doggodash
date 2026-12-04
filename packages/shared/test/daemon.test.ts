@@ -96,6 +96,13 @@ describe("daemon protocol", () => {
     if (health.body.type === "health")
       (health.body.cameras[0] as { cameraId: string }).cameraId = "";
     bad.push(health);
+    const mainState = envelope("health");
+    const main = mainState.body.type === "health" ? mainState.body.cameras[0]?.main : null;
+    if (main) (main as { state: string }).state = "tiling";
+    bad.push(mainState);
+    const hits = envelope("track.end");
+    if (hits.body.type === "track.end") hits.body.stats.hits.tile = -1;
+    bad.push(hits);
     for (const value of bad) {
       expect(daemonEnvelopeSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
     }
@@ -106,6 +113,7 @@ describe("daemon protocol", () => {
     const config = node("config");
     const settings = config["settings"] as Record<string, unknown>;
     const zones = config["zones"] as Record<string, unknown>[];
+    const cameras = config["cameras"] as Record<string, unknown>[];
     const twoPoints = [
       [0, 0],
       [1, 1],
@@ -122,6 +130,10 @@ describe("daemon protocol", () => {
       { type: "shutdown" },
       { ...config, settings: { ...settings, idleFps: 3 } },
       { ...config, settings: { ...settings, minArea: 0.7 } },
+      { ...config, settings: { ...settings, tileFps: 3 } },
+      { ...config, settings: { ...settings, cropFps: 10 } },
+      { ...config, cameras: [{ ...cameras[0], mainInputUrl: "http://127.0.0.1/garden_main" }] },
+      { ...config, cameras: [{ ...cameras[1], mainInputUrl: undefined }] },
       { ...config, zones: [{ ...zones[0], polygon: twoPoints }] },
       { ...config, zones: [{ ...zones[0], polygon: outside }] },
     ];

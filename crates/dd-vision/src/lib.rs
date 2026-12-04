@@ -8,6 +8,7 @@ pub mod postprocess;
 pub mod preprocess;
 pub mod rfdetr;
 pub mod session;
+pub mod tiling;
 pub mod track;
 
 /// The crate name, so the workspace has something to build and test.

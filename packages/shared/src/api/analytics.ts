@@ -32,7 +32,18 @@ export const TRACKS_MAX_LIMIT = 100;
 export const ZONE_MIN_POINTS = 3;
 export const ZONE_MAX_POINTS = 32;
 
+/** Main stream 2x2 tile passes per second (0: no main stream pass for the camera). */
+export const TILE_FPS: readonly number[] = [0, 0.5, 1, 2];
+export const DEFAULT_TILE_FPS = 1;
+
+/** Main stream crops per second while a small dog track is followed (the 5 fps decode divides
+ * into them evenly). */
+export const CROP_FPS: readonly number[] = [2, 2.5, 5];
+export const DEFAULT_CROP_FPS = 5;
+
 const unit = z.number().min(0).max(1);
+const tileFps = z.number().refine((v) => TILE_FPS.includes(v), "must be 0, 0.5, 1 or 2");
+const cropFps = z.number().refine((v) => CROP_FPS.includes(v), "must be 2, 2.5 or 5");
 const fps = z.number().min(0);
 const durationMs = z.number().min(0);
 
@@ -337,13 +348,19 @@ export const zoneParamsSchema = z.object({
 // ---------------------------------------------------------------------------------------------
 // Per-camera detection settings
 
-/** Per-camera values that replace the global analytics settings of the same name. */
+/**
+ * Per-camera values that replace the global analytics settings of the same name; tileFps and
+ * cropFps replace the server config's analytics.tile_fps and crop_fps (tileFps 0: no main stream
+ * pass for the camera).
+ */
 export const detectionOverridesSchema = z.strictObject({
   classes: analyticsSettingsSchema.shape.classes.optional(),
   minScore: unit.optional(),
   threshold: unit.optional(),
   minArea: unit.optional(),
   maxArea: unit.optional(),
+  tileFps: tileFps.optional(),
+  cropFps: cropFps.optional(),
 });
 
 export const cameraDetectionSchema = z.object({
@@ -390,6 +407,29 @@ export const analyticsCameraStateSchema = z.enum([
   "error",
 ]);
 
+/** States of a camera's main stream (small-dog) pass, as the daemon reports them. */
+export const ANALYTICS_MAIN_STATES = [
+  "off",
+  "gated",
+  "starting",
+  "analysing",
+  "stream_error",
+  "cpu_ep",
+] as const;
+
+/** The daemon's main stream (2x2 tiles and crop) pass health for one camera. */
+export const analyticsMainHealthSchema = z.object({
+  state: z.enum(ANALYTICS_MAIN_STATES),
+  reason: z.string().nullable(),
+  fpsIn: fps,
+  tilePassesPerS: fps,
+  cropsPerS: fps,
+  inferPerS: fps,
+  tilePassesSkipped: countSchema,
+  staleFrames: countSchema,
+  staticMasked: countSchema,
+});
+
 export const analyticsCameraStatusSchema = z.object({
   cameraId: cameraIdSchema,
   /** The camera's detection switch. */
@@ -408,6 +448,8 @@ export const analyticsCameraStatusSchema = z.object({
       inferMsP50: durationMs.nullable(),
       inferMsP95: durationMs.nullable(),
       lastFrameMs: msSchema.nullable(),
+      /** The main stream pass; null (or absent from servers before phase 2b) when none. */
+      main: analyticsMainHealthSchema.nullable(),
     })
     .nullable(),
   /** Fraction of today (UTC, up to now) covered by state "analysing"; null without coverage. */
@@ -474,6 +516,8 @@ export type CameraDetection = z.infer<typeof cameraDetectionSchema>;
 export type CameraDetectionPatch = z.infer<typeof cameraDetectionPatchSchema>;
 export type AnalyticsState = z.infer<typeof analyticsStateSchema>;
 export type AnalyticsCameraState = z.infer<typeof analyticsCameraStateSchema>;
+export type AnalyticsMainState = (typeof ANALYTICS_MAIN_STATES)[number];
+export type AnalyticsMainHealth = z.infer<typeof analyticsMainHealthSchema>;
 export type AnalyticsCameraStatus = z.infer<typeof analyticsCameraStatusSchema>;
 export type AnalyticsStatus = z.infer<typeof analyticsStatusSchema>;
 

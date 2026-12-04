@@ -24,7 +24,9 @@ use uuid::Uuid;
 
 /// Bumped on any incompatible wire change. Node closes the connection when `hello` reports a
 /// different value (`PROTOCOL_VERSION` in `packages/shared/src/daemon/index.ts` must match).
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: the main-stream small-dog pass (`mainInputUrl`, `tileFps`/`cropFps`, `CameraHealth.main`,
+/// `TrackStats.hits`).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A normalised `[x, y, w, h]` box (top-left corner, width, height) of the source frame.
 pub type BBox = [f32; 4];
@@ -202,6 +204,22 @@ pub struct TrackUpdate {
     pub track_id: Uuid,
     pub samples: Vec<Sample>,
     pub zones: Vec<ZoneEvent>,
+    /// The track's new class, when it changed since `track.start` or the previous update
+    /// (dog and cat tracks are classed by the score-weighted vote of their detections);
+    /// null when unchanged.
+    pub class: Option<TrackClass>,
+}
+
+/// Detections matched to a track, by the frames they came from: `sub` (the whole sub stream
+/// frame), `tile` (a 2x2 tile pass over the main stream) and `crop` (a main stream crop that
+/// follows a small track).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TrackHits {
+    pub sub: u32,
+    pub tile: u32,
+    pub crop: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
@@ -213,6 +231,7 @@ pub struct TrackStats {
     pub samples: u32,
     pub stationary_ms: u64,
     pub moving_ms: u64,
+    pub hits: TrackHits,
 }
 
 /// The highest-score observation of a track (Node cuts the thumbnail there).
@@ -231,6 +250,9 @@ pub struct BestSample {
 #[ts(export)]
 pub struct TrackEnd {
     pub track_id: Uuid,
+    /// The track's final class. Dog and cat tracks are classed by the score-weighted vote of
+    /// their detections, so it may differ from `track.start`'s class; Node keeps this one.
+    pub class: TrackClass,
     pub end_ms: u64,
     pub reason: EndReason,
     pub stats: TrackStats,
@@ -248,6 +270,43 @@ pub struct CameraStateChange {
     pub since_ms: u64,
 }
 
+/// What the daemon is doing with one camera's main stream (the small-dog tile and crop pass).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MainState {
+    /// `tileFps` is 0 for this camera.
+    Off,
+    /// Node has not given a `mainInputUrl` (the recorder is not steadily on the main stream).
+    Gated,
+    Starting,
+    Analysing,
+    StreamError,
+    /// The active execution provider is the CPU one, which cannot afford the pass.
+    CpuEp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MainHealth {
+    pub state: MainState,
+    /// Why (for example the stream error text).
+    pub reason: Option<String>,
+    /// Main stream frames decoded per second.
+    pub fps_in: f64,
+    /// 2x2 tile passes, crop inferences and all main stream inferences per second.
+    pub tile_passes_per_s: f64,
+    pub crops_per_s: f64,
+    pub infer_per_s: f64,
+    /// Tile passes skipped by the load governor (since the daemon started).
+    pub tile_passes_skipped: u64,
+    /// Frames dropped because their timestamp was behind the camera's last one.
+    pub stale_frames: u64,
+    /// Static false-positive mask entries in force now.
+    pub static_masked: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -262,6 +321,8 @@ pub struct CameraHealth {
     pub infer_ms_p50: Option<f64>,
     pub infer_ms_p95: Option<f64>,
     pub last_frame_ms: Option<u64>,
+    /// The main stream pass, `null` while the camera has none to report (for example disabled).
+    pub main: Option<MainHealth>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -371,6 +432,10 @@ pub struct DetectionSettings {
     /// Analysed frames per second while idle (2, 2.5, 5 or 10) and while a dog track is active.
     pub idle_fps: f32,
     pub active_fps: f32,
+    /// Main stream 2x2 tile passes per second (0, 0.5, 1 or 2; 0 turns the main pass off).
+    pub tile_fps: f32,
+    /// Main stream crops per second while a small dog track is followed (2, 2.5 or 5).
+    pub crop_fps: f32,
     pub spool_max_mb: u32,
     pub spool_max_age_days: u32,
 }
@@ -418,6 +483,9 @@ pub struct CameraConfig {
     pub camera_id: String,
     /// Loopback RTSP URL of the camera's sub stream (no credentials).
     pub input_url: String,
+    /// Loopback RTSP URL of the camera's main stream (no credentials), `null` while Node gates the
+    /// main pass off (the recorder is not steadily recording the main stream).
+    pub main_input_url: Option<String>,
     pub enabled: bool,
     /// Paused for talk-back.
     pub paused: bool,
@@ -521,6 +589,8 @@ mod tests {
             max_area: 0.6,
             idle_fps: 5.0,
             active_fps: 10.0,
+            tile_fps: 1.0,
+            crop_fps: 5.0,
             spool_max_mb: 256,
             spool_max_age_days: 7,
         }
@@ -564,6 +634,17 @@ mod tests {
                     infer_ms_p50: Some(16.5),
                     infer_ms_p95: Some(32.25),
                     last_frame_ms: Some(T0),
+                    main: Some(MainHealth {
+                        state: MainState::Analysing,
+                        reason: None,
+                        fps_in: 5.0,
+                        tile_passes_per_s: 1.0,
+                        crops_per_s: 2.5,
+                        infer_per_s: 6.5,
+                        tile_passes_skipped: 2,
+                        stale_frames: 1,
+                        static_masked: 1,
+                    }),
                 },
                 CameraHealth {
                     camera_id: "porch".into(),
@@ -575,6 +656,29 @@ mod tests {
                     infer_ms_p50: None,
                     infer_ms_p95: None,
                     last_frame_ms: None,
+                    main: None,
+                },
+                CameraHealth {
+                    camera_id: "drive".into(),
+                    state: CameraState::Analysing,
+                    fps_in: 10.0,
+                    fps_inferred: 5.0,
+                    frames_dropped: 0,
+                    decode_restarts: 0,
+                    infer_ms_p50: Some(35.0),
+                    infer_ms_p95: Some(41.5),
+                    last_frame_ms: Some(T0),
+                    main: Some(MainHealth {
+                        state: MainState::Gated,
+                        reason: Some("recorder not on main".into()),
+                        fps_in: 0.0,
+                        tile_passes_per_s: 0.0,
+                        crops_per_s: 0.0,
+                        infer_per_s: 0.0,
+                        tile_passes_skipped: 0,
+                        stale_frames: 0,
+                        static_masked: 0,
+                    }),
                 },
             ],
             ep: EpStatus {
@@ -626,9 +730,11 @@ mod tests {
                         ts_ms: T0 + 2000,
                     },
                 ],
+                class: None,
             }),
             DaemonMessage::TrackEnd(TrackEnd {
                 track_id: track,
+                class: TrackClass::Dog,
                 end_ms: T0 + 60_000,
                 reason: EndReason::PtzMove,
                 stats: TrackStats {
@@ -637,6 +743,11 @@ mod tests {
                     samples: 42,
                     stationary_ms: 20_000,
                     moving_ms: 40_000,
+                    hits: TrackHits {
+                        sub: 30,
+                        tile: 4,
+                        crop: 8,
+                    },
                 },
                 best: BestSample {
                     ts_ms: T0 + 5000,
@@ -706,6 +817,7 @@ mod tests {
                     CameraConfig {
                         camera_id: "garden".into(),
                         input_url: "rtsp://127.0.0.1:8554/garden_sub?video".into(),
+                        main_input_url: Some("rtsp://127.0.0.1:8554/garden_main?video".into()),
                         enabled: true,
                         paused: false,
                         pose: CameraPose {
@@ -715,12 +827,15 @@ mod tests {
                         },
                         detection: Some(DetectionSettings {
                             threshold: 0.8,
+                            tile_fps: 0.0,
+                            crop_fps: 2.5,
                             ..settings()
                         }),
                     },
                     CameraConfig {
                         camera_id: "porch".into(),
                         input_url: "rtsp://127.0.0.1:8554/porch_sub?video".into(),
+                        main_input_url: None,
                         enabled: false,
                         paused: true,
                         pose: CameraPose {
@@ -790,8 +905,28 @@ mod tests {
         assert_eq!(hello["body"]["protocolVersion"], PROTOCOL_VERSION);
         let end = round_trip(&fixtures[3]);
         assert_eq!(end["body"]["reason"], "ptz_move");
+        assert_eq!(end["body"]["stats"]["hits"]["crop"], 8);
+        let health = round_trip(&fixtures[5]);
+        let cams = &health["body"]["cameras"];
+        assert_eq!(cams[0]["main"]["state"], "analysing");
+        assert_eq!(cams[0]["main"]["tilePassesPerS"], 1.0);
+        assert!(cams[0]["main"]["reason"].is_null());
+        assert!(cams[1]["main"].is_null());
+        assert_eq!(cams[2]["main"]["state"], "gated");
         let frame = round_trip(&DaemonFrame(fixtures));
         assert!(frame.is_array());
+
+        let config = round_trip(&node_fixtures()[1]);
+        assert_eq!(config["settings"]["tileFps"], 1.0);
+        assert_eq!(config["settings"]["cropFps"], 5.0);
+        assert_eq!(config["cameras"][0]["detection"]["tileFps"], 0.0);
+        assert_eq!(
+            config["cameras"][0]["mainInputUrl"],
+            "rtsp://127.0.0.1:8554/garden_main?video"
+        );
+        assert!(config["cameras"][1]["mainInputUrl"].is_null());
+        let cpu_ep = serde_json::to_value(MainState::CpuEp).unwrap();
+        assert_eq!(cpu_ep, "cpu_ep");
 
         let ack: NodeMessage = serde_json::from_str(r#"{"type":"ack","upToSeq":9}"#).unwrap();
         assert_eq!(ack, NodeMessage::Ack(Ack { up_to_seq: 9 }));

@@ -24,6 +24,7 @@ import {
   type EpStatus,
   type Hello,
   isSpooled,
+  type MainHealth,
   type NodeMessage,
   nodeMessageSchema,
   PROTOCOL_VERSION,
@@ -315,22 +316,36 @@ export function trackUpdate(
   trackId: string,
   samples: Sample[],
   zones: ZoneEvent[] = [],
+  trackClass: TrackClass | null = null,
 ): DaemonMessage {
-  return { type: "track.update", trackId, samples, zones };
+  return { type: "track.update", trackId, samples, zones, class: trackClass };
 }
 
 export function trackEnd(
   trackId: string,
   endMs: number,
-  overrides: { reason?: "lost" | "shutdown" | "paused" | "ptz_move"; best?: Sample } = {},
+  overrides: {
+    reason?: "lost" | "shutdown" | "paused" | "ptz_move";
+    class?: TrackClass;
+    best?: Sample;
+    hits?: { sub: number; tile: number; crop: number };
+  } = {},
 ): DaemonMessage {
   const best = overrides.best ?? sample(endMs - 1000, { score: 0.95 });
   return {
     type: "track.end",
     trackId,
+    class: overrides.class ?? "dog",
     endMs,
     reason: overrides.reason ?? "lost",
-    stats: { maxScore: 0.95, medianScore: 0.9, samples: 12, stationaryMs: 2000, movingMs: 8000 },
+    stats: {
+      maxScore: 0.95,
+      medianScore: 0.9,
+      samples: 12,
+      stationaryMs: 2000,
+      movingMs: 8000,
+      hits: overrides.hits ?? { sub: 12, tile: 0, crop: 0 },
+    },
     best: { tsMs: best.tsMs, box: best.box, score: best.score },
   };
 }
@@ -344,8 +359,25 @@ export function cameraState(
   return { type: "camera.state", cameraId, state, reason, sinceMs };
 }
 
+/** A camera's main stream pass as health reports it (default: analysing, one tile pass/s). */
+export function mainHealth(overrides: Partial<MainHealth> = {}): MainHealth {
+  return {
+    state: "analysing",
+    reason: null,
+    fpsIn: 5,
+    tilePassesPerS: 1,
+    cropsPerS: 0,
+    inferPerS: 4,
+    tilePassesSkipped: 0,
+    staleFrames: 0,
+    staticMasked: 0,
+    ...overrides,
+  };
+}
+
+/** `main` per camera defaults to null (no main stream pass to report). */
 export function health(
-  cameras: readonly { cameraId: string; state: CameraState }[],
+  cameras: readonly { cameraId: string; state: CameraState; main?: MainHealth | null }[],
   ep: EpStatus = { active: "cpu", coreml: "off", error: null },
 ): DaemonMessage {
   return {
@@ -360,6 +392,7 @@ export function health(
       inferMsP50: 32,
       inferMsP95: 40,
       lastFrameMs: Date.now(),
+      main: c.main ?? null,
     })),
     ep,
     rssBytes: 250_000_000,

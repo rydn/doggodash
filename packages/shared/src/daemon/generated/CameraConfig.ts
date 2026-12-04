@@ -6,7 +6,12 @@ export type CameraConfig = { cameraId: string,
 /**
  * Loopback RTSP URL of the camera's sub stream (no credentials).
  */
-inputUrl: string, enabled: boolean, 
+inputUrl: string, 
+/**
+ * Loopback RTSP URL of the camera's main stream (no credentials), `null` while Node gates the
+ * main pass off (the recorder is not steadily recording the main stream).
+ */
+mainInputUrl: string | null, enabled: boolean, 
 /**
  * Paused for talk-back.
  */

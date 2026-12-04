@@ -2,6 +2,8 @@
 // Shape matches the measured Tapo C530WS: H.264 Main, ~20 fps, a keyframe every 2.5 s,
 // G.711 A-law 8 kHz mono audio, a 2880x1620 main stream and a 640x360 sub stream.
 
+import { type DogWalkLayout, type DogWalkScene, dogWalkLayout } from "./scenes.js";
+
 /** Loopback ports. None of them clash with a production go2rtc (1984/8554/8555) or the dev server. */
 export interface FakePorts {
   /** RTSP as the cameras expose it (the fault-injecting proxy in front of go2rtc). */
@@ -49,16 +51,29 @@ export interface FakeCameraSpec {
   onvifPort: number;
   /** The dog-walk scene (scenes.ts): this photo walks across both streams. Absent: test picture only. */
   dogImage?: string;
+  /** The dog's size and resting spot; set together with dogImage. */
+  dogLayout?: DogWalkLayout;
   main: FakeStream;
   sub: FakeStream;
+}
+
+/** A dog-walk scene (scenes.ts) with this photo (fixtures.ts). */
+export interface DogWalkOptions {
+  image: string;
+  /** Cameras that show it (default: fake-1 only). */
+  cameras?: string[];
+  /** "dog-walk" (default) or "dog-walk-small". */
+  scene?: DogWalkScene;
+  /** The dog's height as a fraction of the frame height (default: the scene's). */
+  heightFraction?: number;
 }
 
 export interface CameraOptions {
   /** 1280x720 main streams instead of 2880x1620, to save CPU. */
   light?: boolean;
   ports?: FakePorts;
-  /** The dog-walk scene with this photo (fixtures.ts) on `cameras` (default: fake-1 only). */
-  dogWalk?: { image: string; cameras?: string[] };
+  /** The dog-walk scene on `dogWalk.cameras` (default: fake-1 only). */
+  dogWalk?: DogWalkOptions;
 }
 
 export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
@@ -69,10 +84,14 @@ export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
     { id: "fake-2", name: "Fake 2", pattern: "testsrc", toneHz: 660 },
   ] as const;
   const dogCameras = options.dogWalk?.cameras ?? ["fake-1"];
+  // Validates the scene name and height up front (throws), even for a camera list without a match.
+  const dogLayout = options.dogWalk ? dogWalkLayout(options.dogWalk) : undefined;
   return defs.map((d, i) => ({
     ...d,
     onvifPort: ports.onvifBase + i,
-    ...(options.dogWalk && dogCameras.includes(d.id) ? { dogImage: options.dogWalk.image } : {}),
+    ...(options.dogWalk && dogLayout && dogCameras.includes(d.id)
+      ? { dogImage: options.dogWalk.image, dogLayout }
+      : {}),
     main: {
       name: `${d.id}-main`,
       kind: "main",
@@ -87,4 +106,23 @@ export function fakeCameras(options: CameraOptions = {}): FakeCameraSpec[] {
 /** Camera id for an RTSP path / go2rtc stream name, or undefined when it is not ours. */
 export function cameraOfStream(cameras: FakeCameraSpec[], stream: string): string | undefined {
   return cameras.find((c) => c.main.name === stream || c.sub.name === stream)?.id;
+}
+
+/** "main" or "sub" for an RTSP path / go2rtc stream name, or undefined when it is not ours. */
+export function streamKindOf(cameras: FakeCameraSpec[], stream: string): StreamKind | undefined {
+  for (const c of cameras) {
+    if (c.main.name === stream) return "main";
+    if (c.sub.name === stream) return "sub";
+  }
+  return undefined;
+}
+
+/** The go2rtc stream name of a camera's main or sub stream, or undefined for an unknown camera. */
+export function streamName(
+  cameras: FakeCameraSpec[],
+  camera: string,
+  kind: StreamKind,
+): string | undefined {
+  const spec = cameras.find((c) => c.id === camera);
+  return spec ? spec[kind].name : undefined;
 }

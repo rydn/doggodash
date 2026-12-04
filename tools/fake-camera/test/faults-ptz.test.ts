@@ -11,6 +11,11 @@ describe("fault requests", () => {
       seconds: 2.5,
     });
   });
+  it("accepts a request for one stream of the camera", () => {
+    expect(
+      parseFaultRequest({ camera: "fake-1", kind: "drop", seconds: 9, stream: "main" }, cams),
+    ).toEqual({ camera: "fake-1", kind: "drop", seconds: 9, stream: "main" });
+  });
   it.each([
     [null, /JSON object/],
     [{ camera: "garden-1", kind: "drop", seconds: 1 }, /camera must be/],
@@ -18,6 +23,8 @@ describe("fault requests", () => {
     [{ camera: "fake-1", kind: "freeze", seconds: 0 }, /positive/],
     [{ camera: "fake-1", kind: "freeze", seconds: "5" }, /positive/],
     [{ camera: "fake-1", kind: "refuse", seconds: 7200 }, /at most/],
+    [{ camera: "fake-1", kind: "drop", seconds: 1, stream: "aux" }, /stream must be/],
+    [{ camera: "fake-1", kind: "drop", seconds: 1, stream: null }, /stream must be/],
   ])("rejects %j", (body, message) => {
     expect(parseFaultRequest(body, cams)).toMatch(message);
   });
@@ -52,6 +59,48 @@ describe("FaultController", () => {
       "fake-2 freeze false",
       "fake-1 drop false",
     ]);
+  });
+
+  it("hits one stream with a stream fault and every stream with a camera fault", () => {
+    const changes: string[] = [];
+    const f = new FaultController({
+      cameras: ["fake-1", "fake-2"],
+      now: () => Date.now(),
+      onChange: (c, k, a, s) => changes.push(`${c} ${k} ${s ?? "camera"} ${a}`),
+    });
+    const fault = f.inject({ camera: "fake-1", kind: "drop", seconds: 5, stream: "main" });
+    expect(fault).toMatchObject({ camera: "fake-1", kind: "drop", stream: "main" });
+    expect(f.isActive("fake-1", "drop", "main")).toBe(true);
+    expect(f.isActive("fake-1", "drop", "sub")).toBe(false);
+    // Without a stream only a whole-camera fault counts: ONVIF stays up.
+    expect(f.isActive("fake-1", "drop")).toBe(false);
+    f.inject({ camera: "fake-1", kind: "refuse", seconds: 3 });
+    expect(f.isActive("fake-1", "refuse", "main")).toBe(true);
+    expect(f.isActive("fake-1", "refuse", "sub")).toBe(true);
+    expect(f.isActive("fake-1", "refuse")).toBe(true);
+    expect(f.active("fake-1").map((x) => `${x.kind}/${x.stream ?? "camera"}`)).toEqual([
+      "drop/main",
+      "refuse/camera",
+    ]);
+    vi.advanceTimersByTime(5000);
+    expect(f.isActive("fake-1", "drop", "main")).toBe(false);
+    expect(changes).toEqual([
+      "fake-1 drop main true",
+      "fake-1 refuse camera true",
+      "fake-1 refuse camera false",
+      "fake-1 drop main false",
+    ]);
+  });
+
+  it("clears stream faults by stream, and with the camera", () => {
+    const f = new FaultController({ cameras: ["fake-1", "fake-2"], now: () => Date.now() });
+    f.inject({ camera: "fake-1", kind: "drop", seconds: 5, stream: "main" });
+    f.inject({ camera: "fake-1", kind: "drop", seconds: 5, stream: "sub" });
+    f.inject({ camera: "fake-1", kind: "drop", seconds: 5 });
+    expect(f.clear("fake-1", "drop", "sub")).toBe(1);
+    expect(f.active().map((x) => x.stream ?? "camera")).toEqual(["main", "camera"]);
+    expect(f.clear("fake-1", "drop")).toBe(2);
+    expect(f.active()).toEqual([]);
   });
 
   it("clears by camera and kind", () => {

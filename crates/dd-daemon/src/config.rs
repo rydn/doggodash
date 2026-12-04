@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dd_ingest::{HwAccel, SamplerConfig};
+use dd_ingest::{HwAccel, MAIN_CANVAS, SamplerConfig};
 use dd_vision::classes::ObjectClass;
 use dd_vision::detector::EpPreference;
 use dd_vision::track::{self, ClassFilter, FilterSettings, Point};
@@ -79,12 +79,23 @@ pub struct DaemonConfig {
     /// The ffmpeg binary; a bare name is looked up in `PATH`.
     pub ffmpeg: PathBuf,
     pub log_level: LogLevel,
+    /// Decoder of the main stream pass (the 2x2 tiles); defaults to `videotoolbox`.
+    #[serde(default = "default_main_hwaccel")]
+    pub main_hwaccel: HwAccel,
+    /// Runs the main stream pass on the CPU execution provider too (tests; production waits for
+    /// `CoreML`, the CPU one cannot afford it).
+    #[serde(default)]
+    pub main_on_cpu: bool,
     pub coreml_cache_dir: PathBuf,
     pub spool_dir: PathBuf,
     /// ONNX Runtime intra-op threads (not written by Node yet; defaults to 2).
     #[serde(default)]
     pub intra_threads: Option<usize>,
     pub runtime: ConfigUpdate,
+}
+
+const fn default_main_hwaccel() -> HwAccel {
+    HwAccel::VideoToolbox
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -209,6 +220,26 @@ pub fn sampler_config(settings: &DetectionSettings) -> SamplerConfig {
     }
 }
 
+/// The main stream sampler's rates (idle = `tileFps`, active = `cropFps`, at most the canvas's
+/// decode rate), or why the main stream pass does not run: `tileFps` 0 turns it off, and invalid
+/// rates keep it off rather than guessing.
+pub fn main_sampler_config(settings: &DetectionSettings) -> Result<SamplerConfig, String> {
+    if settings.tile_fps <= 0.0 {
+        return Err("tileFps 0".to_owned());
+    }
+    let config = SamplerConfig {
+        idle_fps: f64::from(settings.tile_fps),
+        active_fps: f64::from(settings.crop_fps),
+    };
+    config
+        .validate_for(MAIN_CANVAS.decode_fps)
+        .map(|()| config)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "invalid main stream rates, main stream pass off");
+            format!("invalid main stream rates: {e}")
+        })
+}
+
 /// The tracker's zones of one camera.
 pub fn camera_zones(zones: &[Zone], camera_id: &str) -> Vec<track::Zone<ObjectClass>> {
     zones
@@ -241,7 +272,7 @@ mod tests {
 
     pub(crate) const SAMPLE: &str = r#"{
       "version": 1,
-      "protocolVersion": 1,
+      "protocolVersion": 2,
       "listen": { "host": "127.0.0.1", "port": 1986 },
       "model": { "path": "/data/models/rfdetr-n.onnx", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
       "ep": "auto",
@@ -253,11 +284,11 @@ mod tests {
       "runtime": {
         "rev": 3,
         "settings": { "classes": ["dog", "cat", "person", "bird"], "minScore": 0.5, "threshold": 0.7,
-          "minArea": 0.0004, "maxArea": 0.6, "idleFps": 5, "activeFps": 10, "spoolMaxMb": 256, "spoolMaxAgeDays": 7 },
+          "minArea": 0.0004, "maxArea": 0.6, "idleFps": 5, "activeFps": 10, "tileFps": 1, "cropFps": 5, "spoolMaxMb": 256, "spoolMaxAgeDays": 7 },
         "zones": [ { "zoneId": 4, "cameraId": "garden", "presetId": null, "kind": "include",
           "polygon": [[0, 0], [1, 0], [1, 1]], "inertia": 3, "classes": ["dog"] } ],
         "cameras": [ { "cameraId": "garden", "inputUrl": "rtsp://127.0.0.1:8554/garden_sub?video",
-          "enabled": true, "paused": false, "pose": { "moving": false, "presetId": null, "poseEpoch": 0 },
+          "mainInputUrl": null, "enabled": true, "paused": false, "pose": { "moving": false, "presetId": null, "poseEpoch": 0 },
           "detection": null } ]
       }
     }"#;
@@ -271,6 +302,8 @@ mod tests {
         assert_eq!(c.hwaccel, HwAccel::None);
         assert_eq!(c.intra_threads(), DEFAULT_INTRA_THREADS);
         assert_eq!(c.model_name(), "rfdetr-n");
+        assert_eq!(c.main_hwaccel, HwAccel::VideoToolbox);
+        assert!(!c.main_on_cpu);
         assert_eq!(c.runtime.cameras.len(), 1);
         let zones = camera_zones(&c.runtime.zones, "garden");
         assert_eq!(zones.len(), 1);
@@ -303,6 +336,37 @@ mod tests {
         let mut s = c.runtime.settings;
         s.idle_fps = 20.0;
         assert_eq!(sampler_config(&s), SamplerConfig::default());
+    }
+
+    #[test]
+    fn main_rates_come_from_tile_and_crop_fps() {
+        let c: DaemonConfig = serde_json::from_str(SAMPLE).unwrap();
+        let mut s = c.runtime.settings;
+        let m = main_sampler_config(&s).unwrap();
+        assert!((m.idle_fps - 1.0).abs() < f64::EPSILON);
+        assert!((m.active_fps - 5.0).abs() < f64::EPSILON);
+        s.tile_fps = 0.5;
+        s.crop_fps = 2.5;
+        assert!(main_sampler_config(&s).is_ok());
+        s.tile_fps = 0.0;
+        assert_eq!(main_sampler_config(&s), Err("tileFps 0".to_owned()));
+        s.tile_fps = 1.0;
+        s.crop_fps = 10.0;
+        assert!(
+            main_sampler_config(&s).is_err(),
+            "crop fps above the canvas rate"
+        );
+    }
+
+    #[test]
+    fn main_decoder_and_cpu_override_are_read() {
+        let text = SAMPLE.replace(
+            r#""logLevel": "info","#,
+            r#""logLevel": "info", "mainHwaccel": "none", "mainOnCpu": true,"#,
+        );
+        let c: DaemonConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(c.main_hwaccel, HwAccel::None);
+        assert!(c.main_on_cpu);
     }
 
     #[test]

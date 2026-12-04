@@ -7,11 +7,14 @@ import { fileURLToPath } from "node:url";
 export {
   type CameraOptions,
   DEFAULT_PORTS,
+  type DogWalkOptions,
   type FakeCameraSpec,
   type FakePorts,
   FPS,
   fakeCameras,
   GOP,
+  streamKindOf,
+  streamName,
 } from "./cameras.js";
 export {
   type FakeCamera,
@@ -19,7 +22,14 @@ export {
   type FakeCameraStatus,
   startFakeCamera,
 } from "./fake-camera.js";
-export { FAULT_KINDS, type Fault, FaultController, type FaultKind } from "./faults.js";
+export {
+  FAULT_KINDS,
+  FAULT_STREAMS,
+  type Fault,
+  FaultController,
+  type FaultKind,
+  type FaultStream,
+} from "./faults.js";
 export {
   DOG_PHOTO,
   ensureDogPhoto,
@@ -32,11 +42,16 @@ export { type OnvifServer, type OnvifServerOptions, startOnvifServer } from "./o
 export { DEFAULT_PRESETS, type PanTilt, PtzSimulator, type SimPreset } from "./ptz-sim.js";
 export {
   DOG_WALK,
+  DOG_WALK_SCENES,
+  type DogWalkLayout,
   type DogWalkPhase,
+  type DogWalkScene,
   dogHeight,
   dogWalkAt,
   dogWalkFilters,
+  dogWalkLayout,
   dogWalkPhase,
+  isDogWalkScene,
 } from "./scenes.js";
 
 function isEntryPoint(): boolean {

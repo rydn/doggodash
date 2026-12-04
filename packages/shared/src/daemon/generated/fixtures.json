@@ -23,7 +23,7 @@
           "name": "rfdetr-n",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
-        "protocolVersion": 1,
+        "protocolVersion": 2,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000064",
@@ -57,6 +57,7 @@
     },
     {
       "body": {
+        "class": null,
         "samples": [
           {
             "box": [
@@ -112,9 +113,15 @@
           "score": 0.96875,
           "tsMs": 1764000005000
         },
+        "class": "dog",
         "endMs": 1764000060000,
         "reason": "ptz_move",
         "stats": {
+          "hits": {
+            "crop": 8,
+            "sub": 30,
+            "tile": 4
+          },
           "maxScore": 0.96875,
           "medianScore": 0.875,
           "movingMs": 40000,
@@ -152,6 +159,17 @@
             "inferMsP50": 16.5,
             "inferMsP95": 32.25,
             "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 2.5,
+              "fpsIn": 5.0,
+              "inferPerS": 6.5,
+              "reason": null,
+              "staleFrames": 1,
+              "state": "analysing",
+              "staticMasked": 1,
+              "tilePassesPerS": 1.0,
+              "tilePassesSkipped": 2
+            },
             "state": "analysing"
           },
           {
@@ -163,7 +181,30 @@
             "inferMsP50": null,
             "inferMsP95": null,
             "lastFrameMs": null,
+            "main": null,
             "state": "stream_error"
+          },
+          {
+            "cameraId": "drive",
+            "decodeRestarts": 0,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 0,
+            "inferMsP50": 35.0,
+            "inferMsP95": 41.5,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 0.0,
+              "fpsIn": 0.0,
+              "inferPerS": 0.0,
+              "reason": "recorder not on main",
+              "staleFrames": 0,
+              "state": "gated",
+              "staticMasked": 0,
+              "tilePassesPerS": 0.0,
+              "tilePassesSkipped": 0
+            },
+            "state": "analysing"
           }
         ],
         "ep": {
@@ -211,16 +252,19 @@
               "person",
               "bird"
             ],
+            "cropFps": 2.5,
             "idleFps": 5.0,
             "maxArea": 0.6000000238418579,
             "minArea": 0.00039999998989515007,
             "minScore": 0.5,
             "spoolMaxAgeDays": 7,
             "spoolMaxMb": 256,
-            "threshold": 0.800000011920929
+            "threshold": 0.800000011920929,
+            "tileFps": 0.0
           },
           "enabled": true,
           "inputUrl": "rtsp://127.0.0.1:8554/garden_sub?video",
+          "mainInputUrl": "rtsp://127.0.0.1:8554/garden_main?video",
           "paused": false,
           "pose": {
             "moving": false,
@@ -233,6 +277,7 @@
           "detection": null,
           "enabled": false,
           "inputUrl": "rtsp://127.0.0.1:8554/porch_sub?video",
+          "mainInputUrl": null,
           "paused": true,
           "pose": {
             "moving": false,
@@ -250,13 +295,15 @@
           "person",
           "bird"
         ],
+        "cropFps": 5.0,
         "idleFps": 5.0,
         "maxArea": 0.6000000238418579,
         "minArea": 0.00039999998989515007,
         "minScore": 0.5,
         "spoolMaxAgeDays": 7,
         "spoolMaxMb": 256,
-        "threshold": 0.699999988079071
+        "threshold": 0.699999988079071,
+        "tileFps": 1.0
       },
       "type": "config",
       "zones": [
@@ -326,5 +373,5 @@
       "type": "resume"
     }
   ],
-  "protocolVersion": 1
+  "protocolVersion": 2
 }
