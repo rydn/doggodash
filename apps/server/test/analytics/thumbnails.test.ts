@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tracks } from "@doggodash/db";
 import type { ServerEvent } from "@doggodash/shared";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SEEK_END_MARGIN_MS,
   THUMB_WAIT_MS,
@@ -288,8 +288,8 @@ describe("Thumbnailer", () => {
     now = T0 + 40_000;
     const open = insertTrack(services.db.db, { startMs: T0, endMs: null, bestTsMs: T0 + 500 });
     const sweeping = t.sweep();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(calls).toHaveLength(1);
+    // Wait for the first cut to start; a fixed sleep raced on slow CI runners.
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5_000 });
     // The track ends with a better frame while the first cut is still running.
     services.db.db
       .update(tracks)
