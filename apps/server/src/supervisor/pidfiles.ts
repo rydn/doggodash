@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { linkSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.js";
 
@@ -144,6 +144,26 @@ function parseLock(text: string): LockRecord | null {
   return { pid, start: start ? start : null };
 }
 
+/** Errors of a filesystem without hard links (exFAT, FAT, some network shares). */
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS"]);
+
+/** How long an empty lock counts as a server still writing it (exclusive-create fallback). */
+const EMPTY_LOCK_GRACE_MS = 5_000;
+
+/**
+ * Publish `content` at `file` only if nothing is there (throws EEXIST otherwise). A hard link of
+ * the complete `source` file is atomic; on a filesystem without hard links it falls back to an
+ * exclusive create, whose content lands a moment after the file appears.
+ */
+function publishExclusive(source: string, file: string, content: string): void {
+  try {
+    linkSync(source, file);
+  } catch (err) {
+    if (!NO_HARD_LINKS.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
+    writeFileSync(file, content, { mode: 0o600, flag: "wx" });
+  }
+}
+
 /**
  * Take the single-instance lock of a data dir: <run>/server.lock holding this process's pid and
  * start time. Must run before anything touches the children of the data dir (a second server
@@ -152,7 +172,9 @@ function parseLock(text: string): LockRecord | null {
  * that pid still has the recorded start time (a pid reused after a power cut has another one).
  * The lock is always published whole and atomically (link of a complete temp file, which fails if
  * it exists), and a stale one is taken over by renaming it aside and re-checking what was moved,
- * so a live lock that raced in is put back rather than deleted. Returns the release function
+ * so a live lock that raced in is put back rather than deleted. Where the filesystem has no hard
+ * links the lock is created exclusively instead, so a fresh empty lock is one still being written
+ * and counts as live. Returns the release function
  * (idempotent).
  */
 export function acquireInstanceLock(runDir: string, options: InstanceLockOptions = {}): () => void {
@@ -174,7 +196,7 @@ export function acquireInstanceLock(runDir: string, options: InstanceLockOptions
   for (let attempt = 0; attempt < 5; attempt++) {
     writeFileSync(temp, mine, { mode: 0o600 });
     try {
-      linkSync(temp, file); // atomic, and fails when a lock exists
+      publishExclusive(temp, file, mine); // atomic, and fails when a lock exists
       rmSync(temp, { force: true });
       let released = false;
       return () => {
@@ -196,6 +218,9 @@ export function acquireInstanceLock(runDir: string, options: InstanceLockOptions
       seen = readFileSync(file, "utf8");
     } catch {
       continue; // vanished between the create and the read: retry
+    }
+    if (seen === "" && freshFile(file)) {
+      throw new Error(`another doggodash server is starting on this data directory (${file}); stop it first`);
     }
     const record = parseLock(seen);
     if (record && ownerLive(record)) {
@@ -220,7 +245,7 @@ export function acquireInstanceLock(runDir: string, options: InstanceLockOptions
     } else {
       // A live lock raced in between our read and the rename: give it back, never delete it.
       try {
-        linkSync(aside, file);
+        publishExclusive(aside, file, moved ?? "");
       } catch {
         // a newer lock exists already; the moved one is gone for good (its owner is rare to be live)
       }
@@ -228,4 +253,12 @@ export function acquireInstanceLock(runDir: string, options: InstanceLockOptions
     }
   }
   throw new Error(`could not take the instance lock ${file}`);
+}
+
+function freshFile(file: string): boolean {
+  try {
+    return Date.now() - statSync(file).mtimeMs < EMPTY_LOCK_GRACE_MS;
+  } catch {
+    return false;
+  }
 }
