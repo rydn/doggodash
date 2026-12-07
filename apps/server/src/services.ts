@@ -8,6 +8,7 @@ import {
 import { type AuthService, createAuth } from "./auth/index.js";
 import { type BackupService, createBackup } from "./backup/index.js";
 import type { SettingsStore } from "./config.js";
+import { createDigest, type DigestService } from "./digest/index.js";
 import { createGo2rtc, type Go2rtcService } from "./go2rtc/index.js";
 import { createHealth, type HealthService } from "./health/index.js";
 import type { EventBus } from "./http/events.js";
@@ -74,6 +75,7 @@ export interface Areas {
   analytics: AnalyticsService;
   stats: StatsService;
   vlm: VlmService;
+  digest: DigestService;
 }
 
 export type AreaName = keyof Areas;
@@ -103,6 +105,8 @@ export const START_ORDER: readonly AreaName[] = [
   "stats",
   // Phase 6: captions last; it only reads closed events and footage.
   "vlm",
+  // Summaries: the evening digest reads what the others write (and asks vlm for prose).
+  "digest",
 ];
 
 /**
@@ -111,6 +115,7 @@ export const START_ORDER: readonly AreaName[] = [
  * and go2rtc last. Statistics before analytics, so shutdown waits for a running build.
  */
 export const STOP_ORDER: readonly AreaName[] = [
+  "digest",
   "live",
   "talkback",
   "vlm",
@@ -160,6 +165,7 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
   const talkback = createTalkback(talkbackDeps);
   const stats = createStats({ ...core, notify }, options.stats);
   const vlm = createVlm({ ...core, notify, analytics }, options.vlm);
+  const digest = createDigest({ ...core, notify, stats, vlm });
   const system = createSystem({
     ...core,
     go2rtc,
@@ -186,6 +192,7 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
     analytics,
     stats,
     vlm,
+    digest,
   };
 }
 

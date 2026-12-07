@@ -1,7 +1,7 @@
 // Detail drawer of one event (track): thumbnail, play link, timing, scores, zones visited,
-// whether recordings still cover it, and the VLM's auto caption (hidden in held-out spans). A
-// Sheet: a bottom sheet on phones, a side drawer from 1024px; Escape, the scrim or the close
-// button closes it.
+// whether recordings still cover it and until when they are kept (FootageLine), and the VLM's
+// auto caption (hidden in held-out spans). A Sheet: a bottom sheet on phones, a side drawer from
+// 1024px; Escape, the scrim or the close button closes it.
 import { TRACK_PLAY_PREROLL_MS, type TrackDetail } from "@doggodash/shared/api";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -10,6 +10,7 @@ import { errorMessage } from "../../api/client.js";
 import { ptzStateQuery } from "../../api/queries.js";
 import { CaptionBlock } from "../../components/captions/CaptionBlock.js";
 import { isTrackCaptionBlind } from "../../components/captions/caption-math.js";
+import { FootageLine } from "../../components/summaries/FootageLine.js";
 import { Icon, Sheet } from "../../components/ui/index.js";
 import { spansQuery } from "../identity-review/queries.js";
 import { formatDuration } from "../storage/format.js";
@@ -104,10 +105,17 @@ function EventDetail({
           Play from {formatClock(track.startMs - TRACK_PLAY_PREROLL_MS)}
         </Link>
       </div>
-      {track.segments.length === 0 && (
+      {track.segments.length === 0 ? (
         <p className={styles["muted"]}>
           No recording covers this event any more (retention may have deleted it).
         </p>
+      ) : (
+        <FootageLine
+          cameraId={track.cameraId}
+          startMs={track.startMs}
+          endMs={track.endMs ?? track.lastSeenMs}
+          className={styles["muted"]}
+        />
       )}
       <IdentityBlock track={track} blind={blind} />
       <CaptionBlock kind="track" id={track.id} blind={captionBlind} />

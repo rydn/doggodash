@@ -111,6 +111,13 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
       // Rollups of some days were rebuilt; baselines read many days, so every stats query.
       void client.invalidateQueries({ queryKey: queryKeys.stats.all() });
       return;
+    case "caption.updated":
+      // A caption was written or deleted (the event carries no text): the subject's caption
+      // block, every caption search, the summaries that list notable captions and the digest.
+      void client.invalidateQueries({ queryKey: queryKeys.captions.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.summaries.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.stats.digest() });
+      return;
   }
 }
 
@@ -166,6 +173,8 @@ export function useServerEvents(enabled: boolean): void {
       void client.invalidateQueries({ queryKey: queryKeys.identity.all() });
       void client.invalidateQueries({ queryKey: queryKeys.activity.all() });
       void client.invalidateQueries({ queryKey: queryKeys.stats.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.captions.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.summaries.all() });
     };
     source.onerror = () => sseStatus.set("closed");
     return () => {

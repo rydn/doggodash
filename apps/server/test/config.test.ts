@@ -15,7 +15,12 @@ describe("SettingsStore", () => {
   const { config } = testConfigs("/tmp/dd-test");
 
   it("returns the yaml layer when no rows exist", () => {
-    const store = new SettingsStore(memoryDb(), config, { now: () => 1 });
+    const store = new SettingsStore(
+      memoryDb(),
+      config,
+      { now: () => 1 },
+      { localSupported: false },
+    );
     expect(store.get()).toEqual({
       retentionDays: 14,
       minFreeGib: 100,
@@ -27,6 +32,7 @@ describe("SettingsStore", () => {
         anomalies: true,
         longBark: true,
         unknownAnimal: true,
+        dailyDigest: false,
       },
       // Phase 6: behaviour settings, retention null (follow retentionDays), VLM off.
       analytics: { ...defaultAnalyticsSettings(), behaviour: defaultBehaviourSettings() },
@@ -103,6 +109,7 @@ describe("SettingsStore", () => {
       anomalies: false,
       longBark: true,
       unknownAnimal: false,
+      dailyDigest: false,
     });
     const rows = db.db.select().from(settingsTable).all();
     expect(rows.map((r) => [r.key, r.value]).sort()).toEqual([
@@ -126,6 +133,7 @@ describe("SettingsStore", () => {
       night: { ...defaults.night, startHour: 21 },
       anomaly: { ...defaults.anomaly, k: 4 },
       alerts: { ...defaults.alerts, quietHours: { startHour: 23, endHour: 6 } },
+      digestHour: defaults.digestHour,
     });
     expect(seen).toEqual([21, 21]);
     const rows = db.db.select().from(settingsTable).all();
@@ -150,6 +158,35 @@ describe("SettingsStore", () => {
     expect(settings.notify).toMatchObject({ diskLow: false, anomalies: true, longBark: true });
     // An invalid stats row is ignored like any other.
     expect(settings.stats).toEqual(defaultStatsSettings());
+  });
+
+  it("defaults the caption provider by platform: local on macOS arm64, off elsewhere", () => {
+    const mac = new SettingsStore(memoryDb(), config, { now: () => 1 }, { localSupported: true });
+    expect(mac.get().vlm).toEqual(defaultVlmSettings({ localSupported: true }));
+    expect(mac.get().vlm.provider).toBe("local");
+    expect(mac.get().vlm.enabled).toBe(false);
+    const linux = new SettingsStore(
+      memoryDb(),
+      config,
+      { now: () => 1 },
+      { localSupported: false },
+    );
+    expect(linux.get().vlm.provider).toBe("off");
+  });
+
+  it("fills the provider of a VLM row stored before providers, never with gemini", () => {
+    for (const localSupported of [true, false]) {
+      const db = memoryDb();
+      const { provider: _p, digestProse: _d, gemini: _g, ...old } = defaultVlmSettings();
+      db.db
+        .insert(settingsTable)
+        .values({ key: "vlm", value: JSON.stringify({ ...old, enabled: true }), updatedMs: 1 })
+        .run();
+      const vlm = new SettingsStore(db, config, { now: () => 1 }, { localSupported }).get().vlm;
+      expect(vlm.enabled).toBe(true);
+      expect(vlm.provider).toBe(localSupported ? "local" : "off");
+      expect(vlm.gemini.acknowledgedMs).toBeNull();
+    }
   });
 
   it("ignores unknown or invalid rows", () => {

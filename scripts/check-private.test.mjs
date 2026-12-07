@@ -52,6 +52,17 @@ describe("scanText pattern rules", () => {
     assert.deepEqual(rules("fw 1.4.x"), []);
   });
 
+  it("flags Google API key shapes, but not shorter, longer or placeholder values", () => {
+    // Built at run time so this file never holds a key-shaped literal itself.
+    const fake = `${"AI"}za${"Ab0_-".repeat(7)}`;
+    assert.equal(fake.length, 39);
+    assert.deepEqual(rules(`key: ${fake}`), ["1:google-api-key"]);
+    assert.deepEqual(rules(`x-goog-api-key="${fake}"`), ["1:google-api-key"]);
+    assert.deepEqual(rules(`${fake}X`), []);
+    assert.deepEqual(rules(fake.slice(0, -1)), []);
+    assert.deepEqual(rules("key: test-key-not-real"), []);
+  });
+
   it("reports each rule once per line", () => {
     const line = `${ip(10, 1, 1, 1)} ${ip(10, 1, 1, 2)}`;
     assert.deepEqual(rules(line), ["1:private-ipv4-10"]);

@@ -23,6 +23,7 @@ import { registerPtzRoutes } from "../ptz/index.js";
 import { registerRetentionRoutes } from "../retention/index.js";
 import type { Services } from "../services.js";
 import { registerStatsRoutes, type StatsRoutesOptions } from "../stats/routes.js";
+import { registerSummaryRoutes } from "../summaries/routes.js";
 import { registerSystemRoutes } from "../system/index.js";
 import { registerTalkbackRoutes } from "../talkback/index.js";
 import { registerVlmRoutes } from "../vlm/index.js";
@@ -211,6 +212,7 @@ export async function buildHttpServer(
   registerBehaviourRoutes(app, services);
   registerStatsRoutes(app, services, options.stats);
   registerVlmRoutes(app, services);
+  registerSummaryRoutes(app, services);
 
   return app;
 }

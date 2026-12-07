@@ -1,4 +1,4 @@
-// Recorder against the synthetic cameras with the real ffmpeg/ffprobe (RUN_INT=1; needs
+// Recorder against the synthetic cameras with the real ffmpeg/ffprobe (RUN_INT=1 or full; needs
 // .dev-data/bin/go2rtc and Homebrew ffmpeg). The recorder reads the fake's RTSP proxy directly
 // here instead of the server's go2rtc restream; faults come from the fake's FaultController.
 import { accessSync, constants } from "node:fs";

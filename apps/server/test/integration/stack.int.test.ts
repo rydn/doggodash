@@ -1,6 +1,6 @@
 // T15 part A: the whole server (bootServer with every real area: go2rtc, recorders, live proxy,
 // PTZ, retention, playback, auth) against the synthetic cameras. Never the real ones.
-// Runs only with RUN_INT=1; needs .dev-data/bin/go2rtc and ffmpeg/ffprobe (skips otherwise).
+// Runs with RUN_INT=1 (or full); needs .dev-data/bin/go2rtc and ffmpeg/ffprobe (skips otherwise).
 // One stack is shared by the tests below, which run in order (each builds on the footage the
 // previous ones left); the last one restarts the server on the same data dir.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

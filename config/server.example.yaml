@@ -120,6 +120,15 @@ vlm:
   threads: 4
   gpu_layers: 99 # layers on Metal; 0 runs on the CPU only
   ctx_size: 4096
+  # Google Gemini, the optional cloud caption provider (docs/summaries-design.md section 8). It is
+  # never used unless an admin chooses it in Settings and accepts the privacy notice; it then gets
+  # 4-6 cropped still frames per dog event and a fixed prompt (no video, audio, names or places).
+  # The API key lives only in its own file (mode 0600): set it in Settings, or install it with
+  # deploy/install.sh --gemini-key-file FILE. Never put a key in this file.
+  gemini:
+    allow: true # false: this host refuses Gemini whatever Settings say
+    # api_key_file: ~/Library/Application Support/DoggoDash/secrets/gemini-api-key # default: <data_dir>/secrets/gemini-api-key
+    timeout_s: 30 # per request (5-120)
 health:
   offline_after_s: 60
   online_after_s: 30

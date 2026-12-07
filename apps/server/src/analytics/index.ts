@@ -116,6 +116,8 @@ export interface AnalyticsOptions {
   tickMs?: number;
   /** WebSocket down this long: daemon_down coverage (default DAEMON_DOWN_AFTER_MS). */
   daemonDownAfterMs?: number;
+  /** Open coverage rows are extended this often (default COVERAGE_EXTEND_MS). */
+  coverageExtendMs?: number;
   /** Recording on main this long opens the main stream gate (default MAIN_GATE_HOLD_MS). */
   mainGateHoldMs?: number;
   /** Recording a stream this long opens its audio (default AUDIO_GATE_HOLD_MS). */
@@ -296,6 +298,7 @@ export function createAnalytics(
   const doFetch = options.fetch ?? fetch;
   const pauseMaxMs = options.pauseMaxMs ?? PAUSE_FOR_TALK_MAX_MS;
   const daemonDownAfterMs = options.daemonDownAfterMs ?? DAEMON_DOWN_AFTER_MS;
+  const coverageExtendMs = options.coverageExtendMs ?? COVERAGE_EXTEND_MS;
   const configFile = join(deps.paths.runDir, DAEMON_CONFIG_FILE);
   const cameraIds = deps.cameras.cameras.map((cam) => cam.id);
   const known = new Set(cameraIds);
@@ -897,7 +900,7 @@ export function createAnalytics(
       return;
     }
     if (client?.ready) {
-      if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
+      if (now - lastExtendMs >= coverageExtendMs) {
         coverage.extend(now);
         audioCoverage.extend(now);
         lastExtendMs = now;
@@ -915,7 +918,7 @@ export function createAnalytics(
             now,
           );
         }
-        if (now - lastExtendMs >= COVERAGE_EXTEND_MS) {
+        if (now - lastExtendMs >= coverageExtendMs) {
           coverage.extend(now);
           audioCoverage.extend(now);
           lastExtendMs = now;

@@ -2,7 +2,7 @@
 // two-dogs scene (tools/fake-camera/src/two-dogs.ts) and its synthetic bark audio
 // (tools/fake-camera/src/audio-scenes.ts). Never the real cameras, never a real recording,
 // nobody's dogs: dog A is the public-domain photo, dog B the same photo mirrored and recoloured.
-// Runs only with RUN_INT=1; skips, saying why, without go2rtc, ffmpeg, a built dd-daemon
+// Runs with RUN_INT=1 (or full); skips, saying why, without go2rtc, ffmpeg, a built dd-daemon
 // (target/release, target/debug or DD_DAEMON_BIN; run `cargo build --release -p dd-daemon`
 // first), the RF-DETR model or the dog photo.
 // - The fake embedder names the dogs once one cycle of crops is labelled from the scene truth
@@ -50,6 +50,7 @@ import {
   FFPROBE,
   GO2RTC,
   REPO_ROOT,
+  RUN_INT,
   readSetupToken,
   type Stack,
   startStack,
@@ -78,18 +79,25 @@ const CYCLE_MS = TWO_DOGS.cycleS * 1000;
 const CYCLE_DONE_MS = 52_000;
 const SEGMENT_SECONDS = 10;
 const MINUTE_MS = 60_000;
-/** stats CLOSE_LAG_MS: a minute is built this long after it ended. */
-const CLOSE_LAG_MS = 120_000;
+/**
+ * A minute is built this long after it ended. Production waits CLOSE_LAG_MS (120 s): open
+ * coverage rows are extended only every COVERAGE_EXTEND_MS (60 s), so a minute must wait for the
+ * next extension. Here coverage is extended every 5 s, so 30 s (the 10 s recording segments, the
+ * 5 s extension and the 5 s minute pass, with margin) closes the same minutes 90 s sooner.
+ */
+const CLOSE_LAG_MS = 30_000;
+const COVERAGE_EXTEND_MS = 5000;
 const DOG_GROUP = ["dog", "cat"] as const;
 const LONG_BARK_MIN_S = 30;
 /** The audio gate opens after this long recording one stream (production: 30 s). */
 const AUDIO_GATE_HOLD_MS = 3000;
-/** Stats jobs much more often than in production (30 s, 10 min, 60 s start-up delay). */
+/** Stats jobs much more often than in production (30 s, 10 min, 60 s start-up delay, 120 s lag). */
 const STATS_TIMINGS = {
   minuteIntervalMs: 5000,
   todayIntervalMs: 15_000,
   alertIntervalMs: 5000,
   startupDelayMs: 2000,
+  closeLagMs: CLOSE_LAG_MS,
 };
 
 const DAEMON_BIN =
@@ -114,9 +122,8 @@ async function preconditions(): Promise<{ missing: string[]; photo: string | nul
   return { missing, photo: photo.path };
 }
 
-const pre =
-  process.env["RUN_INT"] === "1" ? await preconditions() : { missing: ["RUN_INT"], photo: null };
-if (pre.missing.length > 0 && process.env["RUN_INT"] === "1") {
+const pre = RUN_INT ? await preconditions() : { missing: ["RUN_INT"], photo: null };
+if (pre.missing.length > 0 && RUN_INT) {
   console.warn(`stats integration test skipped, missing: ${pre.missing.join("; ")}`);
 }
 
@@ -372,6 +379,7 @@ describe.skipIf(pre.missing.length > 0)(
           analytics: {
             identity: { rebuildDebounceMs: 300 },
             audioGateHoldMs: AUDIO_GATE_HOLD_MS,
+            coverageExtendMs: COVERAGE_EXTEND_MS,
             // The scene's bark bouts are at most 23 s apart: with 25 s of quiet allowed the
             // episode never closes, and the daemon splits it into a chain every 30 s.
             audioEpisode: { ...AUDIO_EPISODE_DEFAULTS, closeQuietMs: 25_000, maxEpisodeMs: 30_000 },

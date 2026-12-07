@@ -1,5 +1,6 @@
 // Home dashboard (docs/ui-design.md 3): renders the now strip, cameras, today and the live
-// feed; SSE events refetch the feed; the filter lives in ?feed=; rows link to their event.
+// feed; SSE events refetch the feed; the filter lives in ?feed=; rows link to their event; the
+// digest cards (docs/summaries-design.md 3.5) show today and yesterday and open /digest/$day.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -17,6 +18,12 @@ import type { LivePlayerProps } from "../src/components/live/LivePlayer.js";
 import { clearToasts } from "../src/components/ui/index.js";
 import { parseHomeSearch } from "../src/pages/home/home-search.js";
 import { HomePage } from "../src/pages/home/index.js";
+import {
+  DIGEST_TODAY,
+  DIGEST_YESTERDAY,
+  digestDogFixture,
+  digestFixture,
+} from "./digest-fixtures.js";
 import { fetchStub } from "./fixtures.js";
 import {
   HOME_NOW,
@@ -62,6 +69,8 @@ class FakeEventSource {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(HOME_NOW);
+  digests.today = digestFixture();
+  digests.yesterday = digestFixture({ day: DIGEST_YESTERDAY, headline: YESTERDAY_HEADLINE });
 });
 
 afterEach(() => {
@@ -74,10 +83,29 @@ afterEach(() => {
 
 type Routes = ReturnType<typeof homeRoutes>;
 
+const YESTERDAY_HEADLINE = "Yesterday: 2 dogs seen, 3 h active, 2 bark episodes.";
+
+/** The digest of each day the cards ask for (the fetch stub matches paths only). */
+const digests: { today: unknown; yesterday: unknown } = { today: null, yesterday: null };
+
+function withDigests(inner: typeof fetch, calls: { url: string; init: RequestInit }[]) {
+  return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), "http://test");
+    if (url.pathname !== "/api/summaries/digest") return inner(input, init);
+    calls.push({ url: String(input), init });
+    const body =
+      url.searchParams.get("day") === DIGEST_YESTERDAY ? digests.yesterday : digests.today;
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+}
+
 async function renderHome(routes: Routes = homeRoutes(), path = "/") {
   vi.stubGlobal("EventSource", FakeEventSource);
   const stub = fetchStub(routes);
-  vi.stubGlobal("fetch", stub.fetch);
+  vi.stubGlobal("fetch", withDigests(stub.fetch, stub.calls));
   const rootRoute = createRootRoute({
     component: function Root() {
       useServerEvents(true);
@@ -110,6 +138,7 @@ async function renderHome(routes: Routes = homeRoutes(), path = "/") {
         "/barks/review",
         "/stats",
         "/live",
+        "/digest/$day",
       ].map(stubPage),
     ]),
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -208,7 +237,13 @@ describe("HomePage", () => {
   });
 
   it("shows embedded captions and makes no caption request per row", async () => {
-    const caption = { id: 1, text: "The dog digs by the fence.", model: "m", createdMs: HOME_NOW };
+    const caption = {
+      id: 1,
+      text: "The dog digs by the fence.",
+      model: "m",
+      createdMs: HOME_NOW,
+      provider: "local" as const,
+    };
     const tracks = [
       homeTrack(31, 10 * MIN, { caption }),
       homeTrack(32, 20 * MIN, { caption: null }),
@@ -294,6 +329,93 @@ describe("HomePage", () => {
     act(() => FakeEventSource.last?.onerror?.());
     await waitFor(() => expect(interval()).toBe(60_000));
     expect(screen.getByText("Offline, refreshing every minute")).toBeTruthy();
+  });
+
+  it("shows today's and yesterday's digest above Today, each opening its day", async () => {
+    await renderHome();
+    const cards = await screen.findByRole("region", { name: "Daily digest" });
+    const today = await within(cards).findByRole("region", { name: "Today so far" });
+    const fixture = digestFixture();
+    expect(within(today).getByText(fixture.headline)).toBeTruthy();
+    // At most three lines under the headline.
+    expect(
+      within(today)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([...fixture.lines.slice(0, 3), "Dog A", "Dog B"]);
+    expect(
+      within(today)
+        .getByRole("link", { name: /Today so far: read/ })
+        .getAttribute("href"),
+    ).toBe(`/digest/${DIGEST_TODAY}`);
+    const yesterday = await within(cards).findByRole("region", { name: "Yesterday" });
+    expect(within(yesterday).getByText(YESTERDAY_HEADLINE)).toBeTruthy();
+    expect(within(yesterday).getByRole("link").getAttribute("href")).toBe(
+      `/digest/${DIGEST_YESTERDAY}`,
+    );
+    // The cards come first in the side column.
+    const todayStats = screen.getByRole("region", { name: "Today" });
+    expect(
+      cards.compareDocumentPosition(todayStats) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("never names a dog held out for a blind review in the digest chips", async () => {
+    digests.today = digestFixture({
+      dogs: [digestDogFixture({ dogKey: -2, line: "A dog: active 40 min." })],
+    });
+    await renderHome();
+    const today = await screen.findByRole("region", { name: "Today so far" });
+    expect(within(today).getByText("Hidden during blind review")).toBeTruthy();
+    expect(within(today).queryByText("Dog A")).toBeNull();
+  });
+
+  it("shows the prose labelled below the facts, never in their place", async () => {
+    digests.yesterday = digestFixture({
+      day: DIGEST_YESTERDAY,
+      headline: YESTERDAY_HEADLINE,
+      prose: {
+        text: "A calm day: the dogs dozed in the garden and barked twice.",
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        createdMs: HOME_NOW - HOUR,
+      },
+    });
+    await renderHome();
+    const yesterday = await screen.findByRole("region", { name: "Yesterday" });
+    const headline = within(yesterday).getByText(YESTERDAY_HEADLINE);
+    const prose = within(yesterday).getByText(/A calm day/);
+    expect(headline.compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      within(yesterday).getByText("Written by Gemini · gemini-3.5-flash-lite, can be wrong"),
+    ).toBeTruthy();
+    // No prose on today's card: nothing to label.
+    const today = screen.getByRole("region", { name: "Today so far" });
+    expect(within(today).queryByText(/Written/)).toBeNull();
+  });
+
+  it("refetches the digest on caption.updated and stats.updated", async () => {
+    const { calls } = await renderHome();
+    await screen.findByRole("region", { name: "Yesterday" });
+    const digestCalls = () => calls.filter((c) => c.url.startsWith("/api/summaries/digest")).length;
+    const before = digestCalls();
+    act(() => {
+      FakeEventSource.last?.onopen?.();
+      FakeEventSource.last?.emit({
+        type: "caption.updated",
+        subjectKind: "track",
+        subjectId: 11,
+        cameraId: "garden",
+      });
+    });
+    await waitFor(() => expect(digestCalls()).toBeGreaterThanOrEqual(before + 2));
+  });
+
+  it("says when the digest cannot be loaded and keeps the rest of the page", async () => {
+    digests.today = { not: "a digest" };
+    await renderHome();
+    expect(await screen.findByText(/The daily digest is not available/)).toBeTruthy();
+    expect(await within(feed()).findByText("Dog A on Garden")).toBeTruthy();
   });
 
   it("hides the identity guess of a held-out track", async () => {

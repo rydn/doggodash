@@ -65,6 +65,8 @@ export function toggleFor(kind: NotificationKind): keyof NotifyToggles | null {
       return "longBark";
     case "unknown_animal":
       return "unknownAnimal";
+    case "daily_digest":
+      return "dailyDigest";
     default:
       return null;
   }
@@ -96,6 +98,8 @@ export function tagsFor(kind: NotificationKind): string[] {
       return ["dog", "loud_sound"];
     case "unknown_animal":
       return ["eyes"];
+    case "daily_digest":
+      return ["dog", "spiral_notepad"];
     default:
       return [kind];
   }

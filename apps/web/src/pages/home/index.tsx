@@ -1,7 +1,7 @@
-// Home dashboard (/, docs/ui-design.md 3): the "now" strip, the cameras, today at a glance, the
-// live activity feed and quick actions. The feed stays live through the app's one SSE
-// connection (its queries sit under the keys api/events.ts invalidates); while SSE is down the
-// feed queries poll every minute.
+// Home dashboard (/, docs/ui-design.md 3): the "now" strip, the cameras, the daily digest
+// cards, today at a glance, the live activity feed and quick actions. The feed stays live
+// through the app's one SSE connection (its queries sit under the keys api/events.ts
+// invalidates); while SSE is down the feed queries poll every minute.
 
 import { STATS_DOG_KEYS } from "@doggodash/shared/api";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -18,6 +18,7 @@ import { notificationsQuery } from "../health/index.js";
 import { spansQuery } from "../identity-review/queries.js";
 import { statsDaysQuery, statsOverviewQuery } from "../stats/queries.js";
 import { CameraStrip } from "./CameraStrip.js";
+import { DigestCards } from "./DigestCards.js";
 import { buildFeed, feedFromMs, greeting } from "./feed-math.js";
 import styles from "./Home.module.css";
 import type { HomeSearch } from "./home-search.js";
@@ -133,6 +134,7 @@ export function HomePage({ search, onSearchChange }: HomePageProps) {
         </div>
         <div className={styles["sideCol"]}>
           <div className={styles["todaySlot"]}>
+            <DigestCards dogs={dogList} />
             <TodayCards
               overview={overview.data}
               household={household.data?.[0]}

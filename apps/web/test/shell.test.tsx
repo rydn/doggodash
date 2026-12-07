@@ -43,6 +43,7 @@ describe("nav items", () => {
   it("puts every non-tab destination of the design in the More sheet", () => {
     expect(moreItems().map((i) => i.label)).toEqual([
       "Stats",
+      "Daily digest",
       "Label crops",
       "Review & evaluate",
       "Behaviour",
@@ -74,6 +75,9 @@ describe("nav items", () => {
     expect(activeItem("/barks/review")?.label).toBe("Review barks");
     expect(activeItem("/behaviour/review")?.label).toBe("Review behaviour");
     expect(activeItem("/livestream")).toBeUndefined();
+    expect(activeItem("/digest")?.label).toBe("Daily digest");
+    expect(activeItem("/digest/2026-12-06")?.label).toBe("Daily digest");
+    expect(pageTitle("/digest/2026-12-06")).toBe("Daily digest");
     expect(pageTitle("/camera/fake-1")).toBe("Camera");
     expect(pageTitle("/timeline/fake-1")).toBe("Timeline");
     expect(pageTitle("/events")).toBe("Events");

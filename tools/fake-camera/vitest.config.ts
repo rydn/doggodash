@@ -5,6 +5,6 @@ export default defineConfig({
   test: {
     name: "fake-camera",
     include: ["test/**/*.test.ts"],
-    exclude: process.env["RUN_INT"] === "1" ? [] : ["**/*.int.test.ts"],
+    exclude: ["1", "full"].includes(process.env["RUN_INT"] ?? "") ? [] : ["**/*.int.test.ts"],
   },
 });

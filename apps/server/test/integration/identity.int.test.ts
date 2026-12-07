@@ -1,62 +1,60 @@
 // Phase 4 (T15): dog identity and activity end to end with the REAL dd-daemon against the fake
 // camera's two-dogs scene (tools/fake-camera/src/two-dogs.ts). Never the real cameras, never a
 // real recording, nobody's dogs: dog A is the public-domain photo, dog B the same photo mirrored
-// and recoloured. Runs only with RUN_INT=1; skips, saying why, without go2rtc, ffmpeg, a built
-// dd-daemon (target/release, target/debug or DD_DAEMON_BIN; run `cargo build --release -p
-// dd-daemon` first), the RF-DETR model or the dog photo.
-// - "fake embedder": the daemon's colour-statistics embedder (`analytics.embedder: fake`). The
-//   scene is the truth: A is always in the left half of the frame, B in the right half (they never
-//   cross), so crops and tracks are labelled from their box centre, never by a human. Cycle 1:
-//   crops arrive, every track unknown; its crops are labelled through the API. Cycle 2: every
-//   track is identified, activity, playing and zone visits are derived; a correction moves the
-//   activity; a held-out span over cycle 2 is evaluated and refused for export. Then the picture
-//   turns greyscale (--ir-after): IR tracks stay unknown until IR crops are labelled, and the
-//   next IR cycle is identified from the IR gallery.
-// - "real DINOv2": only when models/dinov2-s.onnx (or DD_DINOV2_MODEL) exists. Checks that the
-//   real embedder separates the two synthetic dogs and measures its latency and CPU.
-import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+// and recoloured. Runs with RUN_INT=1 (or full); skips, saying why, without go2rtc, ffmpeg, a
+// built dd-daemon (target/release, target/debug or DD_DAEMON_BIN; run `cargo build --release -p
+// dd-daemon` first), the RF-DETR model or the dog photo. The real DINOv2 suite is
+// identity-dinov2.int.test.ts.
+// "fake embedder": the daemon's colour-statistics embedder (`analytics.embedder: fake`). The scene
+// is the truth: A is always in the left half of the frame, B in the right half (they never cross),
+// so crops and tracks are labelled from their box centre, never by a human. Cycle 1: crops
+// arrive, every track unknown; its crops are labelled through the API. Cycle 2: every track is
+// identified, activity, playing and zone visits are derived; a correction moves the activity; a
+// held-out span over cycle 2 is evaluated and refused for export. Then the picture turns
+// greyscale (--ir-after) one settle cycle after cycle 2: IR tracks stay unknown until IR crops are labelled,
+// and the next IR cycle is identified from the IR gallery.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
-import { trackEmbeddings, trackIdentities, trackSamples, tracks } from "@doggodash/db";
-import {
-  ensureDogPhoto,
-  type FakeCamera,
-  type FakePorts,
-  startFakeCamera,
-  TWO_DOGS,
-} from "@doggodash/fake-camera";
+import { trackEmbeddings } from "@doggodash/db";
+import { type FakeCamera, type FakePorts, startFakeCamera, TWO_DOGS } from "@doggodash/fake-camera";
 import type {
   ActivitySegment,
-  Crop,
-  Gallery,
   IdentityEvaluation,
   IdentitySpan,
   Interaction,
-  ServerEvent,
   TrackIdentity,
   ZoneVisit,
 } from "@doggodash/shared";
-import { and, asc, eq, gte, inArray, lt } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAreas, type Services } from "../../src/services.js";
+import { createAreas } from "../../src/services.js";
 import { tempDir } from "../helpers.js";
 import {
   ApiClient,
-  executable,
   FFMPEG,
-  FFPROBE,
   GO2RTC,
-  REPO_ROOT,
-  readSetupToken,
   type Stack,
   startStack,
   waitFor,
   writeConfigs,
 } from "./helpers.js";
-
-const run = promisify(execFile);
+import {
+  CAMERA,
+  CYCLE_MS,
+  camerasYaml,
+  cycleAtOrAfter,
+  type DogName,
+  daemonCpuUntil,
+  describeTracks,
+  MAX_SESSIONS,
+  pre,
+  RTSP_PASS,
+  RTSP_USER,
+  serverYaml,
+  sleep,
+  sseReader,
+  suite,
+  type Track,
+} from "./identity-scene.js";
 
 // Own ports: not those of the other integration suites, the fake camera's own test,
 // test/real/fake-perf.ts or `pnpm dev`.
@@ -69,402 +67,11 @@ const FAKE_PORTS: FakePorts = {
 };
 const SERVER_GO2RTC = { api: 41984, rtsp: 41054, webrtc: 41055 };
 const ANALYTICS_PORT = 22496;
-const DINO_FAKE_PORTS: FakePorts = {
-  rtsp: 19754,
-  go2rtcRtsp: 19755,
-  go2rtcApi: 13184,
-  control: 13185,
-  onvifBase: 13220,
-};
-const DINO_SERVER_GO2RTC = { api: 42984, rtsp: 41154, webrtc: 41155 };
-const DINO_ANALYTICS_PORT = 22596;
-const RTSP_USER = "devuser";
-const RTSP_PASS = "devpass-identity";
-const CAMERA = "fake-1";
-const MAX_SESSIONS = 2;
-const CYCLE_MS = TWO_DOGS.cycleS * 1000;
-/** Tracks of a cycle have ended by then (both dogs run out at 46.5 s). */
-const CYCLE_DONE_MS = 52_000;
-const SEGMENT_SECONDS = 10;
-const DOG_GROUP = ["dog", "cat"] as const;
-
-const DAEMON_BIN =
-  process.env["DD_DAEMON_BIN"] ??
-  [
-    join(REPO_ROOT, "target", "release", "dd-daemon"),
-    join(REPO_ROOT, "target", "debug", "dd-daemon"),
-  ].find(executable) ??
-  join(REPO_ROOT, "target", "release", "dd-daemon");
-const MODEL = process.env["DD_MODEL_PATH"] ?? join(REPO_ROOT, "models", "rfdetr-n.onnx");
-const DINOV2 = process.env["DD_DINOV2_MODEL"] ?? join(REPO_ROOT, "models", "dinov2-s.onnx");
-
-const sha256Of = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
-
-async function preconditions(): Promise<{ missing: string[]; photo: string | null }> {
-  const missing: string[] = [];
-  if (!executable(GO2RTC)) missing.push(`go2rtc (${GO2RTC})`);
-  if (!(existsSync(FFMPEG) || FFMPEG === "ffmpeg")) missing.push("ffmpeg");
-  if (!executable(DAEMON_BIN))
-    missing.push(`dd-daemon (cargo build --release -p dd-daemon, or DD_DAEMON_BIN)`);
-  if (!existsSync(MODEL)) missing.push(`RF-DETR model (${MODEL}; models/MODELS.md)`);
-  if (missing.length > 0) return { missing, photo: null };
-  const photo = await ensureDogPhoto();
-  if (!photo.path) return { missing: [`dog photo: ${photo.skip}`], photo: null };
-  return { missing, photo: photo.path };
-}
-
-const pre =
-  process.env["RUN_INT"] === "1" ? await preconditions() : { missing: ["RUN_INT"], photo: null };
-if (pre.missing.length > 0 && process.env["RUN_INT"] === "1") {
-  console.warn(`identity integration test skipped, missing: ${pre.missing.join("; ")}`);
-}
-const dinoMissing =
-  pre.missing.length > 0
-    ? pre.missing
-    : existsSync(DINOV2)
-      ? []
-      : [`DINOv2-S model (${DINOV2}; tools/export-dinov2, models/MODELS.md)`];
-if (pre.missing.length === 0 && dinoMissing.length > 0) {
-  console.warn(`identity integration test: DINOv2 suite skipped, missing: ${dinoMissing[0]}`);
-}
-if (pre.missing.length === 0) {
-  console.log(
-    `identity integration test: dd-daemon ${DAEMON_BIN} sha256 ${sha256Of(DAEMON_BIN).slice(0, 16)}`,
-  );
-}
-
-type Track = typeof tracks.$inferSelect;
-type Embedding = typeof trackEmbeddings.$inferSelect;
-type DogName = "A" | "B";
-type Truth = DogName | "mixed";
-
 /**
- * The scene's truth for a box: A is always in the left half, B in the right (they never cross).
- * The tracker sometimes switches dogs (it has jumped from A to B, two body lengths away, when
- * play started), so a track's truth comes from where its crops were cut, which is what the
- * matcher sees: all on one side names that dog, both sides is "mixed" (what a user would answer
- * in the review). A track without crops takes the side most of its samples were on.
+ * Time from the start of the suite (before the fake camera and the stack start) until the
+ * embedder must be ready, so the cycle after it can be cycle 1 (the suite logs how long it took).
  */
-const truthOfX = (centreX: number): DogName => (centreX < 0.5 ? "A" : "B");
-const truthOfCrop = (c: Crop): DogName => truthOfX(c.box.x + c.box.w / 2);
-
-function serverYaml(o: {
-  dir: string;
-  go2rtc: { api: number; rtsp: number; webrtc: number };
-  analyticsPort: number;
-  analytics: string[];
-}): string {
-  const dataDir = join(o.dir, "data");
-  const recordingsDir = join(o.dir, "recordings");
-  mkdirSync(recordingsDir, { recursive: true });
-  const extra = o.analytics.map((line) => `  ${line}\n`).join("");
-  return `version: 1
-data_dir: ${dataDir}
-recordings:
-  dir: ${recordingsDir}
-  segment_seconds: ${SEGMENT_SECONDS}
-  retention_days: 14
-  min_free_gib: 0
-  min_free_percent: 0
-http: { host: 127.0.0.1, port: 18984, allowed_clients: [loopback] }
-go2rtc:
-  binary: ${GO2RTC}
-  api_port: ${o.go2rtc.api}
-  rtsp_port: ${o.go2rtc.rtsp}
-  webrtc_listen: "127.0.0.1:${o.go2rtc.webrtc}"
-ffmpeg: { ffmpeg: ${FFMPEG}, ffprobe: ${FFPROBE} }
-analytics:
-  enabled: true
-  binary: ${DAEMON_BIN}
-  port: ${o.analyticsPort}
-  model: ${MODEL}
-  model_sha256: "${sha256Of(MODEL)}"
-  # CPU only: a cold CoreML compile would only slow the test down.
-  execution_provider: cpu
-  # The dogs are a third of the frame high: the sub stream finds them, no main stream pass.
-  tile_fps: 0
-  idle_fps: 5
-  active_fps: 10
-${extra}log_level: info
-`;
-}
-
-function camerasYaml(ports: FakePorts): string {
-  return `version: 1
-cameras:
-  - id: ${CAMERA}
-    name: Fake 1
-    host: 127.0.0.1
-    rtsp: { port: ${ports.rtsp}, username: ${RTSP_USER}, password: ${RTSP_PASS}, main_path: ${CAMERA}-main, sub_path: ${CAMERA}-sub }
-    onvif: { port: ${ports.onvifBase} }
-`;
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-/** Start (Unix ms) of the first scene cycle that begins at or after `ms`. */
-const cycleAtOrAfter = (ms: number) => Math.ceil(ms / CYCLE_MS) * CYCLE_MS;
-
-/** Reads the server's SSE stream (/api/events) into `events` until stopped. */
-function sseReader(origin: string, cookie: string) {
-  const events: ServerEvent[] = [];
-  const abort = new AbortController();
-  const done = (async () => {
-    const res = await fetch(`${origin}/api/events`, {
-      headers: { origin, cookie, accept: "text/event-stream" },
-      signal: abort.signal,
-    });
-    if (!res.ok || !res.body) throw new Error(`SSE answered ${res.status}`);
-    const decoder = new TextDecoder();
-    let buffer = "";
-    for await (const chunk of res.body) {
-      buffer += decoder.decode(chunk as Uint8Array, { stream: true });
-      for (;;) {
-        const end = buffer.indexOf("\n\n");
-        if (end < 0) break;
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const data = frame
-          .split("\n")
-          .filter((l) => l.startsWith("data:"))
-          .map((l) => l.slice(5).trim())
-          .join("\n");
-        if (data) events.push(JSON.parse(data) as ServerEvent);
-      }
-    }
-  })().catch((err: unknown) => {
-    if (!abort.signal.aborted) throw err;
-  });
-  return {
-    events,
-    stop: async () => {
-      abort.abort();
-      await done.catch(() => {});
-    },
-  };
-}
-
-/** Cumulative CPU seconds of a process (ps TIME: [[dd-]hh:]mm:ss.ss), 0 when it is gone. */
-async function cpuSeconds(pid: number): Promise<number> {
-  const out = await run("ps", ["-o", "time=", "-p", String(pid)]).then(
-    (r) => r.stdout.trim(),
-    () => "",
-  );
-  if (!out) return 0;
-  const [days, rest] = out.includes("-") ? out.split("-") : ["0", out];
-  const parts = (rest ?? "").split(":").map(Number);
-  let s = 0;
-  for (const part of parts) s = s * 60 + part;
-  return Number(days) * 86400 + s;
-}
-
-/** The dd-daemon child of this process: pid and resident set size (MiB). */
-async function daemonProcess(): Promise<{ pid: number; rssMiB: number } | null> {
-  const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid=,rss=,command="]);
-  for (const line of stdout.split("\n")) {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
-    if (m && Number(m[2]) === process.pid && (m[4] ?? "").startsWith(DAEMON_BIN)) {
-      return { pid: Number(m[1]), rssMiB: Number(m[3]) / 1024 };
-    }
-  }
-  return null;
-}
-
-/** Daemon CPU (% of one core) from now until `untilMs`. */
-async function daemonCpuUntil(untilMs: number): Promise<{ pct: number; rssMiB: number }> {
-  const proc = await daemonProcess();
-  if (!proc) throw new Error("no dd-daemon child process");
-  const t0 = Date.now();
-  const c0 = await cpuSeconds(proc.pid);
-  await sleep(untilMs - Date.now());
-  const c1 = await cpuSeconds(proc.pid);
-  const rss = (await daemonProcess())?.rssMiB ?? proc.rssMiB;
-  return { pct: ((c1 - c0) / ((Date.now() - t0) / 1000)) * 100, rssMiB: rss };
-}
-
-/** Everything one suite needs: the stack, the fake camera, an API client and DB probes. */
-function suite(get: () => { stack: Stack | null; fake: FakeCamera | null; api: ApiClient | null }) {
-  const services = (): Services => {
-    const { stack } = get();
-    if (!stack) throw new Error("stack is not running");
-    return stack.server.services;
-  };
-  const api = (): ApiClient => {
-    const { api } = get();
-    if (!api) throw new Error("not signed in");
-    return api;
-  };
-  const db = () => services().db.db;
-  const cycleTracks = (cycleMs: number): Track[] =>
-    db()
-      .select()
-      .from(tracks)
-      .where(
-        and(
-          eq(tracks.cameraId, CAMERA),
-          inArray(tracks.class, [...DOG_GROUP]),
-          gte(tracks.startMs, cycleMs),
-          lt(tracks.startMs, cycleMs + CYCLE_MS),
-        ),
-      )
-      .orderBy(asc(tracks.startMs))
-      .all();
-  const embeddingsOf = (trackId: number): Embedding[] =>
-    db()
-      .select()
-      .from(trackEmbeddings)
-      .where(eq(trackEmbeddings.trackId, trackId))
-      .orderBy(asc(trackEmbeddings.tsMs))
-      .all();
-  const identityOf = (trackId: number) =>
-    db().select().from(trackIdentities).where(eq(trackIdentities.trackId, trackId)).get();
-  const truthOf = (t: Track): Truth => {
-    const sides = new Set(embeddingsOf(t.id).map((e) => truthOfX(e.x + e.w / 2)));
-    if (sides.size === 2) return "mixed";
-    const [side] = [...sides];
-    if (side) return side;
-    const xs = db()
-      .select({ x: trackSamples.x, w: trackSamples.w })
-      .from(trackSamples)
-      .where(eq(trackSamples.trackId, t.id))
-      .all()
-      .map((p) => p.x + p.w / 2);
-    if (xs.length === 0) return truthOfX(t.bestX + t.bestW / 2);
-    return xs.filter((x) => x < 0.5).length * 2 >= xs.length ? "A" : "B";
-  };
-  return {
-    truthOf,
-    /** Tracks the matcher can name: 2+ crops (minVotes), all of one dog. */
-    voting: (ts: Track[]): Array<Track & { truth: DogName }> =>
-      ts.flatMap((t) => {
-        const truth = truthOf(t);
-        return truth !== "mixed" && embeddingsOf(t.id).length >= 2 ? [{ ...t, truth }] : [];
-      }),
-    services,
-    api,
-    cycleTracks,
-    embeddingsOf,
-    identityOf,
-    embed: () => services().analytics.analyticsStatus().embed,
-    fakeSessions: async () =>
-      (await get().fake?.status())?.cameras.find((c) => c.id === CAMERA)?.sessions ?? 0,
-    go2rtcConsumers: async (): Promise<{ main: number; sub: number }> => {
-      const s = services();
-      const res = await fetch(s.go2rtc.apiUrl("/api/streams"), {
-        headers: s.go2rtc.apiHeaders(),
-        signal: AbortSignal.timeout(2000),
-      });
-      const body = (await res.json()) as Record<string, { consumers?: unknown[] | null }>;
-      return {
-        main: body[`${CAMERA}_main`]?.consumers?.length ?? 0,
-        sub: body[`${CAMERA}_sub`]?.consumers?.length ?? 0,
-      };
-    },
-    async signIn(runDir: string): Promise<void> {
-      const res = await api().post("/api/auth/setup", {
-        setupToken: readSetupToken(runDir),
-        username: "admin",
-        password: "correct horse battery",
-      });
-      if (res.status !== 204) throw new Error(`setup answered ${res.status}`);
-    },
-    /** Waits until every dog-group track of the cycle has ended (and late embeddings landed). */
-    async cycleDone(cycleMs: number): Promise<Track[]> {
-      await sleep(cycleMs + CYCLE_DONE_MS - Date.now());
-      const done = await waitFor(
-        () => {
-          const ts = cycleTracks(cycleMs);
-          return ts.length > 0 && ts.every((t) => t.endMs !== null) ? ts : null;
-        },
-        20_000,
-        `the tracks of the cycle at ${new Date(cycleMs).toISOString()} to end`,
-        500,
-      );
-      // The embed thread lags the pipeline by up to its 8-job queue.
-      await sleep(1500);
-      return done.length === cycleTracks(cycleMs).length ? cycleTracks(cycleMs) : done;
-    },
-    /** All crops of a time range (every page). */
-    async crops(q: Record<string, string | number>): Promise<Crop[]> {
-      const out: Crop[] = [];
-      let cursor: string | null = null;
-      do {
-        const params: URLSearchParams = new URLSearchParams({
-          cameraId: CAMERA,
-          limit: "200",
-          order: "time",
-          ...Object.fromEntries(Object.entries(q).map(([k, v]) => [k, String(v)])),
-          ...(cursor ? { cursor } : {}),
-        });
-        const res: { status: number; body: { items: Crop[]; nextCursor: string | null } } =
-          await api().get<{ items: Crop[]; nextCursor: string | null }>(
-            `/api/identity/crops?${params}`,
-          );
-        if (res.status !== 200) throw new Error(`crops answered ${res.status}`);
-        out.push(...res.body.items);
-        cursor = res.body.nextCursor;
-      } while (cursor);
-      return out;
-    },
-    /** Labels crops from the scene truth; returns how many per dog. */
-    async labelCrops(items: Crop[], dogs: Record<DogName, number>) {
-      const counts: Record<DogName, number> = { A: 0, B: 0 };
-      for (let i = 0; i < items.length; i += 200) {
-        const page = items.slice(i, i + 200);
-        const res = await api().post<{ updated: number; refused: unknown[] }>(
-          "/api/identity/crops/labels",
-          {
-            items: page.map((c) => ({
-              embeddingId: c.embeddingId,
-              identity: "dog",
-              dogId: dogs[truthOfCrop(c)],
-            })),
-          },
-        );
-        expect(res.status).toBe(200);
-        expect(res.body.refused).toEqual([]);
-        expect(res.body.updated).toBe(page.length);
-      }
-      for (const c of items) counts[truthOfCrop(c)] += 1;
-      return counts;
-    },
-    gallery: async () => (await api().get<Gallery>("/api/identity/gallery")).body,
-  };
-}
-
-/** One line per track, for the log. */
-function describeTracks(
-  label: string,
-  cycleMs: number,
-  ts: Track[],
-  embeddingsOf: (id: number) => Embedding[],
-  identityOf: (id: number) => typeof trackIdentities.$inferSelect | undefined,
-  dogNames: Map<number, DogName>,
-  truthOf: (t: Track) => Truth,
-) {
-  console.log(
-    `${label}:`,
-    JSON.stringify(
-      ts.map((t) => {
-        const id = identityOf(t.id);
-        const em = embeddingsOf(t.id);
-        return {
-          id: t.id,
-          class: t.class,
-          s: [(t.startMs - cycleMs) / 1000, ((t.endMs ?? t.startMs) - cycleMs) / 1000],
-          x: Number((t.bestX + t.bestW / 2).toFixed(3)),
-          truth: truthOf(t),
-          embeddings: em.length,
-          lighting: [...new Set(em.map((e) => e.lighting))],
-          auto: id?.autoStatus,
-          autoDog: id?.autoDogId == null ? null : dogNames.get(id.autoDogId),
-          effective: id?.effectiveStatus,
-          dog: id?.effectiveDogId == null ? null : dogNames.get(id.effectiveDogId),
-          votes: id?.autoVotes,
-        };
-      }),
-    ),
-  );
-}
+const BOOT_MS = 40_000;
 
 describe.skipIf(pre.missing.length > 0)(
   "dog identity and activity with the real dd-daemon (two-dogs scene, fake embedder)",
@@ -481,10 +88,20 @@ describe.skipIf(pre.missing.length > 0)(
     const limitHits = () => fakeLog.filter((l) => l.includes("session limit"));
     let maxSessions = 0;
     let sessionTimer: ReturnType<typeof setInterval> | undefined;
-    // The picture turns greyscale at a cycle boundary at least 215 s after the start: room for
-    // the boot, cycle 1 (crops) and cycle 2 (identified) in colour before it.
-    const irAtMs = cycleAtOrAfter(Date.now() + 215_000);
+    // Cycle 1 (crops) is the first whole cycle that starts BOOT_MS after the suite began, cycle 2
+    // (identified) the next one, then one colour cycle to settle, and the picture turns greyscale
+    // after it. (It used to turn at the first boundary 215 s after the start, one or two idle
+    // cycles.) The settle cycle is needed: when resting A has two tracks, the one the run phase
+    // does not pick up waits, lost and stationary, for MAX_LOST_STATIONARY_MS where A rests, which
+    // is also where the next cycle's A stands after walking in. Greyscale A is first detected
+    // late in the walk-in, already on that spot, so in an IR cycle right after cycle 2 the old
+    // track took A over (an A track of cycle 2 still open at +72 s, IR embeddings on it, no A
+    // track of its own in IR cycle 1 until play). In colour A is tracked from the frame edge, so
+    // the stale track just ends. The fake camera reads irAfterS once, so the plan is fixed here.
+    const c1Planned = cycleAtOrAfter(Date.now() + BOOT_MS);
+    const irAtMs = c1Planned + 3 * CYCLE_MS;
     let c1 = 0;
+    let embedReadyMs = 0;
     const dogs: Record<DogName, number> = { A: 0, B: 0 };
     const dogNames = new Map<number, DogName>();
     const zones: Record<"edge" | "centre", number> = { edge: 0, centre: 0 };
@@ -569,6 +186,11 @@ describe.skipIf(pre.missing.length > 0)(
         30_000,
         "embedder ready",
       );
+      embedReadyMs = Date.now();
+      console.log(
+        `identity: embedder ready ${((embedReadyMs - started) / 1000).toFixed(1)} s after the ` +
+          `start (budget ${BOOT_MS / 1000} s), cycle 1 at +${((c1Planned - started) / 1000).toFixed(1)} s`,
+      );
       expect(embed?.model).toBe("fake");
       // The dogs (names are DB-only; the test's are made up).
       for (const name of ["A", "B"] as const) {
@@ -640,9 +262,15 @@ describe.skipIf(pre.missing.length > 0)(
     }, 180_000);
 
     it("cycle 1: crops arrive, every track stays unknown until crops are labelled", async () => {
-      // The first whole cycle after the embedder was ready.
-      c1 = cycleAtOrAfter(Date.now());
-      expect(c1 + 2 * CYCLE_MS).toBeLessThanOrEqual(irAtMs);
+      // A whole cycle after the embedder was ready (planned at the start; see BOOT_MS).
+      c1 = c1Planned;
+      if (embedReadyMs > c1) {
+        throw new Error(
+          `the embedder was ready ${(embedReadyMs - c1) / 1000} s into the planned cycle 1: ` +
+            `the stack took longer than BOOT_MS (${BOOT_MS} ms) to start`,
+        );
+      }
+      expect(c1 + 3 * CYCLE_MS).toBeLessThanOrEqual(irAtMs);
       const ts = await s.cycleDone(c1);
       report("cycle 1 tracks", c1, ts);
       const maxPerTrack = s.services().settings.get().analytics.identity.embed.maxPerTrack;
@@ -1082,164 +710,3 @@ describe.skipIf(pre.missing.length > 0)(
     }, 240_000);
   },
 );
-
-/** Nearest-centroid accuracy with each crop left out of its own centroid. */
-function leaveOneOutAccuracy(items: Array<{ v: Float32Array; dog: DogName }>): number {
-  const dim = items[0]?.v.length ?? 0;
-  const sums: Record<DogName, Float64Array> = {
-    A: new Float64Array(dim),
-    B: new Float64Array(dim),
-  };
-  const n: Record<DogName, number> = { A: 0, B: 0 };
-  for (const it of items) {
-    n[it.dog] += 1;
-    for (let i = 0; i < dim; i++) sums[it.dog][i] = (sums[it.dog][i] ?? 0) + (it.v[i] ?? 0);
-  }
-  const cos = (v: Float32Array, sum: Float64Array, minus: Float32Array | null) => {
-    let dot = 0;
-    let norm = 0;
-    for (let i = 0; i < dim; i++) {
-      const c = (sum[i] ?? 0) - (minus ? (minus[i] ?? 0) : 0);
-      dot += (v[i] ?? 0) * c;
-      norm += c * c;
-    }
-    return norm > 0 ? dot / Math.sqrt(norm) : -1;
-  };
-  let correct = 0;
-  for (const it of items) {
-    const other: DogName = it.dog === "A" ? "B" : "A";
-    const own = cos(it.v, sums[it.dog], it.v);
-    if (own > cos(it.v, sums[other], null)) correct += 1;
-  }
-  return items.length > 0 ? correct / items.length : 0;
-}
-
-const vectorOf = (e: Embedding) =>
-  new Float32Array(e.vector.buffer.slice(e.vector.byteOffset, e.vector.byteOffset + e.dim * 4));
-
-describe.skipIf(dinoMissing.length > 0)("real DINOv2-S on the synthetic two-dogs scene", () => {
-  let tmp: ReturnType<typeof tempDir>;
-  let fake: FakeCamera | null = null;
-  let stack: Stack | null = null;
-  let client: ApiClient | null = null;
-  const started = Date.now();
-  const s = suite(() => ({ stack, fake, api: client }));
-  const dogs: Record<DogName, number> = { A: 0, B: 0 };
-  let r1 = 0;
-
-  beforeAll(async () => {
-    tmp = tempDir("dd-identity-dino-int-");
-    fake = await startFakeCamera({
-      light: true,
-      ports: DINO_FAKE_PORTS,
-      go2rtcBin: GO2RTC,
-      ffmpegBin: FFMPEG,
-      runDir: join(tmp.dir, "fake"),
-      credentials: { username: RTSP_USER, password: RTSP_PASS },
-      maxSessionsPerCamera: MAX_SESSIONS,
-      twoDogs: { image: pre.photo ?? "", cameras: [CAMERA] },
-    });
-    const paths = writeConfigs(
-      tmp.dir,
-      serverYaml({
-        dir: tmp.dir,
-        go2rtc: DINO_SERVER_GO2RTC,
-        analyticsPort: DINO_ANALYTICS_PORT,
-        analytics: [
-          "embedder: dinov2",
-          `embed_model: ${DINOV2}`,
-          `embed_model_sha256: "${sha256Of(DINOV2)}"`,
-          "embed_ep: cpu",
-        ],
-      }),
-      camerasYaml(DINO_FAKE_PORTS),
-    );
-    stack = await startStack(paths, (core) =>
-      createAreas(core, { analytics: { identity: { rebuildDebounceMs: 300 } } }),
-    );
-    client = new ApiClient(stack.origin);
-    await s.signIn(join(tmp.dir, "data", "run"));
-  }, 60_000);
-
-  afterAll(async () => {
-    await stack?.stop().catch(() => {});
-    await fake?.stop();
-    if (process.env["KEEP_INT_TMP"] !== "1") tmp?.cleanup();
-    console.log(`DINOv2 integration runtime ${Math.round((Date.now() - started) / 1000)} s`);
-  }, 60_000);
-
-  it("separates the two synthetic dogs (crops of one cycle, nearest centroid)", async () => {
-    const svc = s.services();
-    await waitFor(() => svc.analytics.analyticsStatus().state === "running", 45_000, "daemon");
-    const embed = await waitFor(
-      () => (s.embed()?.state === "ready" ? s.embed() : null),
-      60_000,
-      "DINOv2 ready",
-    );
-    expect(embed?.model).toMatch(/^dinov2-s:[0-9a-f]{12}$/);
-    for (const name of ["A", "B"] as const) {
-      const res = await s.api().post<{ id: number }>("/api/dogs", { name: `Dog ${name}` });
-      dogs[name] = res.body.id;
-    }
-    r1 = cycleAtOrAfter(Date.now());
-    const ts = await s.cycleDone(r1);
-    const items = ts.flatMap((t) =>
-      s.embeddingsOf(t.id).map((e) => ({ v: vectorOf(e), dog: truthOfX(e.x + e.w / 2) })),
-    );
-    expect(items.length).toBeGreaterThan(6);
-    expect(items[0]?.v.length).toBe(384);
-    const cosine = (a: Float32Array, b: Float32Array) =>
-      a.reduce((sum, x, i) => sum + x * (b[i] ?? 0), 0);
-    const pairs = { same: [] as number[], other: [] as number[] };
-    items.forEach((x, i) => {
-      for (const y of items.slice(i + 1))
-        (x.dog === y.dog ? pairs.same : pairs.other).push(cosine(x.v, y.v));
-    });
-    const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
-    const loo = leaveOneOutAccuracy(items);
-    const e = s.embed();
-    console.log(
-      `DINOv2 on the two-dogs scene: ${items.length} crops (A ${items.filter((i) => i.dog === "A").length}, ` +
-        `B ${items.filter((i) => i.dog === "B").length}); mean cosine same dog ` +
-        `${mean(pairs.same).toFixed(3)}, other dog ${mean(pairs.other).toFixed(3)}; leave-one-out ` +
-        `nearest-centroid accuracy ${loo.toFixed(3)}; infer p50 ${e?.inferP50Ms} ms, p95 ` +
-        `${e?.inferP95Ms} ms; dropped ${e?.dropped}`,
-    );
-    expect(mean(pairs.same)).toBeGreaterThan(mean(pairs.other));
-    expect(loo).toBeGreaterThanOrEqual(0.9);
-  }, 240_000);
-
-  it("identifies the next cycle from labelled crops (informative) and measures the embed CPU", async () => {
-    const crops = await s.crops({ from: r1, to: r1 + CYCLE_MS });
-    await s.labelCrops(crops, dogs);
-    await waitFor(async () => (await s.gallery()).decisive.day, 10_000, "decisive gallery");
-    // Cycle 2 with the embedder on (and identification), cycle 3 with it off.
-    const r2 = r1 + CYCLE_MS;
-    await sleep(r2 - Date.now());
-    const on = await daemonCpuUntil(r2 + CYCLE_MS);
-    const ts = s.cycleTracks(r2);
-    const voting = s.voting(ts);
-    const right = voting.filter((t) => {
-      const id = s.identityOf(t.id);
-      return id?.effectiveStatus === "dog" && id.effectiveDogId === dogs[t.truth];
-    });
-    const e = s.embed();
-    s.services().settings.patch({ analytics: { identity: { embed: { enabled: false } } } });
-    await waitFor(() => s.embed()?.state === "off", 30_000, "embedder off");
-    const r3 = cycleAtOrAfter(Date.now());
-    await sleep(r3 - Date.now());
-    const off = await daemonCpuUntil(r3 + CYCLE_MS);
-    s.services().settings.patch({ analytics: { identity: { embed: { enabled: true } } } });
-    console.log(
-      `DINOv2 (CPU EP, 1 intra thread), one fake camera, vision 5/10 fps: ${right.length}/` +
-        `${voting.length} voting tracks of the next cycle identified correctly (${ts.length} ` +
-        `tracks); infer p50 ${e?.inferP50Ms} ms, p95 ${e?.inferP95Ms} ms, embedded ` +
-        `${e?.embedded}, dropped ${e?.dropped}; dd-daemon ${on.pct.toFixed(1)}% of one core ` +
-        `with the embedder, ${off.pct.toFixed(1)}% without (delta ` +
-        `${(on.pct - off.pct).toFixed(1)}%); RSS ${on.rssMiB.toFixed(0)} MiB with, ` +
-        `${off.rssMiB.toFixed(0)} MiB after switching it off`,
-    );
-    expect(e?.inferP95Ms ?? Number.POSITIVE_INFINITY).toBeLessThan(500);
-    expect(e?.cropWriteErrors).toBe(0);
-  }, 300_000);
-});

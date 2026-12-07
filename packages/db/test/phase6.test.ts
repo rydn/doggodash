@@ -499,6 +499,11 @@ describe("vlm_jobs and captions", () => {
   });
 });
 
+function migrationCount(): number {
+  return JSON.parse(readFileSync(join(MIGRATIONS_DIR, "meta", "_journal.json"), "utf8")).entries
+    .length;
+}
+
 /** A copy of the committed migrations containing only the first `count` entries. */
 function migrationsPrefix(dir: string, count: number): string {
   const out = join(dir, "migrations-prefix");
@@ -551,13 +556,15 @@ describe("upgrading a phase-5 database", () => {
          VALUES (1, 'fake-1', ?, ?, 'walking', 0.5, 3)`,
       )
       .run(NOW, NOW + 3_000);
-    expect(pendingMigrations(phase5)).toBe(1);
+    // 0005 and every later migration are pending.
+    const later = migrationCount() - 5;
+    expect(pendingMigrations(phase5)).toBe(later);
     phase5.sqlite.close();
 
     const handle = openDb(file);
     try {
       const result = migrateWithBackup(handle, backups);
-      expect(result.applied).toBe(1);
+      expect(result.applied).toBe(later);
       expect(result.backupFile).not.toBeNull();
       expect(handle.sqlite.pragma("foreign_key_check")).toEqual([]);
       expect(handle.db.select().from(trackEmbeddings).get()).toMatchObject({

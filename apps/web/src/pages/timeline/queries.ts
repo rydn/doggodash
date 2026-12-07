@@ -1,8 +1,9 @@
 // Recording queries. Keys live under ["recordings", cameraId] so the SSE segment.indexed event
 // (src/api/events.ts) refreshes them; analytics markers under ["analytics", "markers", cameraId],
 // bark markers under ["audio", "markers", cameraId], activity lanes under
-// ["activity", "lanes", cameraId].
-import { apiRoutes, type ClipStatus } from "@doggodash/shared/api";
+// ["activity", "lanes", cameraId]; the recording activity (tiers and lifetimes) under
+// ["recordings", cameraId, "activity"] and window summaries under ["summaries", "window"].
+import { apiRoutes, type ClipStatus, type RecordingStep } from "@doggodash/shared/api";
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client.js";
 import { queryKeys } from "../../api/keys.js";
@@ -17,7 +18,38 @@ export const timelineKeys = {
     [...queryKeys.recordings.camera(cameraId), "timeline", span.startMs, span.endMs] as const,
   clip: (cameraId: string, clipId: string) =>
     [...queryKeys.recordings.camera(cameraId), "clip", clipId] as const,
+  /** Under the camera's recordings prefix, so segment.indexed refreshes it. */
+  activity: (cameraId: string, span: Span, step: RecordingStep) =>
+    [...queryKeys.recordings.camera(cameraId), "activity", span.startMs, span.endMs, step] as const,
+  /** The "summaries" prefix (caption.updated invalidates it). */
+  window: (cameraId: string, span: Span) =>
+    ["summaries", "window", cameraId, span.startMs, span.endMs] as const,
 };
+
+/** Recording activity of one camera over the span: per bucket tier, facts and lifetime. */
+export const recordingActivityQuery = (cameraId: string, span: Span, step: RecordingStep) =>
+  queryOptions({
+    queryKey: timelineKeys.activity(cameraId, span, step),
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.summaries.recording, {
+        params: { cameraId },
+        query: { from: span.startMs, to: span.endMs, step },
+        signal,
+      }),
+    staleTime: 60_000,
+  });
+
+/** What happened on one camera in the span (the "This hour" sheet). */
+export const windowSummaryQuery = (cameraId: string, span: Span) =>
+  queryOptions({
+    queryKey: timelineKeys.window(cameraId, span),
+    queryFn: ({ signal }) =>
+      apiRequest(apiRoutes.summaries.window, {
+        query: { from: span.startMs, to: span.endMs, cameraId },
+        signal,
+      }),
+    staleTime: 60_000,
+  });
 
 export const recordingDaysQuery = (cameraId: string) =>
   queryOptions({

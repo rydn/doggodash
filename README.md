@@ -65,7 +65,19 @@ Individual scripts:
 Tests never need cameras, the network or model files; the ones that use ffmpeg or the model
 skip without them (the RF-DETR tests look for `models/rfdetr-n.onnx` or `DD_MODEL_PATH`).
 Integration tests that need ffmpeg and go2rtc are named `*.int.test.ts` and only run with
-`RUN_INT=1`.
+`RUN_INT=1` (the fast set) or `RUN_INT=full` (also the CPU and latency measurements and the
+repeated scene cycles that only add confidence). The suites with the real `dd-daemon` need
+`cargo build --release -p dd-daemon` first. Every int file has its own ports, so one file runs on
+its own (`RUN_INT=1 pnpm --filter @doggodash/server exec vitest run test/integration/audio.int.test.ts`)
+or a directory runs its files side by side:
+
+| File (`apps/server/test/…`) | Covers |
+| --- | --- |
+| `integration/stack.int.test.ts`, `recorder/recorder.int.test.ts`, `live/live.int.test.ts` | recorder, gaps, export, go2rtc restarts, live view |
+| `integration/analytics.int.test.ts`, `integration/analytics-small.int.test.ts` | the dog-walk scene; the small dog only the main-stream tiles find |
+| `integration/audio.int.test.ts`, `integration/audio-yamnet.int.test.ts` | bark episodes with the tone tagger; real YAMNet (when `models/yamnet.onnx` exists) |
+| `integration/identity.int.test.ts`, `integration/identity-dinov2.int.test.ts` | identity, activity and IR with the fake embedder; real DINOv2 (when `models/dinov2-s.onnx` exists) |
+| `integration/stats.int.test.ts` | rollups, corrections, the long-bark alert |
 
 ## Run it locally
 

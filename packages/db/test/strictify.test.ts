@@ -27,6 +27,21 @@ describe("strictifySql", () => {
     expect(strictifySql(once)).toEqual({ sql: once, changed: 0 });
   });
 
+  it("leaves virtual tables, triggers and inserts alone", () => {
+    const input = [
+      "CREATE VIRTUAL TABLE `t_fts` USING fts5(text, content='t', content_rowid='id');\n",
+      "\nCREATE TRIGGER `t_ai` AFTER INSERT ON `t` BEGIN\n  INSERT INTO `t_fts`(rowid, text) VALUES (new.id, new.text);\nEND;\n",
+      "\nINSERT INTO `t_fts`(`t_fts`) VALUES ('rebuild');\n",
+    ].join(BP);
+    expect(strictifySql(input)).toEqual({ sql: input, changed: 0 });
+  });
+
+  it("sees a CREATE TABLE behind leading comments", () => {
+    const { sql, changed } = strictifySql("-- note\n/* more */\nCREATE TABLE t (k text);\n");
+    expect(changed).toBe(1);
+    expect(sql).toBe("-- note\n/* more */\nCREATE TABLE t (k text) STRICT;\n");
+  });
+
   it("leaves the committed migrations unchanged (they are already strict)", () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql"));
     expect(files.length).toBeGreaterThan(0);

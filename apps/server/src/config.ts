@@ -13,9 +13,12 @@ import {
   type SettingsPatch,
   settingsFromServerConfig,
   settingsSchema,
+  type VlmPlatform,
+  withVlmProvider,
 } from "@doggodash/shared";
 import { eq } from "drizzle-orm";
 import type { Clock } from "./scheduler.js";
+import { vlmPlatform } from "./vlm/platform.js";
 
 export interface LoadedConfig {
   server: ServerConfig;
@@ -105,8 +108,16 @@ function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] 
   return out;
 }
 
-/** Effective runtime settings: settings row > server config yaml > default. */
-export function getEffectiveSettings(handle: DbHandle, base: Settings): Settings {
+/**
+ * Effective runtime settings: settings row > server config yaml > default. `platform` fills the
+ * provider of VLM rows stored before caption providers (local on macOS arm64, off elsewhere;
+ * never gemini).
+ */
+export function getEffectiveSettings(
+  handle: DbHandle,
+  base: Settings,
+  platform: VlmPlatform = vlmPlatform(),
+): Settings {
   const rows = handle.db.select().from(settingsTable).all();
   const result: Settings = structuredClone(base);
   for (const row of rows) {
@@ -118,6 +129,8 @@ export function getEffectiveSettings(handle: DbHandle, base: Settings): Settings
     } catch {
       continue;
     }
+    // VLM rows stored before caption providers have no provider: the platform default.
+    if (key === "vlm") value = withVlmProvider(value, platform);
     const parsed = LEAVES[key].safeParse(value);
     if (!parsed.success) continue;
     if (key.startsWith("notify.")) {
@@ -138,11 +151,19 @@ export class SettingsStore {
   readonly #handle: DbHandle;
   readonly #base: Settings;
   readonly #clock: Clock;
+  readonly #platform: VlmPlatform;
   readonly #listeners = new Set<(s: Settings) => void>();
 
-  constructor(handle: DbHandle, config: ServerConfig, clock: Clock) {
+  /** `platform` (tests inject it) picks the default caption provider: vlm/platform.ts. */
+  constructor(
+    handle: DbHandle,
+    config: ServerConfig,
+    clock: Clock,
+    platform: VlmPlatform = vlmPlatform(),
+  ) {
     this.#handle = handle;
-    this.#base = settingsFromServerConfig(config);
+    this.#platform = platform;
+    this.#base = settingsFromServerConfig(config, platform);
     this.#clock = clock;
   }
 
@@ -152,7 +173,7 @@ export class SettingsStore {
   }
 
   get(): Settings {
-    return getEffectiveSettings(this.#handle, this.#base);
+    return getEffectiveSettings(this.#handle, this.#base, this.#platform);
   }
 
   /** Store the given fields as settings rows and return the effective settings. */

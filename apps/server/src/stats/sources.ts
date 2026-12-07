@@ -157,6 +157,55 @@ export function trackSpansIn(
     .map((r) => ({ ...r, endMs: Number(r.endMs) }));
 }
 
+export interface SourceDogTrackSpan {
+  trackId: number;
+  class: "dog" | "cat";
+  /** dogKeySql(): > 0 a dog, -1 unknown, -2 hidden (blind review), -3 other animal. */
+  dogKey: number;
+  startMs: number;
+  /** end_ms, or the last sighting while the track is open. */
+  endMs: number;
+}
+
+/**
+ * [start, coalesce(end, last_seen)) of the camera's dog-group tracks with their dog_key (the
+ * held-out blind rule included), oldest first. Same lookback and overlap rule as trackSpansIn.
+ */
+export function dogTrackSpansIn(
+  conn: Conn,
+  cameraId: string,
+  fromMs: number,
+  toMs: number,
+): SourceDogTrackSpan[] {
+  return conn
+    .select({
+      trackId: tracks.id,
+      class: tracks.class,
+      dogKey: dogKeySql(),
+      startMs: tracks.startMs,
+      endMs: trackEnd,
+    })
+    .from(tracks)
+    .leftJoin(trackIdentities, eq(trackIdentities.trackId, tracks.id))
+    .where(
+      and(
+        eq(tracks.cameraId, cameraId),
+        inArray(tracks.class, DOG_GROUP),
+        gte(tracks.startMs, fromMs - SOURCE_LOOKBACK_MS),
+        lt(tracks.startMs, toMs),
+        gt(trackEnd, fromMs),
+      ),
+    )
+    .orderBy(asc(tracks.startMs), asc(tracks.id))
+    .all()
+    .map((r) => ({
+      ...r,
+      class: r.class as "dog" | "cat",
+      dogKey: Number(r.dogKey),
+      endMs: Number(r.endMs),
+    }));
+}
+
 export type BarkKind = (typeof BARK_KINDS)[number];
 
 export interface SourceEpisode {

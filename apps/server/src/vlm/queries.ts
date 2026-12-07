@@ -45,6 +45,7 @@ export function toJob(row: JobRow): VlmJob {
     enqueuedMs: row.enqueuedMs,
     startedMs: row.startedMs,
     finishedMs: row.finishedMs,
+    provider: row.provider,
   };
 }
 
@@ -64,6 +65,7 @@ export function toCaption(row: CaptionRow): Caption {
     text: row.text,
     model: row.model,
     createdMs: row.createdMs,
+    provider: row.provider,
     subjectKind: row.subjectKind,
     subjectId: row.subjectId,
     cameraId: row.cameraId,
@@ -98,32 +100,60 @@ export function captionOf(db: Db, kind: VlmSubjectKind, id: number): CaptionRow 
  * runs and its caption (text and behaviour scores) must not be served. A track overlaps a held-out
  * identity span of its camera or of every camera (the rule behaviour guesses follow,
  * behaviour/queries.ts heldOutOverlapSql); a bark episode overlaps a held-out audio label span of
- * its camera (audio/export.ts). A zero-length subject counts as its start millisecond, an open one
- * (end NULL) runs on. The episode or track itself is never hidden, only its caption.
+ * its camera (audio/export.ts), or is attributed to a dog track that is itself held out by the
+ * track rule (its caption is made from that track's frames and names that dog). The bark episode
+ * is found by `subjectId` when given, else by its camera and start (what a caption row copies).
+ * A zero-length subject counts as its start millisecond, an open one (end NULL) runs on. The
+ * episode or track itself is never hidden, only its caption.
  */
+/**
+ * Longest span the tables allow (their CHECKs: identity spans <= 8 days, audio label spans <= 1
+ * day). A span overlapping a subject that starts at `start` therefore starts after
+ * `start - max`: the lower bound changes no answer but turns each lookup into a short range scan
+ * of the (camera_id, start_ms) index instead of every earlier span.
+ */
+export const IDENTITY_SPAN_MAX_MS = 691_200_000;
+export const AUDIO_LABEL_SPAN_MAX_MS = 86_400_000;
+
 export function captionHeldOutSql(
   kind: VlmSubjectKind,
   camera: unknown,
   start: unknown,
   end: unknown,
+  subjectId?: unknown,
 ): SQL {
   const to = sql`MAX(COALESCE(${end}, 9007199254740991), ${start} + 1)`;
-  return kind === "track"
-    ? sql`EXISTS (SELECT 1 FROM identity_spans hs WHERE hs.held_out = 1
+  if (kind === "track") {
+    return sql`EXISTS (SELECT 1 FROM identity_spans hs WHERE hs.held_out = 1
         AND (hs.camera_id IS NULL OR hs.camera_id = ${camera})
-        AND hs.start_ms < ${to} AND hs.end_ms > ${start})`
-    : sql`EXISTS (SELECT 1 FROM audio_label_spans hs WHERE hs.held_out = 1
-        AND hs.camera_id = ${camera}
+        AND hs.start_ms > ${start} - ${sql.raw(String(IDENTITY_SPAN_MAX_MS))}
         AND hs.start_ms < ${to} AND hs.end_ms > ${start})`;
+  }
+  const episode =
+    subjectId === undefined
+      ? sql`be.camera_id = ${camera} AND be.start_ms = ${start}`
+      : sql`be.id = ${subjectId}`;
+  const trackHeldOut = captionHeldOutSql(
+    "track",
+    sql`bt.camera_id`,
+    sql`bt.start_ms`,
+    sql`bt.end_ms`,
+  );
+  return sql`(EXISTS (SELECT 1 FROM audio_label_spans hs WHERE hs.held_out = 1
+        AND hs.camera_id = ${camera}
+        AND hs.start_ms > ${start} - ${sql.raw(String(AUDIO_LABEL_SPAN_MAX_MS))}
+        AND hs.start_ms < ${to} AND hs.end_ms > ${start})
+      OR EXISTS (SELECT 1 FROM bark_episodes be JOIN tracks bt ON bt.id = be.track_id
+        WHERE ${episode} AND ${trackHeldOut}))`;
 }
 
 /** The caption row's subject lies in held-out time (captionHeldOutSql). */
 export function isCaptionHeldOut(
   db: Db,
-  row: Pick<CaptionRow, "subjectKind" | "cameraId" | "startMs" | "endMs">,
+  row: Pick<CaptionRow, "subjectKind" | "subjectId" | "cameraId" | "startMs" | "endMs">,
 ): boolean {
   const hit = db.get<{ hit: number }>(
-    sql`SELECT ${captionHeldOutSql(row.subjectKind, row.cameraId, row.startMs, row.endMs)} AS hit`,
+    sql`SELECT ${captionHeldOutSql(row.subjectKind, row.cameraId, row.startMs, row.endMs, row.subjectId)} AS hit`,
   );
   return hit?.hit === 1;
 }
@@ -153,13 +183,14 @@ export function captionSummariesOf(
         text: captions.text,
         model: captions.model,
         createdMs: captions.createdMs,
+        provider: captions.provider,
       })
       .from(captions)
       .where(
         and(
           eq(captions.subjectKind, kind),
           inArray(captions.subjectId, unique.slice(i, i + 500)),
-          sql`NOT ${captionHeldOutSql(kind, captions.cameraId, captions.startMs, captions.endMs)}`,
+          sql`NOT ${captionHeldOutSql(kind, captions.cameraId, captions.startMs, captions.endMs, captions.subjectId)}`,
         ),
       )
       .all();

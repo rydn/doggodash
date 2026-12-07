@@ -92,8 +92,9 @@ Wikimedia Commons, derivative of "Dukedestiny01.jpg" by Janneke Vreugdenhil. Lic
 domain** (re-checked on the Commons file page on 2026-12-04: LicenseShortName "Public domain",
 Copyrighted False). It is the photo phase 0's inference bench used (RF-DETR N: dog, 0.97).
 
-`apps/server/test/integration/analytics.int.test.ts` (`RUN_INT=1`) runs the server with the real
-dd-daemon and model against both scenes with `--max-sessions 2`.
+`apps/server/test/integration/analytics.int.test.ts` and `analytics-small.int.test.ts`
+(`RUN_INT=1`) run the server with the real dd-daemon and model against the two scenes with
+`--max-sessions 2`.
 
 ## Bark scene
 

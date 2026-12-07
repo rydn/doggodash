@@ -313,6 +313,7 @@ describe("system area", () => {
         anomalies: true,
         longBark: true,
         unknownAnimal: true,
+        dailyDigest: false,
       },
       // Phase 6: behaviour settings, retention null (follow retentionDays), VLM off.
       analytics: { ...defaultAnalyticsSettings(), behaviour: defaultBehaviourSettings() },
@@ -337,6 +338,7 @@ describe("system area", () => {
         anomalies: true,
         longBark: true,
         unknownAnimal: true,
+        dailyDigest: false,
       },
       // Phase 6: behaviour settings, retention null (follow retentionDays), VLM off.
       analytics: { ...defaultAnalyticsSettings(), behaviour: defaultBehaviourSettings() },

@@ -1,12 +1,16 @@
 // Recorded footage of one camera: day picker, canvas scrubber over the day (zoom to one hour)
 // with the analytics marker lane and the bark lane, player (HLS VOD around the chosen time), +/-10 s, previous /
-// next event, speed, and clip export.
+// next event, speed, and clip export. A band under the segment bar shows each moment's retention
+// tier; "This hour" opens a summary of the playhead's hour (HourSheet); tapping a marker or a bark
+// also shows its caption under the player (MomentCard).
 import {
   apiPath,
   apiRoutes,
   type BarkKind,
   type Behaviour,
   type DetectionClass,
+  RETENTION_TIERS,
+  type RetentionTier,
 } from "@doggodash/shared/api";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -17,6 +21,9 @@ import { Button, IconButton, Sheet } from "../../components/ui/index.js";
 import { BARK_KIND_COLORS, BARK_KIND_LABELS } from "../audio-label/labels.js";
 import { behaviourSegmentsQuery } from "../behaviour/queries.js";
 import { CLASS_COLORS, CLASS_LABELS } from "../events/labels.js";
+import { TIER_COLORS, TIER_LABELS } from "../storage/tier-style.js";
+import { HourSheet } from "./HourSheet.js";
+import { type Moment, MomentCard } from "./MomentCard.js";
 import { PlaybackPlayer, type SeekRequest } from "./PlaybackPlayer.js";
 import { usePlaybackAudio } from "./PlayerControls.js";
 import type { PlaybackStatus } from "./playback-source.js";
@@ -25,6 +32,7 @@ import {
   barkMarkersQuery,
   clipStatusQuery,
   markersQuery,
+  recordingActivityQuery,
   recordingDaysQuery,
   timelineDogsQuery,
   timelineQuery,
@@ -46,6 +54,7 @@ import {
   type Span,
   zoomView,
 } from "./timeline-math.js";
+import { hourOf } from "./timeline-recording-math.js";
 
 export const PLAYBACK_RATES = [0.5, 1, 2, 4, 8] as const;
 
@@ -67,6 +76,10 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const dogs = useQuery(timelineDogsQuery());
 
   const [zoomed, setZoomed] = useState(false);
+  // Tier band: 5 min buckets over the day, 1 min ones when zoomed to an hour.
+  const recording = useQuery(recordingActivityQuery(cameraId, bounds, zoomed ? "1m" : "5m"));
+  const [hourOpen, setHourOpen] = useState(false);
+  const [moment, setMoment] = useState<Moment | null>(null);
   const [playheadMs, setPlayheadMs] = useState<number | null>(t ?? null);
   // A deep link's t is sought only once the day's segments are loaded: the player reads the
   // segments at seek time, so seeking earlier finds nothing to play and never retries.
@@ -102,6 +115,9 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
     () => (activity.data ? activityLanes(activity.data, dogs.data?.dogs ?? []) : []),
     [activity.data, dogs.data],
   );
+  const tiersShown = RETENTION_TIERS.filter((tier) =>
+    recording.data?.buckets.some((b) => b.tier === tier),
+  );
   const prevEvent = adjacentMarker(trackMarkers, playheadMs, -1, bounds, nowMs);
   const nextEvent = adjacentMarker(trackMarkers, playheadMs, 1, bounds, nowMs);
 
@@ -133,6 +149,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
     setPlayheadMs(null);
     setSeek(null);
     setStatus({ kind: "idle" });
+    setMoment(null);
   };
 
   const range = clipRange(markIn, markOut);
@@ -208,14 +225,43 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         onSeek={goTo}
         markers={markers.data ?? null}
         nowMs={nowMs}
-        onMarker={(block) => goTo(markerSeekMs(block.startMs, bounds))}
+        onMarker={(block) => {
+          goTo(markerSeekMs(block.startMs, bounds));
+          const id = block.trackIds[0];
+          const track = trackMarkers.find((m) => m.id === id);
+          if (id === undefined || !track) return;
+          setMoment({
+            kind: "track",
+            id,
+            cameraId,
+            startMs: track.startMs,
+            endMs: track.endMs,
+            label: CLASS_LABELS[block.class],
+            more: block.trackIds.length - 1,
+          });
+        }}
         barks={barks.data ?? null}
-        onBark={(block) => goTo(barkSeekMs(block.startMs, bounds))}
+        onBark={(block) => {
+          goTo(barkSeekMs(block.startMs, bounds));
+          const id = block.episodeIds[0];
+          const episode = barks.data?.episodes.find((e) => e.id === id);
+          if (id === undefined || !episode) return;
+          setMoment({
+            kind: "bark",
+            id,
+            cameraId,
+            startMs: episode.startMs,
+            endMs: episode.endMs,
+            label: BARK_KIND_LABELS[block.kind],
+            more: block.episodeIds.length - 1,
+          });
+        }}
         activity={activity.data ?? null}
         dogs={dogs.data?.dogs}
         onActivity={(block) => goTo(markerSeekMs(block.startMs, bounds))}
         behaviours={behaviours}
         onBehaviour={(block) => goTo(markerSeekMs(block.startMs, bounds))}
+        recording={recording.data ?? null}
       />
       <div className={styles["legendInline"]}>
         <Legend
@@ -223,6 +269,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           barkKinds={barkKinds}
           dogLanes={dogLanes}
           behaviours={behaviourKinds}
+          tiers={tiersShown}
         />
       </div>
       <Sheet open={legendOpen} onClose={() => setLegendOpen(false)} title="Legend">
@@ -231,6 +278,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           barkKinds={barkKinds}
           dogLanes={dogLanes}
           behaviours={behaviourKinds}
+          tiers={tiersShown}
         />
       </Sheet>
       {markers.isError && (
@@ -278,6 +326,13 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           </p>
         )}
       </div>
+      {moment && (
+        <MomentCard
+          key={`${moment.kind}:${moment.id}`}
+          moment={moment}
+          onClose={() => setMoment(null)}
+        />
+      )}
 
       <div className={styles["toolbar"]}>
         <span className={`${styles["clock"]} ${styles["desktopOnly"]}`} aria-live="polite">
@@ -324,6 +379,9 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         >
           <span className={styles["desktopOnly"]}>Next event</span>
         </Button>
+        <Button icon="clock" onClick={() => setHourOpen(true)}>
+          This hour
+        </Button>
         <label className={styles["desktopOnly"]}>
           Speed{" "}
           <select value={rate} onChange={(e) => setRate(Number(e.target.value))}>
@@ -335,6 +393,15 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           </select>
         </label>
       </div>
+
+      {hourOpen && (
+        <HourSheet
+          cameraId={cameraId}
+          hour={hourOf(playheadMs ?? (bounds.endMs > nowMs ? nowMs : bounds.startMs))}
+          dogs={dogs.data?.dogs ?? []}
+          onClose={() => setHourOpen(false)}
+        />
+      )}
 
       <details
         className={styles["clip"]}
@@ -409,11 +476,13 @@ function Legend({
   barkKinds,
   dogLanes,
   behaviours,
+  tiers,
 }: {
   classes: readonly DetectionClass[];
   barkKinds: readonly BarkKind[];
   dogLanes: readonly ActivityLane[];
   behaviours: readonly Behaviour[];
+  tiers: readonly RetentionTier[];
 }) {
   return (
     <ul className={styles["legend"]} aria-label="Legend">
@@ -426,6 +495,12 @@ function Legend({
       <li>
         <i className={styles["swatchGap"]} /> Gap
       </li>
+      {tiers.map((tier) => (
+        <li key={tier}>
+          <i style={{ background: TIER_COLORS[tier] }} /> {TIER_LABELS[tier]} footage (tier band,
+          hatched while not sorted yet)
+        </li>
+      ))}
       {classes.map((c) => (
         <li key={c}>
           <i style={{ background: CLASS_COLORS[c] }} /> {CLASS_LABELS[c]}

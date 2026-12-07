@@ -95,7 +95,8 @@ export function testServices(
     secrets: new Secrets(),
     events: new EventBus(),
     scheduler: new Scheduler({ log, clock }),
-    settings: new SettingsStore(db, config, clock),
+    // Deterministic on every host: the default caption provider is "off" (vlm/platform.ts).
+    settings: new SettingsStore(db, config, clock, { localSupported: false }),
     clock,
   };
   return { ...core, ...createAreas(core), ...options.areas?.(core) };

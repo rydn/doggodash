@@ -485,6 +485,7 @@ describe("phase 6 options", () => {
       threads: 4,
       gpu_layers: 99,
       ctx_size: 4096,
+      gemini: { allow: true, api_key_file: "/d/secrets/gemini-api-key", timeout_s: 30 },
     });
   });
 
@@ -592,6 +593,7 @@ describe("derived values", () => {
       cropsDir: "/d/analytics/crops",
       tmpDir: "/d/tmp",
       vlmTmpDir: "/d/tmp/vlm",
+      secretsDir: "/d/secrets",
     });
   });
 
@@ -612,6 +614,7 @@ notify: { disk_low: false, long_bark: false }
         anomalies: true,
         longBark: false,
         unknownAnimal: true,
+        dailyDigest: false,
       },
       stats: defaultStatsSettings(),
       retention: null,

@@ -1,10 +1,12 @@
 // Behaviour and captions card of the health page (phase 6): one row for the behaviour model
-// (state, windows scored per minute, backlog, model sha and training date) and one for the local
-// VLM (state, queue, done/failed/skipped in 24 h, median latency, memory). Both poll.
+// (state, windows scored per minute, backlog, model sha and training date) and one for auto
+// captions (provider, state, queue, done/failed/skipped in 24 h, median latency, memory, Gemini
+// calls against the daily cap). Both poll.
 import type { BehaviourStatus, VlmState, VlmStatus } from "@doggodash/shared/api";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { errorMessage } from "../../api/client.js";
+import { captionSourceLabel, PROVIDER_LABELS } from "../../components/captions/caption-math.js";
 import { vlmStatusQuery } from "../../components/captions/queries.js";
 import { BEHAVIOUR_STATE_TEXT } from "../behaviour/BehaviourHub.js";
 import { behaviourStatusQuery } from "../behaviour/queries.js";
@@ -22,6 +24,10 @@ export const VLM_STATE_TEXT: Readonly<Record<VlmState, string>> = {
   ready: "ready",
   backoff: "restarting",
   failed: "failed",
+  no_key: "no API key",
+  auth_failed: "key refused",
+  daily_cap: "daily limit reached",
+  cloud_disabled: "cloud disabled on this host",
 };
 
 const VLM_TONE: Readonly<Record<VlmState, Tone>> = {
@@ -32,6 +38,10 @@ const VLM_TONE: Readonly<Record<VlmState, Tone>> = {
   ready: "ok",
   backoff: "warn",
   failed: "bad",
+  no_key: "warn",
+  auth_failed: "bad",
+  daily_cap: "warn",
+  cloud_disabled: "muted",
 };
 
 const BEHAVIOUR_TONE: Readonly<Record<BehaviourStatus["state"], Tone>> = {
@@ -64,8 +74,19 @@ export function vlmSummary(s: VlmStatus): string {
   ];
   if (s.latencyP50Ms !== null) parts.push(`median ${(s.latencyP50Ms / 1000).toFixed(1)} s`);
   if (s.rssBytes !== null) parts.push(`${formatBytes(s.rssBytes)} memory`);
-  if (s.model) parts.push(s.model.name);
+  if (s.provider !== "off" && s.model) {
+    parts.push(captionSourceLabel({ provider: s.provider, model: s.model.name }));
+  }
+  if (s.provider === "gemini") {
+    parts.push(`${s.gemini.calls24h} of ${s.gemini.cap} Gemini calls in 24 h`);
+  }
   return parts.join(", ");
+}
+
+/** "Auto captions · Gemini": the row title names the active provider. */
+export function vlmRowTitle(s: VlmStatus | undefined): string {
+  if (!s) return "Auto captions";
+  return `Auto captions · ${s.provider === "off" ? "off" : PROVIDER_LABELS[s.provider]}`;
 }
 
 export function ModelsCard() {
@@ -113,7 +134,7 @@ export function ModelsCard() {
             )}
           </tr>
           <tr>
-            <td className={common["rowTitle"]}>Captions (local VLM)</td>
+            <td className={common["rowTitle"]}>{vlmRowTitle(vlm.data)}</td>
             {vlm.isError ? (
               <td colSpan={2} data-label="State" className={common["error"]}>
                 {errorMessage(vlm.error)}

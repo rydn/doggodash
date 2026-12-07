@@ -6,7 +6,8 @@
 // listened to; clicking an episode calls onBark. With activity, one thin lane per dog (and an
 // Unknown lane) shows what the dog did, shaded by state, with a bridge between two dogs' lanes
 // while they played; clicking a block calls onActivity. With behaviours, a last lane shows
-// eating, digging and toileting segments; clicking one calls onBehaviour.
+// eating, digging and toileting segments; clicking one calls onBehaviour. With recording, a 4 px
+// band under the segment bar is tinted by retention tier (hatched where not sorted yet).
 import type {
   ActivityLanes,
   AudioMarkers,
@@ -14,6 +15,7 @@ import type {
   Dog,
   Gap,
   Markers,
+  RecordingActivity,
   TimelineSegment,
 } from "@doggodash/shared/api";
 import { type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +25,7 @@ import {
   BARK_KIND_LABELS,
 } from "../audio-label/labels.js";
 import { CLASS_COLORS, CLASS_LABELS, OFF_STATE_LABELS } from "../events/labels.js";
+import { TIER_COLOR_FALLBACKS, TIER_COLOR_VARS, TIER_LABELS } from "../storage/tier-style.js";
 import styles from "./Timeline.module.css";
 import {
   type ActivityBlock,
@@ -65,10 +68,14 @@ import {
   timeToX,
   xToTime,
 } from "./timeline-math.js";
+import { recordingBandAt, recordingBands } from "./timeline-recording-math.js";
 
 const HEIGHT = 64;
 const BAR_TOP = 22;
 const BAR_HEIGHT = 30;
+/** The tier band sits in the gap between the segment bar and the first lane. */
+const BAND_TOP = BAR_TOP + BAR_HEIGHT + 2;
+const BAND_HEIGHT = 4;
 const LANE_TOP = 60;
 const LANE_HEIGHT = 12;
 const HEIGHT_WITH_LANE = LANE_TOP + LANE_HEIGHT + 4;
@@ -99,6 +106,8 @@ export interface ScrubberProps {
   /** Behaviour segments: undefined hides the behaviour lane, null shows it empty. */
   behaviours?: readonly BehaviourSegment[] | null | undefined;
   onBehaviour?: ((block: BehaviourBlock) => void) | undefined;
+  /** Recording activity: the tier band under the segment bar; undefined or null hides it. */
+  recording?: RecordingActivity | null | undefined;
 }
 
 function cssVar(el: Element, name: string, fallback: string): string {
@@ -148,6 +157,7 @@ export function Scrubber({
   onActivity,
   behaviours,
   onBehaviour,
+  recording,
 }: ScrubberProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
@@ -186,6 +196,11 @@ export function Scrubber({
   const audioOff = useMemo(
     () => (barks ? audioOffSpans(barks.coverage, view, now) : []),
     [barks, view, now],
+  );
+
+  const bands = useMemo(
+    () => (recording ? recordingBands(recording.buckets, view, width) : []),
+    [recording, view, width],
   );
 
   const behBlockList = useMemo(
@@ -241,6 +256,14 @@ export function Scrubber({
       if (bar.kind === "gap") continue;
       ctx.fillStyle = bar.kind === "main" ? colors.main : colors.sub;
       ctx.fillRect(bar.x, BAR_TOP, bar.width, BAR_HEIGHT);
+    }
+    for (const band of bands) {
+      const color = cssVar(canvas, TIER_COLOR_VARS[band.tier], TIER_COLOR_FALLBACKS[band.tier]);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = band.summarised ? 1 : 0.4;
+      ctx.fillRect(band.x, BAND_TOP, band.width, BAND_HEIGHT);
+      ctx.globalAlpha = 1;
+      if (!band.summarised) hatch(ctx, [band], BAND_TOP, BAND_HEIGHT, color);
     }
     // Gaps last, hatched, so they stay visible over neighbouring segments.
     hatch(
@@ -378,6 +401,7 @@ export function Scrubber({
     behaviourLane,
     behTop,
     behBlockList,
+    bands,
   ]);
 
   const pointAt = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -407,6 +431,13 @@ export function Scrubber({
             : null;
 
   const laneLabel = (e: PointerEvent<HTMLCanvasElement>): string | null => {
+    const { y } = pointAt(e);
+    if (bands.length > 0 && y >= BAND_TOP - 1 && y < BAND_TOP + BAND_HEIGHT + 1) {
+      const band = recordingBandAt(bands, pointAt(e).x);
+      if (band) {
+        return `${TIER_LABELS[band.tier]} footage${band.summarised ? "" : " (not sorted yet)"}`;
+      }
+    }
     if (inBehaviourLane(e)) {
       const block = behaviourBlockAt(behBlockList, pointAt(e).x);
       if (!block) return "Behaviour";

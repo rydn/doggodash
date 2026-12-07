@@ -338,3 +338,64 @@
     animation: none;
   }
 }
+
+/* "This hour" sheet (HourSheet.tsx). */
+.hourSheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hourSheet h3 {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-md);
+}
+
+.hourSheet p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hourNav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.hourList {
+  margin: 0;
+  padding-left: 1.2em;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.captionText {
+  font-style: italic;
+}
+
+/* The card under the player after a marker or bark tap (MomentCard.tsx). */
+.moment {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+
+.momentHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.momentHeader strong {
+  flex: 1 1 auto;
+}

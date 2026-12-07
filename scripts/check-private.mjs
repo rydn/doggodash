@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Privacy guard for this public repo: fails when a file that git would commit carries
 // home-network or camera details (private IPv4 addresses, MAC addresses, exact firmware
-// builds, or any host/username/password from the gitignored config/cameras.local.yaml).
+// builds, Google API keys, or any host/username/password from the gitignored
+// config/cameras.local.yaml).
 // It prints only file:line and the rule name, never the matched text. It also refuses files that
 // must never be committed by their path: model weights (ONNX, GGUF, PyTorch, safetensors, npz),
 // the llama.cpp server, heads trained on the user's labels, behaviour exports and Python caches.
@@ -33,6 +34,8 @@ export const RULES = [
     allow: (m) => /^(?:00[:-]){5}00$|^(?:ff[:-]){5}ff$|^00[:-]00[:-]5e[:-]00[:-]53[:-]/i.test(m),
   },
   { name: "firmware-build", re: /\bBuild \d{6}\b/ },
+  // A Google API key (the Gemini caption provider's key lives only in <data_dir>/secrets).
+  { name: "google-api-key", re: /(?<![0-9A-Za-z_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/ },
 ];
 
 /**

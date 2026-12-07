@@ -36,6 +36,9 @@
 #   --ntfy-port PORT        loopback port ntfy listens on (default: 2586)
 #   --ntfy-token-file FILE  file holding the server's ntfy access token; passed to the
 #                           server as DOGGODASH_NTFY_TOKEN (the plist is then written 0600)
+#   --gemini-key-file FILE  file holding a Google Gemini API key for the optional cloud caption
+#                           provider; copied to <data dir>/secrets/gemini-api-key (mode 600)
+#                           and never printed. Gemini stays off until chosen in Settings.
 #   --newsyslog             install the log rotation file into /etc/newsyslog.d (uses sudo);
 #                           without it the sudo command is printed
 #   --render-only DIR       only render the files into DIR (no checks, build or launchctl)
@@ -71,10 +74,11 @@ ntfy_bin=""
 ntfy_base_url=""
 ntfy_port="2586"
 ntfy_token_file=""
+gemini_key_file=""
 with_newsyslog=0
 render_only=""
 
-usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -97,6 +101,7 @@ while [ $# -gt 0 ]; do
   --ntfy-base-url) need_arg "$1" $# && ntfy_base_url="$2" && shift 2 ;;
   --ntfy-port) need_arg "$1" $# && ntfy_port="$2" && shift 2 ;;
   --ntfy-token-file) need_arg "$1" $# && ntfy_token_file="$2" && shift 2 ;;
+  --gemini-key-file) need_arg "$1" $# && gemini_key_file="$2" && shift 2 ;;
   --newsyslog) with_newsyslog=1 && shift ;;
   --render-only) need_arg "$1" $# && render_only="$2" && shift 2 ;;
   -h | --help)
@@ -123,6 +128,9 @@ for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_confi
   "vlm mmproj=$vlm_mmproj" "repo=$REPO"; do
   check_path_chars "${pair%%=*}" "${pair#*=}"
 done
+if [ -n "$gemini_key_file" ]; then
+  [ -f "$gemini_key_file" ] || die "Gemini key file not found"
+fi
 # Where the server looks for them by default (analytics.binary, .model, .audio_model and
 # .embed_model).
 daemon_dest="$data_dir/bin/dd-daemon"
@@ -323,6 +331,10 @@ if [ -f "$vlm_model_dest" ] && [ -f "$server_config" ] &&
   grep -q '^  [a-z]*_sha256: null' <<<"$(sed -n '/^vlm:/,/^[a-z]/p' "$server_config")"; then
   log "note: captions need vlm.model_sha256 and vlm.mmproj_sha256 in $(basename "$server_config")"
   log "      (remove the null lines to use the defaults), then turn them on in Settings"
+fi
+# The optional Gemini key: the server's default vlm.gemini.api_key_file. Never printed.
+if [ -n "$gemini_key_file" ]; then
+  install_secret_file "$(abs_path "$gemini_key_file")" "$data_dir/secrets/gemini-api-key"
 fi
 rendered="$data_dir/deploy"
 rm -rf "$rendered"

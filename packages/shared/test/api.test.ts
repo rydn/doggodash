@@ -20,6 +20,7 @@ import {
   vlmSettings,
 } from "./api-phase6-fixtures.js";
 import { STATS_FIXTURES, statsSettings } from "./api-stats-fixtures.js";
+import { SUMMARIES_FIXTURES } from "./api-summaries-fixtures.js";
 
 const T0 = 1_764_000_000_000;
 const MIN = 60_000;
@@ -132,6 +133,7 @@ const notifyToggles = {
   anomalies: true,
   longBark: false,
   unknownAnimal: true,
+  dailyDigest: false,
 };
 const settings = {
   retentionDays: 14,
@@ -441,6 +443,7 @@ const FIXTURES: Record<string, Sample[]> = {
         anomalies: true,
         longBark: true,
         unknownAnimal: true,
+        dailyDigest: false,
       },
     },
   ],
@@ -467,6 +470,8 @@ const FIXTURES: Record<string, Sample[]> = {
     { retentionDays: 30 },
     { notify: { diskLow: false } },
     { notify: { anomalies: false, longBark: true, unknownAnimal: false } },
+    { notify: { dailyDigest: true } },
+    { stats: { digestHour: 7 } },
     { analytics: { threshold: 0.8, protectedClasses: ["dog", "cat"] } },
     { stats: { night: { startHour: 20 }, alerts: { maxPerHour: 3 } } },
   ),
@@ -478,6 +483,7 @@ const FIXTURES: Record<string, Sample[]> = {
     "long_bark",
     "unknown_animal",
     "vlm_failed",
+    "daily_digest",
   ),
   notificationSchema: same(notification, {
     ...notification,
@@ -508,6 +514,7 @@ const FIXTURES: Record<string, Sample[]> = {
     { type: "ptz.moving", cameraId: "garden-2" },
     { type: "ptz.stopped", cameraId: "garden-2", position, presetId: null },
     { type: "storage.updated" },
+    { type: "caption.updated", subjectKind: "bark", subjectId: 7, cameraId: "garden-1" },
     { type: "notification.created", notification },
     { type: "analytics.status", state: "degraded", detail: "model file missing" },
     { type: "analytics.status", state: "running", detail: null },
@@ -746,6 +753,7 @@ const FIXTURES: Record<string, Sample[]> = {
   ...IDENTITY_FIXTURES,
   ...STATS_FIXTURES,
   ...PHASE6_FIXTURES,
+  ...SUMMARIES_FIXTURES,
 };
 
 const exportedSchemas = Object.entries(api as Record<string, unknown>).filter(

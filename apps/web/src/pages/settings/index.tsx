@@ -56,6 +56,7 @@ export function settingsPatch(current: Settings, next: Settings): SettingsPatch 
     "anomalies",
     "longBark",
     "unknownAnimal",
+    "dailyDigest",
   ] as const) {
     if (next.notify[key] !== current.notify[key]) notify[key] = next.notify[key];
   }
@@ -74,6 +75,9 @@ export function settingsPatch(current: Settings, next: Settings): SettingsPatch 
   if (stats) patch.stats = stats;
   return Object.keys(patch).length > 0 ? patch : null;
 }
+
+/** The hours of the evening digest select. */
+const DIGEST_HOURS = Array.from({ length: 24 }, (_, h) => h);
 
 /** Why a password change cannot be sent yet, or null. */
 export function validatePasswordChange(
@@ -98,6 +102,7 @@ const NOTIFY_LABELS: Record<keyof Settings["notify"], string> = {
   anomalies: "Statistics: anomalies detected",
   longBark: "Statistics: long barking detected",
   unknownAnimal: "Statistics: unknown animal detected",
+  dailyDigest: "Evening digest of the day",
 };
 
 export function SettingsPage() {
@@ -284,6 +289,29 @@ function SettingsForm({
             </label>
           ))}
         </div>
+        <div className={styles["fields"]}>
+          <label>
+            Send the evening digest at
+            <select
+              value={draft.stats.digestHour}
+              disabled={!draft.notify.dailyDigest}
+              onChange={(e) => {
+                const digestHour = Number(e.target.value);
+                setDraft((d) => ({ ...d, stats: { ...d.stats, digestHour } }));
+              }}
+            >
+              {DIGEST_HOURS.map((h) => (
+                <option key={h} value={h}>
+                  {`${String(h).padStart(2, "0")}:00`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className={common["muted"]}>
+          The evening digest sums up the day at that hour (stats timezone). To have it written as
+          prose too, turn on "Write the digest as prose" under Auto captions.
+        </p>
         <div className={styles["actions"]}>
           <button type="button" onClick={() => test.mutate()} disabled={test.isPending}>
             Send test notification

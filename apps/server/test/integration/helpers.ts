@@ -10,6 +10,15 @@ import { createLogger, type LoggerHandle } from "../../src/log.js";
 import { Secrets } from "../../src/secrets.js";
 import type { Areas, Core } from "../../src/services.js";
 
+/**
+ * Which integration tests run: RUN_INT=1 the fast set, RUN_INT=full also the measurements
+ * (CPU and latency benchmarks) and the repeated scene cycles that only add confidence.
+ */
+export const INT_MODE: "off" | "fast" | "full" =
+  process.env["RUN_INT"] === "full" ? "full" : process.env["RUN_INT"] === "1" ? "fast" : "off";
+export const RUN_INT = INT_MODE !== "off";
+export const RUN_INT_FULL = INT_MODE === "full";
+
 export const REPO_ROOT = join(import.meta.dirname, "..", "..", "..", "..");
 export const GO2RTC =
   process.env["DOGGODASH_TEST_GO2RTC"] ?? join(REPO_ROOT, ".dev-data", "bin", "go2rtc");

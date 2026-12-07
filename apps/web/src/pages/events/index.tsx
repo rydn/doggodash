@@ -1,7 +1,8 @@
-// Events: two views kept in the URL (?tab=barks) behind a segmented control. Tracks: what the
+// Events: three views kept in the URL (?tab=barks, ?tab=captions) behind a segmented control. Tracks: what the
 // analyser saw, newest first, with quick class chips and filters (camera, class, days, zone,
 // minimum length; a bottom sheet on phones), feed-style cards, infinite scroll, a detail sheet and
-// "play" into the timeline. Barks: the bark episodes (barks/BarkList.tsx).
+// "play" into the timeline. Barks: the bark episodes (barks/BarkList.tsx). Captions: search over
+// the VLM's captions (CaptionsTab.tsx); it never narrows the other two tabs.
 import {
   type CameraSummary,
   DETECTION_CLASSES,
@@ -18,6 +19,7 @@ import { FilterChips, Icon, SegmentedControl } from "../../components/ui/index.j
 import { dogsQuery } from "../identity-review/queries.js";
 import { formatDuration } from "../storage/format.js";
 import { BarkList } from "./barks/BarkList.js";
+import { CaptionsTab } from "./CaptionsTab.js";
 import { EventDrawer } from "./EventDrawer.js";
 import styles from "./Events.module.css";
 import {
@@ -87,7 +89,14 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
         />
       </header>
       <div className={styles["page"]}>
-        {tab === "barks" ? (
+        {tab === "captions" ? (
+          <CaptionsTab
+            search={search}
+            onSearchChange={onSearchChange}
+            cameras={cameraList}
+            cameraName={cameraName}
+          />
+        ) : tab === "barks" ? (
           <BarkList
             search={search}
             onSearchChange={onSearchChange}
@@ -110,6 +119,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 const TAB_OPTIONS = [
   { value: "tracks", label: "Tracks", icon: "video" },
   { value: "barks", label: "Barks", icon: "wave" },
+  { value: "captions", label: "Captions", icon: "list" },
 ] as const;
 
 const CLASS_CHIPS = DETECTION_CLASSES.map((c) => ({

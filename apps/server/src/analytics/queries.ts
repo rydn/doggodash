@@ -106,7 +106,9 @@ export type TrackListQuery = Omit<TracksQuery, "cursor"> & {
 export interface TrackListOptions {
   /**
    * Embed each track's caption (null without one or in held-out time) in one batched query, so
-   * the home feed never asks per row. False (the VLM is off) skips all caption work: caption null.
+   * the home feed never asks per row. The list routes always pass true: captions already stored
+   * are shown whatever the provider or its state (each names its provider and model). False
+   * skips all caption work: caption null.
    */
   captions: boolean;
 }

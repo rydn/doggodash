@@ -10,6 +10,7 @@ export type NavPath =
   | "/live"
   | "/events"
   | "/stats"
+  | "/digest"
   | "/dogs/tag"
   | "/dogs"
   | "/identity/label"
@@ -45,6 +46,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { to: "/live", label: "Live", icon: "video", group: "Overview", tab: true },
   { to: "/events", label: "Events", icon: "list", group: "Overview", tab: true },
   { to: "/stats", label: "Stats", icon: "stats", group: "Overview", more: true },
+  { to: "/digest", label: "Daily digest", icon: "list", group: "Overview", more: true },
   { to: "/dogs/tag", label: "Tag dogs", icon: "tag", group: "Dogs" },
   { to: "/dogs", label: "Dogs", icon: "paw", group: "Dogs", tab: true, badge: "dogs" },
   { to: "/identity/label", label: "Label crops", icon: "camera", group: "Dogs", more: true },

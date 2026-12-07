@@ -160,6 +160,11 @@ export const statsSettingsSchema = z.object({
   night: hourWindowSchema,
   anomaly: z.object(anomalyShape),
   alerts: z.object(alertsShape),
+  /**
+   * Local hour (stats timezone) at which the evening digest notification goes out when
+   * notify.dailyDigest is on. Stored settings without it get 20.
+   */
+  digestHour: hour.default(20),
 });
 
 /** Partial; each group merges key by key (see mergeStatsSettings). quietHours is replaced. */
@@ -184,6 +189,7 @@ export const statsSettingsPatchSchema = z
         quietHours: alertsShape.quietHours.optional(),
       })
       .optional(),
+    digestHour: hour.optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "must change at least one stats setting");
 
@@ -204,6 +210,7 @@ export function defaultStatsSettings(): StatsSettings {
       maxPerHour: 6,
       quietHours: null,
     },
+    digestHour: 20,
   };
 }
 
@@ -228,6 +235,7 @@ export function mergeStatsSettings(
       unknownAnimalKinds: [...alerts.unknownAnimalKinds],
       quietHours: alerts.quietHours === null ? null : { ...alerts.quietHours },
     },
+    digestHour: patch.digestHour ?? current.digestHour,
   };
 }
 

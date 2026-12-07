@@ -7,6 +7,8 @@ import {
   behaviourSegments,
   type Db,
   identitySpans,
+  trackIdentities,
+  tracks,
 } from "@doggodash/db";
 import type {
   BehaviourLabel,
@@ -20,6 +22,7 @@ import { BEHAVIOUR_LABEL_MAX_MS } from "@doggodash/shared";
 import { and, asc, eq, gt, gte, lt, lte, type SQL, sql } from "drizzle-orm";
 import type { Conn } from "../activity/derive.js";
 import { TRACK_LOOKBACK_MS } from "../analytics/retention-policy.js";
+import { dogKeySql } from "../stats/sources.js";
 import { floatsOfHalfBlob, keypointsOfBlob } from "./codec.js";
 import type { BehaviourSampleRow } from "./windows.js";
 
@@ -126,25 +129,57 @@ export function inHeldOut(
 
 const g = behaviourSegments;
 
+/**
+ * The segment's dog key from its track's identity (stats/sources dogKeySql: -2 hidden when the
+ * track started inside a held-out span), never the denormalised behaviour_segments.dog_id: a
+ * segment after a held-out span of a track that started inside it must not name the dog.
+ */
+const segmentDogKey = dogKeySql();
+
 const segmentColumns = {
   id: g.id,
   trackId: g.trackId,
   cameraId: g.cameraId,
-  dogId: g.dogId,
   kind: g.kind,
   startMs: g.startMs,
   endMs: g.endMs,
   confidence: g.confidence,
+  dogKey: segmentDogKey,
 };
 
-/** Segments overlapping [from, to), oldest first; never one inside a held-out span. */
-export function listBehaviourSegments(db: Db, q: BehaviourSegmentsQuery): BehaviourSegment[] {
+/** A segment plus its track's dog key (> 0 a dog, -1 unknown, -2 hidden, -3 other animal). */
+export interface KeyedBehaviourSegment extends BehaviourSegment {
+  dogKey: number;
+}
+
+type SegmentRow = Omit<KeyedBehaviourSegment, "dogId">;
+
+function keyed({ dogKey, ...row }: SegmentRow): KeyedBehaviourSegment {
+  const key = Number(dogKey);
+  return { ...row, dogId: key > 0 ? key : null, dogKey: key };
+}
+
+function plain({ dogKey: _key, ...segment }: KeyedBehaviourSegment): BehaviourSegment {
+  return segment;
+}
+
+/**
+ * Segments overlapping [from, to) with their track's dog key, oldest first; never one inside a
+ * held-out span. dogId is the key when it is one of the user's dogs, else null; the dogId filter
+ * matches the key, so a hidden track's segments are never found by dog.
+ */
+export function listKeyedBehaviourSegments(
+  db: Db,
+  q: BehaviourSegmentsQuery,
+): KeyedBehaviourSegment[] {
   return db
     .select(segmentColumns)
     .from(g)
+    .innerJoin(tracks, eq(tracks.id, g.trackId))
+    .leftJoin(trackIdentities, eq(trackIdentities.trackId, g.trackId))
     .where(
       and(
-        q.dogId === undefined ? undefined : eq(g.dogId, q.dogId),
+        q.dogId === undefined ? undefined : sql`${segmentDogKey} = ${q.dogId}`,
         q.cameraId === undefined ? undefined : eq(g.cameraId, q.cameraId),
         q.trackId === undefined ? undefined : eq(g.trackId, q.trackId),
         q.kind === undefined ? undefined : eq(g.kind, q.kind),
@@ -155,7 +190,13 @@ export function listBehaviourSegments(db: Db, q: BehaviourSegmentsQuery): Behavi
       ),
     )
     .orderBy(asc(g.startMs), asc(g.id))
-    .all();
+    .all()
+    .map(keyed);
+}
+
+/** Segments overlapping [from, to), oldest first; never one inside a held-out span. */
+export function listBehaviourSegments(db: Db, q: BehaviourSegmentsQuery): BehaviourSegment[] {
+  return listKeyedBehaviourSegments(db, q).map(plain);
 }
 
 /** One track's segments, oldest first; none of those inside a held-out span. */
@@ -163,6 +204,8 @@ export function trackBehaviourSegments(db: Db, trackId: number): BehaviourSegmen
   return db
     .select(segmentColumns)
     .from(g)
+    .innerJoin(tracks, eq(tracks.id, g.trackId))
+    .leftJoin(trackIdentities, eq(trackIdentities.trackId, g.trackId))
     .where(
       and(
         eq(g.trackId, trackId),
@@ -170,7 +213,8 @@ export function trackBehaviourSegments(db: Db, trackId: number): BehaviourSegmen
       ),
     )
     .orderBy(asc(g.startMs), asc(g.id))
-    .all();
+    .all()
+    .map((r) => plain(keyed(r)));
 }
 
 // ---------------------------------------------------------------------------------------------

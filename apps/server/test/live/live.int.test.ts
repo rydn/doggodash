@@ -1,5 +1,5 @@
 // go2rtc + live proxy end to end against the synthetic cameras (never the real ones).
-// Runs only with RUN_INT=1; needs .dev-data/bin/go2rtc and ffmpeg. Own ports, so it runs beside
+// Runs with RUN_INT=1 (or full); needs .dev-data/bin/go2rtc and ffmpeg. Own ports, so it runs beside
 // `pnpm dev` and the fake camera's own integration test.
 import { existsSync } from "node:fs";
 import type { AddressInfo } from "node:net";

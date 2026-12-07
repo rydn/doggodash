@@ -10,6 +10,9 @@ export type EpisodeListKeyQuery = Readonly<Record<string, string | number | unde
 /** The query of one identity/activity list (filters only, like TrackListKeyQuery). */
 export type IdentityKeyQuery = Readonly<Record<string, string | number | boolean | undefined>>;
 
+/** The query of one caption search (filters only, like TrackListKeyQuery). */
+export type CaptionSearchKeyQuery = Readonly<Record<string, string | number | undefined>>;
+
 /** The query of one statistics request (filters only, like TrackListKeyQuery). */
 export type StatsKeyQuery = Readonly<Record<string, string | number | undefined>>;
 
@@ -96,10 +99,25 @@ export const queryKeys = {
     reviewOf: (query: IdentityKeyQuery) => ["activity", "behaviour", "review", query] as const,
     evaluation: () => ["activity", "behaviour", "evaluation"] as const,
   },
-  /** VLM captions (phase 6): no SSE event; a pending job polls its own subject. */
+  /**
+   * VLM captions (phase 6). caption.updated invalidates all(): each subject's caption and every
+   * caption search (a pending job also polls its own subject).
+   */
   captions: {
     all: () => ["captions"] as const,
     subject: (subject: string) => ["captions", subject] as const,
+    /** Every caption search page (the Captions tab of the events page). */
+    searches: () => ["captions", "search"] as const,
+    search: (query: CaptionSearchKeyQuery) => ["captions", "search", "list", query] as const,
+    /** Whether any visible caption exists (one row, no filters). */
+    searchAny: () => ["captions", "search", "any"] as const,
+  },
+  /**
+   * Summaries (recording activity, window summary, recording days, digest). Each page keeps its
+   * own keys under this literal prefix (its queries.ts); caption.updated invalidates all().
+   */
+  summaries: {
+    all: () => ["summaries"] as const,
   },
   vlm: {
     status: () => ["vlm", "status"] as const,
@@ -118,6 +136,8 @@ export const queryKeys = {
     zones: (query: StatsKeyQuery) => ["stats", "zones", query] as const,
     baselines: (query: StatsKeyQuery) => ["stats", "baselines", query] as const,
     status: () => ["stats", "status"] as const,
+    /** The daily digest (pages/digest/queries.ts keys extend this prefix). */
+    digest: () => ["stats", "digest"] as const,
   },
   cameras: {
     all: () => ["cameras"] as const,

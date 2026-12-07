@@ -3,7 +3,13 @@
 // a track overlapping a held-out identity span (the behaviour evaluation runs there) and a bark
 // episode in a held-out audio label span (pages/barks/held-out.ts); while the spans are not known
 // yet, it stays hidden so nothing leaks.
-import type { CaptionResult, IdentitySpan, VlmJob, VlmSubjectKind } from "@doggodash/shared/api";
+import type {
+  CaptionProvider,
+  CaptionResult,
+  IdentitySpan,
+  VlmJob,
+  VlmSubjectKind,
+} from "@doggodash/shared/api";
 
 export type HeldOutIdentitySpan = Pick<IdentitySpan, "cameraId" | "startMs" | "endMs" | "heldOut">;
 
@@ -58,4 +64,18 @@ export function captionJobText(result: CaptionResult | undefined): string | null
 
 export function captionSubject(kind: VlmSubjectKind, id: number): string {
   return `${kind}:${id}`;
+}
+
+/** Short provider names shown next to every caption. */
+export const PROVIDER_LABELS: Readonly<Record<CaptionProvider, string>> = {
+  local: "Local",
+  gemini: "Gemini",
+};
+
+/**
+ * "Local · qwen3-vl-2b-instruct-q4_k_m" or "Gemini · gemini-3.5-flash-lite": who wrote a caption,
+ * shown next to every caption (drawer block, feed line, captions tab, health row).
+ */
+export function captionSourceLabel(source: { provider: CaptionProvider; model: string }): string {
+  return `${PROVIDER_LABELS[source.provider]} · ${source.model}`;
 }

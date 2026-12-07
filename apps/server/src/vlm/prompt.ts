@@ -1,11 +1,15 @@
 // The VLM request and answer (docs/phase6-design.md s4.3): a versioned prompt that says "the
-// dog(s)" and never a name, 4-6 JPEG frames as data URIs, temperature 0 and a JSON schema the
-// server constrains the answer to. The answer is checked again here: a caption is an annotation
-// that can be wrong, so anything malformed is rejected rather than stored.
+// dog(s)" and never a name, 4-6 JPEG frames, and a JSON schema the provider constrains the answer
+// to. Both providers share the prompt and the schema (docs/summaries-design.md 8.2): chatRequest
+// builds the local llama-server body, geminiRequest the Gemini one. The answer is checked again
+// here: a caption is an annotation that can be wrong, so anything malformed is rejected rather
+// than stored.
 import {
   CAPTION_MAX_LENGTH,
   CAPTION_MAX_WORDS,
   type CaptionBehaviours,
+  DIGEST_PROSE_MAX_LENGTH,
+  type GeminiMediaResolution,
   VLM_BEHAVIOURS,
   type VlmSubjectKind,
 } from "@doggodash/shared";
@@ -77,6 +81,124 @@ export function chatRequest(kind: VlmSubjectKind, frames: readonly Buffer[]) {
   };
 }
 
+/**
+ * ANSWER_SCHEMA for Gemini's responseJsonSchema with only the keywords it is documented to take
+ * everywhere (type, properties, required, minimum, maximum, maxLength): 8.10.
+ */
+export function geminiSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(geminiSchema);
+  if (schema === null || typeof schema !== "object") return schema;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "properties") {
+      out[key] = Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, geminiSchema(v)]),
+      );
+    } else if (["type", "required", "minimum", "maximum", "maxLength"].includes(key)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/** Gemini's answer budget: the JSON plus LOW thinking. */
+export const GEMINI_MAX_OUTPUT_TOKENS = 1024;
+
+const MEDIA_RESOLUTION = {
+  low: "MEDIA_RESOLUTION_LOW",
+  medium: "MEDIA_RESOLUTION_MEDIUM",
+} as const satisfies Record<GeminiMediaResolution, string>;
+
+function geminiConfig(schema: unknown, mediaResolution: GeminiMediaResolution | null) {
+  return {
+    responseMimeType: "application/json",
+    responseJsonSchema: geminiSchema(schema),
+    maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+    thinkingConfig: { thinkingLevel: "LOW" },
+    ...(mediaResolution ? { mediaResolution: MEDIA_RESOLUTION[mediaResolution] } : {}),
+  };
+}
+
+/**
+ * The Gemini generateContent body for these frames: the inline JPEGs and the fixed prompt,
+ * nothing else (no names, camera ids, times or ids).
+ */
+export function geminiRequest(
+  kind: VlmSubjectKind,
+  frames: readonly Buffer[],
+  mediaResolution: GeminiMediaResolution,
+) {
+  return {
+    contents: [
+      {
+        role: "user",
+        parts: [
+          ...frames.map((jpeg) => ({
+            inlineData: { mimeType: "image/jpeg", data: jpeg.toString("base64") },
+          })),
+          { text: promptText(kind, frames.length) },
+        ],
+      },
+    ],
+    generationConfig: geminiConfig(ANSWER_SCHEMA, mediaResolution),
+  };
+}
+
+/** The digest prose answer: {prose}. */
+export const PROSE_SCHEMA = {
+  type: "object",
+  properties: { prose: { type: "string", minLength: 1, maxLength: DIGEST_PROSE_MAX_LENGTH } },
+  required: ["prose"],
+  additionalProperties: false,
+} as const;
+
+/** Text-only chat body for digest prose on the local server. */
+export function proseChatRequest(input: string) {
+  return {
+    temperature: 0,
+    max_tokens: 400,
+    stream: false,
+    response_format: {
+      type: "json_schema",
+      json_schema: { name: "prose", strict: true, schema: PROSE_SCHEMA },
+    },
+    messages: [{ role: "user", content: input }],
+  };
+}
+
+/** Text-only Gemini body for digest prose. */
+export function geminiProseRequest(input: string) {
+  return {
+    contents: [{ role: "user", parts: [{ text: input }] }],
+    generationConfig: geminiConfig(PROSE_SCHEMA, null),
+  };
+}
+
+/** The {prose} text of an answer, or null (trimmed, at most DIGEST_PROSE_MAX_LENGTH). */
+export function parseProseText(content: string): string | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  const prose = (json as { prose?: unknown })?.prose;
+  if (typeof prose !== "string") return null;
+  const text = prose
+    .replace(/\p{Cc}/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length === 0 || text.length > DIGEST_PROSE_MAX_LENGTH) return null;
+  return text;
+}
+
+/** The message content of a chat completion response, or null. */
+export function chatContent(response: unknown): string | null {
+  const content = (response as { choices?: { message?: { content?: unknown } }[] })?.choices?.[0]
+    ?.message?.content;
+  return typeof content === "string" ? content : null;
+}
+
 const unit = z
   .number()
   .finite()
@@ -113,9 +235,12 @@ export function cleanCaption(raw: string): string {
 
 /** The answer in a chat completion response, or null when it is not one we can store. */
 export function parseAnswer(response: unknown): Answer | null {
-  const content = (response as { choices?: { message?: { content?: unknown } }[] })?.choices?.[0]
-    ?.message?.content;
-  if (typeof content !== "string") return null;
+  const content = chatContent(response);
+  return content === null ? null : parseAnswerText(content);
+}
+
+/** The answer in a JSON text (either provider), or null when it is not one we can store. */
+export function parseAnswerText(content: string): Answer | null {
   let json: unknown;
   try {
     json = JSON.parse(content);

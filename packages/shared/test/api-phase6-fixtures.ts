@@ -26,6 +26,15 @@ export const vlmSettings = {
   captionTracks: true,
   captionBarks: true,
   weakLabelMinScore: 0.8,
+  provider: "off",
+  digestProse: false,
+  gemini: {
+    model: "gemini-3.5-flash-lite",
+    maxCallsPerDay: 200,
+    mediaResolution: "medium",
+    sendWholeFrames: false,
+    acknowledgedMs: null,
+  },
 };
 
 export const poseStatus = {
@@ -44,6 +53,7 @@ export const captionSummary = {
   text: "The dog sniffs along the fence, then digs briefly.",
   model: "qwen3-vl-2b-instruct-q4_k_m",
   createdMs: T0,
+  provider: "local",
 };
 
 const captionBehaviours = {
@@ -82,6 +92,7 @@ const vlmJob = {
   enqueuedMs: T0 + 60_000,
   startedMs: T0 + 61_000,
   finishedMs: T0 + 65_000,
+  provider: "local",
 };
 const queuedJob = {
   ...vlmJob,
@@ -90,6 +101,7 @@ const queuedJob = {
   attempts: 0,
   startedMs: null,
   finishedMs: null,
+  provider: null,
 };
 
 export const behaviourSegment = {
@@ -251,7 +263,12 @@ export const PHASE6_FIXTURES: Record<string, Sample[]> = {
   vlmJobStateSchema: same("queued", "running", "done", "failed", "skipped"),
   captionBehavioursSchema: same(captionBehaviours),
   captionSummarySchema: same(captionSummary),
-  captionSchema: same(caption, { ...caption, subjectKind: "bark", dogsVisible: 0 }),
+  captionProviderSchema: same("local", "gemini"),
+  captionSchema: same(
+    caption,
+    { ...caption, subjectKind: "bark", dogsVisible: 0 },
+    { ...caption, provider: "gemini", model: "gemini-3.5-flash-lite", modelSha256: null },
+  ),
   vlmJobSchema: same(vlmJob, queuedJob, {
     ...vlmJob,
     state: "skipped",
@@ -267,9 +284,89 @@ export const PHASE6_FIXTURES: Record<string, Sample[]> = {
   captionRegenerateRequestSchema: same({ subjectKind: "track", subjectId: 11 }),
   captionParamsSchema: [{ in: { captionId: "5" }, out: { captionId: 5 } }],
   // vlm
-  vlmStateSchema: same("off", "no_model", "idle", "starting", "ready", "backoff", "failed"),
-  vlmSettingsSchema: same(vlmSettings, { ...vlmSettings, enabled: true, maxJobsPerHour: 5 }),
-  vlmSettingsPatchSchema: same({ enabled: true }, { idleStopMinutes: 30, captionBarks: false }),
+  vlmStateSchema: same(
+    "off",
+    "no_model",
+    "idle",
+    "starting",
+    "ready",
+    "backoff",
+    "failed",
+    "no_key",
+    "auth_failed",
+    "daily_cap",
+    "cloud_disabled",
+  ),
+  vlmProviderSchema: same("local", "gemini", "off"),
+  geminiModelSchema: same("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-2.5-flash-001"),
+  geminiMediaResolutionSchema: same("low", "medium"),
+  geminiSettingsSchema: same(vlmSettings.gemini, {
+    model: "gemini-4-hydrogen",
+    maxCallsPerDay: 2000,
+    mediaResolution: "low",
+    sendWholeFrames: true,
+    acknowledgedMs: T0,
+  }),
+  vlmSettingsSchema: [
+    ...same(
+      vlmSettings,
+      { ...vlmSettings, enabled: true, maxJobsPerHour: 5, provider: "local" },
+      {
+        ...vlmSettings,
+        enabled: true,
+        provider: "gemini",
+        digestProse: true,
+        gemini: { ...vlmSettings.gemini, acknowledgedMs: T0 },
+      },
+    ),
+    // Settings stored before digest prose and Gemini get their defaults.
+    {
+      in: {
+        enabled: true,
+        minEventSeconds: 5,
+        maxJobsPerHour: 20,
+        idleStopMinutes: 10,
+        captionTracks: true,
+        captionBarks: true,
+        weakLabelMinScore: 0.8,
+        provider: "local",
+      },
+      out: { ...vlmSettings, enabled: true, provider: "local" },
+    },
+  ],
+  vlmSettingsPatchSchema: same(
+    { enabled: true },
+    { idleStopMinutes: 30, captionBarks: false },
+    { provider: "gemini", geminiAcknowledge: true },
+    { provider: "off" },
+    { digestProse: true, gemini: { model: "gemini-4-hydrogen", maxCallsPerDay: 50 } },
+    { gemini: { mediaResolution: "low", sendWholeFrames: true } },
+  ),
+  vlmTestBodySchema: same({}, { provider: "local" }, { provider: "gemini" }),
+  vlmTestResultSchema: same(
+    {
+      ok: true,
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      latencyMs: 820,
+      reason: "ok",
+    },
+    {
+      ok: false,
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      latencyMs: null,
+      reason: "no_key",
+    },
+    {
+      ok: false,
+      provider: "local",
+      model: "qwen3-vl-2b-instruct-q4_k_m",
+      latencyMs: 120_000,
+      reason: "timeout",
+    },
+  ),
+  geminiKeyBodySchema: same({ key: "test-key-not-real" }),
   vlmBackfillBodySchema: [
     { in: { from: T0 - DAY, to: T0 }, out: { from: T0 - DAY, to: T0, limit: 50 } },
     { in: { from: T0 - 7 * DAY, to: T0, limit: 300 } },
@@ -283,6 +380,8 @@ export const PHASE6_FIXTURES: Record<string, Sample[]> = {
       state: "ready",
       reason: null,
       sinceMs: T0,
+      provider: "local",
+      localSupported: true,
       model: { name: "qwen3-vl-2b-instruct-q4_k_m", sha256: SHA },
       queued: 3,
       done24h: 40,
@@ -291,6 +390,39 @@ export const PHASE6_FIXTURES: Record<string, Sample[]> = {
       latencyP50Ms: 4_100,
       rssBytes: 2_500_000_000,
       lastJobMs: T0,
+      gemini: {
+        allowed: true,
+        keySet: false,
+        calls24h: 0,
+        cap: 200,
+        inputTokens24h: 0,
+        outputTokens24h: 0,
+        backoffUntilMs: null,
+      },
+    },
+    {
+      state: "daily_cap",
+      reason: "daily Gemini cap reached",
+      sinceMs: T0,
+      provider: "gemini",
+      localSupported: false,
+      model: { name: "gemini-3.5-flash-lite", sha256: null },
+      queued: 7,
+      done24h: 200,
+      failed24h: 0,
+      skipped24h: 1,
+      latencyP50Ms: 900,
+      rssBytes: null,
+      lastJobMs: T0,
+      gemini: {
+        allowed: true,
+        keySet: true,
+        calls24h: 200,
+        cap: 200,
+        inputTokens24h: 360_000,
+        outputTokens24h: 52_000,
+        backoffUntilMs: T0 + 300_000,
+      },
     },
     {
       state: "off",
@@ -304,6 +436,17 @@ export const PHASE6_FIXTURES: Record<string, Sample[]> = {
       latencyP50Ms: null,
       rssBytes: null,
       lastJobMs: null,
+      provider: "off",
+      localSupported: false,
+      gemini: {
+        allowed: false,
+        keySet: false,
+        calls24h: 0,
+        cap: 200,
+        inputTokens24h: 0,
+        outputTokens24h: 0,
+        backoffUntilMs: null,
+      },
     },
   ),
   // identity / analytics additions

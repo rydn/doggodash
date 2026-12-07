@@ -2,6 +2,7 @@ import { z } from "zod";
 import { analyticsStateSchema, detectionClassSchema } from "./analytics.js";
 import { barkKindSchema } from "./audio.js";
 import { cameraStateSchema, recorderStateSchema } from "./cameras.js";
+import { vlmSubjectKindSchema } from "./captions.js";
 import {
   cameraIdSchema,
   countSchema,
@@ -98,6 +99,16 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("stats.updated"),
     days: z.array(daySchema).max(STATS_REBUILD_MAX_DAYS),
+  }),
+  /**
+   * A subject's caption was written, replaced or deleted. No caption text: the web refetches
+   * (captions, summaries and the digest), so held-out rules stay on the server.
+   */
+  z.object({
+    type: z.literal("caption.updated"),
+    subjectKind: vlmSubjectKindSchema,
+    subjectId: dbIdSchema,
+    cameraId: cameraIdSchema,
   }),
 ]);
 

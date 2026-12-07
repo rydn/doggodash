@@ -109,6 +109,28 @@ install_file() {
   log "installed $dest"
 }
 
+# install_secret_file <src> <dest>: copy a one-line secret (an API key) to dest with mode 0600 in a
+# 0700 directory. Surrounding whitespace is dropped; the value must be printable ASCII without
+# spaces. It is never printed, never passed on a command line, and written through a staged file
+# created under umask 077 and renamed into place (no readable window).
+install_secret_file() {
+  local src="$1" dest="$2" value staged
+  [ -f "$src" ] || die "secret file not found: $src"
+  value="$(tr -d '[:space:]' <"$src")"
+  [ -n "$value" ] || die "secret file is empty: $src"
+  LC_ALL=C grep -q '^[!-~]*$' <<<"$value" || die "secret file holds characters other than printable ASCII: $src"
+  [ "${#value}" -le 200 ] || die "secret file is too long: $src"
+  (umask 077 && mkdir -p "$(dirname "$dest")")
+  chmod 700 "$(dirname "$dest")"
+  staged="$(dirname "$dest")/.$(basename "$dest").install.$$"
+  (
+    trap 'rm -f "$staged"' EXIT
+    umask 077
+    printf '%s\n' "$value" >"$staged" && chmod 600 "$staged" && mv -f "$staged" "$dest"
+  ) || die "could not install $dest"
+  log "installed $dest (mode 600)"
+}
+
 # shared_sha256 <repo> <NAME>: the 64-hex constant NAME from packages/shared/src/server-config.ts,
 # on one line or, as the formatter wraps a long one, with the value on the next line.
 shared_sha256() {

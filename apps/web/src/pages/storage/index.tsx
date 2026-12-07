@@ -1,7 +1,8 @@
 // Storage: volume gauge with the free-space threshold, per-camera usage and rate, daily stacked
 // bars for the last 30 days, projected days left and the last retention run, and the retention
 // tiers report (footage per camera by tier, an estimate of how long each camera keeps footage,
-// the tier the free-space guard last reached, the summariser backlog). Refreshed by the
+// the tier the free-space guard last reached, the summariser backlog), and the recording activity
+// per camera and local day by tier (RecordingActivityCard). Refreshed by the
 // SSE storage.updated event (keys under ["storage"]). Phones: summary tiles two to a row and the
 // per-camera table as one card per camera (Storage.module.css).
 import {
@@ -19,7 +20,9 @@ import { queryKeys } from "../../api/keys.js";
 import { camerasQuery } from "../../api/queries.js";
 import { describeProfile } from "../settings/RetentionFields.js";
 import { formatBytes, formatDateTime } from "./format.js";
+import { RecordingActivityCard } from "./RecordingActivityCard.js";
 import styles from "./Storage.module.css";
+import { TIER_COLORS, TIER_HELP, TIER_LABELS } from "./tier-style.js";
 
 export const DAILY_DAYS = 30;
 
@@ -43,30 +46,7 @@ export const storageTiersQuery = () =>
     refetchInterval: 5 * 60_000,
   });
 
-export const TIER_LABELS: Record<RetentionTier, string> = {
-  quiet: "Quiet",
-  motion: "Motion",
-  active: "Active objects",
-  dog: "Dog events",
-  pinned: "Pinned",
-};
-
-/** What each tier holds, for the legend. */
-const TIER_HELP: Record<RetentionTier, string> = {
-  quiet: "nothing moved",
-  motion: "movement, or not analysed yet",
-  active: "a person or animal moved",
-  dog: "dog events and barking",
-  pinned: "saved and labelled moments",
-};
-
-const TIER_COLORS: Record<RetentionTier, string> = {
-  quiet: "var(--text-muted)",
-  motion: "var(--accent)",
-  active: "var(--ok)",
-  dog: "var(--warn)",
-  pinned: "var(--danger)",
-};
+export { TIER_LABELS } from "./tier-style.js";
 
 type TierCamera = StorageTiers["cameras"][number];
 
@@ -250,6 +230,8 @@ export function StoragePage() {
         )}
         {tiers.data && <TiersReport report={tiers.data} nameOf={nameOf} />}
       </section>
+
+      <RecordingActivityCard nameOf={nameOf} />
 
       <section className={styles["card"]} aria-label="Daily usage">
         <h2>Daily usage, last {DAILY_DAYS} days (UTC)</h2>

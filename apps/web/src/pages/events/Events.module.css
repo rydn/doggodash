@@ -667,3 +667,44 @@
 .activityBar i[data-state="running"] {
   background: var(--accent);
 }
+
+/* ---- captions tab ---- */
+
+.searchBox {
+  display: flex;
+  min-width: 0;
+}
+
+.searchBox input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-1);
+  color: var(--text);
+  font: inherit;
+}
+
+/* The caption row stacks on every width: the text needs the full line. */
+.rowMain.captionMain {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.captionText {
+  overflow-wrap: anywhere;
+}
+
+.captionText mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+}
+
+.captionSource {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}

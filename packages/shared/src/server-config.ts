@@ -14,7 +14,7 @@ import {
 } from "./api/analytics.js";
 import { defaultStatsSettings } from "./api/stats.js";
 import type { Settings } from "./api/system.js";
-import { defaultVlmSettings } from "./api/vlm.js";
+import { defaultVlmSettings, type VlmPlatform } from "./api/vlm.js";
 
 /** Default location of the local (gitignored) server config, relative to the repo root. */
 export const DEFAULT_SERVER_CONFIG_PATH = fileURLToPath(
@@ -81,6 +81,8 @@ export const QWEN3_VL_2B_MMPROJ_F16_SHA256 =
 export const RTMPOSE_MODEL_FILE = "rtmpose-m-ap10k.onnx";
 export const VLM_MODEL_FILE = "vlm/qwen3-vl-2b-instruct-q4_k_m.gguf";
 export const VLM_MMPROJ_FILE = "vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf";
+/** Default Gemini API key file under <data_dir> (vlm.gemini.api_key_file); mode 0600. */
+export const GEMINI_KEY_FILE = "secrets/gemini-api-key";
 
 const AUDIO_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000];
 /** ffmpeg decodes at 10 fps; the daemon analyses every frame, or every 2nd, 4th or 5th. */
@@ -334,6 +336,20 @@ export const serverConfigSchema = z
         /** Layers offloaded to Metal (0: CPU only). */
         gpu_layers: z.number().int().min(0).max(999).default(99),
         ctx_size: z.number().int().min(1024).max(32768).default(4096),
+        /**
+         * Google Gemini as a caption provider (docs/summaries-design.md section 8). Opt-in in the
+         * web settings; the key lives only in its file, never in this yaml.
+         */
+        gemini: z
+          .strictObject({
+            /** false: Gemini can never be chosen (state cloud_disabled), whatever the settings. */
+            allow: z.boolean().default(true),
+            /** Defaults to <data_dir>/secrets/gemini-api-key; must be mode 0600. */
+            api_key_file: pathValue.optional(),
+            /** Per HTTP call. */
+            timeout_s: z.number().int().min(5).max(120).default(30),
+          })
+          .prefault({}),
       })
       .prefault({}),
     health: z
@@ -444,7 +460,7 @@ type RawServerConfig = z.output<typeof serverConfigSchema>;
 /**
  * Validated server config with every path absolute (~ expanded) and go2rtc.binary,
  * analytics.binary, analytics.model, analytics.audio_model, analytics.embed_model,
- * analytics.pose_model and vlm.server_binary / model / mmproj filled in.
+ * analytics.pose_model, vlm.server_binary / model / mmproj and vlm.gemini.api_key_file filled in.
  */
 export type ServerConfig = RawServerConfig & {
   go2rtc: RawServerConfig["go2rtc"] & { binary: string };
@@ -455,7 +471,12 @@ export type ServerConfig = RawServerConfig & {
     embed_model: string;
     pose_model: string;
   };
-  vlm: RawServerConfig["vlm"] & { server_binary: string; model: string; mmproj: string };
+  vlm: RawServerConfig["vlm"] & {
+    server_binary: string;
+    model: string;
+    mmproj: string;
+    gemini: RawServerConfig["vlm"]["gemini"] & { api_key_file: string };
+  };
 };
 
 export class ServerConfigError extends Error {
@@ -580,6 +601,13 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
         config.vlm.mmproj === undefined
           ? join(dataDir, "models", VLM_MMPROJ_FILE)
           : path(config.vlm.mmproj),
+      gemini: {
+        ...config.vlm.gemini,
+        api_key_file:
+          config.vlm.gemini.api_key_file === undefined
+            ? join(dataDir, GEMINI_KEY_FILE)
+            : path(config.vlm.gemini.api_key_file),
+      },
     },
   };
 }
@@ -625,6 +653,8 @@ export interface ServerDataPaths {
   /** Scratch files, e.g. vlm/ (frames sent to the VLM, deleted after each call). */
   tmpDir: string;
   vlmTmpDir: string;
+  /** Secret files such as the Gemini API key (vlm.gemini.api_key_file default). */
+  secretsDir: string;
 }
 
 /**
@@ -648,11 +678,19 @@ export function serverDataPaths(config: ServerConfig): ServerDataPaths {
     cropsDir: join(dataDir, "analytics", "crops"),
     tmpDir: join(dataDir, "tmp"),
     vlmTmpDir: join(dataDir, "tmp", "vlm"),
+    secretsDir: join(dataDir, "secrets"),
   };
 }
 
-/** The yaml layer of the runtime settings (settings rows override it). */
-export function settingsFromServerConfig(config: ServerConfig): Settings {
+/**
+ * The yaml layer of the runtime settings (settings rows override it). `platform` picks the default
+ * caption provider (local on macOS arm64, off elsewhere; apps/server vlm/platform.ts); without it
+ * the local VLM counts as unsupported.
+ */
+export function settingsFromServerConfig(
+  config: ServerConfig,
+  platform: VlmPlatform = { localSupported: false },
+): Settings {
   return {
     retentionDays: config.recordings.retention_days,
     minFreeGib: config.recordings.min_free_gib,
@@ -664,11 +702,13 @@ export function settingsFromServerConfig(config: ServerConfig): Settings {
       anomalies: config.notify.anomalies,
       longBark: config.notify.long_bark,
       unknownAnimal: config.notify.unknown_animal,
+      // The evening digest has no yaml key: off until turned on in the settings.
+      dailyDigest: false,
     },
     analytics: defaultAnalyticsSettings(config.recordings.event_retention_days),
     stats: defaultStatsSettings(),
     // null: follow retentionDays (pre-phase-6 behaviour); see resolveRetentionSettings.
     retention: null,
-    vlm: defaultVlmSettings(),
+    vlm: defaultVlmSettings(platform),
   };
 }

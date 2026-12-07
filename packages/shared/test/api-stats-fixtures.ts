@@ -22,6 +22,7 @@ export const statsSettings = {
     maxPerHour: 6,
     quietHours: null,
   },
+  digestHour: 20,
 };
 
 export const quality = {
@@ -295,8 +296,10 @@ export const STATS_FIXTURES: Record<string, Sample[]> = {
       unknownAnimalKinds: [],
       quietHours: { startHour: 22, endHour: 6 },
     },
+    digestHour: 0,
   }),
   statsSettingsPatchSchema: same(
+    { digestHour: 23 },
     { night: { startHour: 20 } },
     { anomaly: { k: 4, minDays28: 21 } },
     { alerts: { quietHours: { startHour: 22, endHour: 6 }, unknownAnimalKinds: ["bird"] } },

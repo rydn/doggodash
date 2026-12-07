@@ -145,7 +145,7 @@ END`;
  * protected when it overlaps one of these closed intervals; overlapping ones are merged so the
  * newest interval starting before a segment's end is the only one to check.
  */
-const DOG_SOURCES_SQL = `SELECT cameraId, startMs, endMs FROM (
+export const DOG_SOURCES_SQL = `SELECT cameraId, startMs, endMs FROM (
     SELECT camera_id AS cameraId, start_ms - @padMs AS startMs,
            min(coalesce(end_ms, last_seen_ms) + @padMs, start_ms + @padMs + @lookbackMs) AS endMs
       FROM tracks
@@ -159,6 +159,61 @@ const DOG_SOURCES_SQL = `SELECT cameraId, startMs, endMs FROM (
        AND coalesce(end_ms, start_ms) > @eventKeepAfter)
   WHERE endMs >= startMs
   ORDER BY cameraId, startMs`;
+
+/**
+ * Limits withDogSpans() to the dog intervals that can matter for segments of one camera (or of
+ * every camera: null) lying inside [fromMs, toMs]: the merged intervals that overlap the range
+ * are the same as unscoped there, so the rank of such a segment is unchanged.
+ */
+export interface DogSpanScope {
+  cameraId: string | null;
+  fromMs: number;
+  toMs: number;
+}
+
+/**
+ * DOG_SOURCES_SQL restricted to a scope: a source row whose padded interval can overlap
+ * [@scopeFrom, @scopeTo] starts at most padMs after @scopeTo and (its end is capped at start +
+ * padMs + lookbackMs) at most padMs + lookbackMs before @scopeFrom; both bounds use the
+ * (camera, start) indexes. Unscoped callers keep DOG_SOURCES_SQL itself.
+ */
+export function scopedDogSourcesSql(byCamera: boolean): string {
+  const camera = byCamera ? "camera_id = @scopeCamera AND " : "";
+  const starts = `${camera}start_ms >= @scopeFrom - @padMs - @lookbackMs
+       AND start_ms <= @scopeTo + @padMs`;
+  return `SELECT cameraId, startMs, endMs FROM (
+    SELECT camera_id AS cameraId, start_ms - @padMs AS startMs,
+           min(coalesce(end_ms, last_seen_ms) + @padMs, start_ms + @padMs + @lookbackMs) AS endMs
+      FROM tracks
+     WHERE ${starts}
+       AND class IN (SELECT value FROM json_each(@protectedClasses))
+       AND coalesce(end_ms, last_seen_ms) > @eventKeepAfter
+    UNION ALL
+    SELECT camera_id, start_ms - @padMs,
+           min(coalesce(end_ms, start_ms) + @padMs, start_ms + @padMs + @lookbackMs)
+      FROM bark_episodes
+     WHERE @protectBark = 1 AND ${starts} AND review <> 'rejected'
+       AND coalesce(end_ms, start_ms) > @eventKeepAfter)
+  WHERE endMs >= startMs AND endMs >= @scopeFrom
+  ORDER BY cameraId, startMs`;
+}
+
+/** The dog sources statement and its parameters for an optional scope. */
+export function dogSourcesQuery(
+  params: ReturnType<typeof rankParams>,
+  scope?: DogSpanScope,
+): { sql: string; params: Record<string, unknown> } {
+  if (scope === undefined) return { sql: DOG_SOURCES_SQL, params };
+  return {
+    sql: scopedDogSourcesSql(scope.cameraId !== null),
+    params: {
+      ...params,
+      scopeFrom: scope.fromMs,
+      scopeTo: scope.toMs,
+      ...(scope.cameraId === null ? {} : { scopeCamera: scope.cameraId }),
+    },
+  };
+}
 
 let dogSpanTables = 0;
 
@@ -187,12 +242,15 @@ async function byIdChunks(
 
 /**
  * Build a temp table of the merged dog intervals for `params`, run `fn` with its name, drop it.
- * Each call has its own table, so callers never see another call's settings.
+ * Each call has its own table, so callers never see another call's settings. With `scope` the
+ * table holds only what segments inside the scope need (dogSourcesQuery); without it (the
+ * retention pass, the guard, tierUsage) every camera and time.
  */
 export async function withDogSpans<T>(
   db: DbHandle,
   params: ReturnType<typeof rankParams>,
   fn: (table: string) => Promise<T>,
+  scope?: DogSpanScope,
 ): Promise<T> {
   const { sqlite } = db;
   const table = `retention_dog_spans_${++dogSpanTables}`;
@@ -201,7 +259,8 @@ export async function withDogSpans<T>(
        end_ms INTEGER NOT NULL, PRIMARY KEY (camera_id, start_ms)) WITHOUT ROWID, STRICT`,
   );
   try {
-    const sources = sqlite.prepare(DOG_SOURCES_SQL).all(params) as {
+    const query = dogSourcesQuery(params, scope);
+    const sources = sqlite.prepare(query.sql).all(query.params) as {
       cameraId: string;
       startMs: number;
       endMs: number;

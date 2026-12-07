@@ -3,10 +3,15 @@
 // load it directly from the .mjs script (type stripping).
 
 const BREAKPOINT = "--> statement-breakpoint";
-const CREATE_TABLE = /^\s*CREATE\s+TABLE\b/i;
+// Leading whitespace and SQL comments may precede the statement. `CREATE VIRTUAL TABLE` (FTS5)
+// does not match: virtual tables cannot be STRICT (their shadow tables belong to the module).
+const CREATE_TABLE = /^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b/i;
 const ALREADY_STRICT = /\bSTRICT\s*;?\s*$/i;
 
-/** Appends STRICT to every CREATE TABLE statement (including drizzle's `__new_<t>` rebuilds). */
+/**
+ * Appends STRICT to every CREATE TABLE statement (including drizzle's `__new_<t>` rebuilds).
+ * Virtual tables, triggers, indexes and other statements are left alone.
+ */
 export function strictifySql(source: string): { sql: string; changed: number } {
   let changed = 0;
   const parts = source.split(BREAKPOINT).map((statement) => {

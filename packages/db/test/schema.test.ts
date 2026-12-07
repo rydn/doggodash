@@ -58,6 +58,7 @@ describe("migrations", () => {
         "camera_streams",
         "cameras",
         "detection_settings",
+        "digest_prose",
         "dogs",
         "crop_labels",
         "events_in",

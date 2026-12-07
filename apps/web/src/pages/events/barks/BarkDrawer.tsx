@@ -1,7 +1,8 @@
 // Detail drawer of one bark episode: the clip window played from the continuous recordings, a
 // score strip per kind with its threshold, attribution with links to the dog tracks, review
-// buttons (keys 1-7) and "Save clip" through the recordings clip export. A Sheet: a bottom sheet
-// on phones, a side drawer from 1024px; Escape, the scrim or the close button closes it.
+// buttons (keys 1-7), "Save clip" through the recordings clip export and how long the footage is
+// kept (FootageLine). A Sheet: a bottom sheet on phones, a side drawer from 1024px; Escape, the
+// scrim or the close button closes it.
 import {
   type AudioLabelKind,
   apiPath,
@@ -16,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiRequest, errorMessage } from "../../../api/client.js";
 import { queryKeys } from "../../../api/keys.js";
 import { CaptionBlock } from "../../../components/captions/CaptionBlock.js";
+import { FootageLine } from "../../../components/summaries/FootageLine.js";
 import { Button, Icon, Sheet } from "../../../components/ui/index.js";
 import { labelSpansQuery } from "../../audio-label/queries.js";
 import { isEpisodeBlind } from "../../barks/held-out.js";
@@ -144,6 +146,12 @@ function BarkDetail({
         </Link>
       </div>
       <SaveClip cameraId={ep.cameraId} clip={clip} />
+      <FootageLine
+        cameraId={ep.cameraId}
+        startMs={ep.startMs}
+        endMs={ep.endMs}
+        className={styles["muted"]}
+      />
       <CaptionBlock kind="bark" id={ep.id} blind={captionBlind} />
 
       <h3>Review</h3>

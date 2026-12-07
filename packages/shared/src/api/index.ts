@@ -13,6 +13,7 @@ import { ptzRoutes } from "./ptz.js";
 import { recordingRoutes } from "./recordings.js";
 import { statsRoutes } from "./stats.js";
 import { storageRoutes } from "./storage.js";
+import { summaryRoutes } from "./summaries.js";
 import { systemRoutes } from "./system.js";
 import { vlmRoutes } from "./vlm.js";
 
@@ -31,6 +32,7 @@ export * from "./ptz.js";
 export * from "./recordings.js";
 export * from "./stats.js";
 export * from "./storage.js";
+export * from "./summaries.js";
 export * from "./system.js";
 export * from "./vlm.js";
 
@@ -52,4 +54,5 @@ export const apiRoutes = {
   behaviour: behaviourRoutes,
   captions: captionRoutes,
   vlm: vlmRoutes,
+  summaries: summaryRoutes,
 } as const;

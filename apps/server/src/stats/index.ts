@@ -58,9 +58,14 @@ export interface StatsOptions {
   barkWatchIntervalMs: number;
   /** First minute pass and the rollup_dirty catch-up after start(). */
   startupDelayMs: number;
+  /** A minute is built this long after it ended (CLOSE_LAG_MS; the integration test shortens it). */
+  closeLagMs: number;
   /** Local host time of the nightly run. */
   nightlyAt: { hour: number; minute: number };
 }
+
+/** A minute is closed (its sources complete enough) this long after it ended. */
+export const CLOSE_LAG_MS = 120_000;
 
 export const DEFAULT_STATS_OPTIONS: StatsOptions = {
   minuteIntervalMs: 30_000,
@@ -69,11 +74,10 @@ export const DEFAULT_STATS_OPTIONS: StatsOptions = {
   alertIntervalMs: 15_000,
   barkWatchIntervalMs: 15 * 60_000,
   startupDelayMs: 60_000,
+  closeLagMs: CLOSE_LAG_MS,
   nightlyAt: { hour: 2, minute: 50 },
 };
 
-/** A minute is closed (its sources complete enough) this long after it ended. */
-export const CLOSE_LAG_MS = 120_000;
 /** The in-memory queue and the trailing window reach back at most this far; older ranges rely
  * on rollup_dirty and the nightly run. */
 export const QUEUE_MAX_MS = 7 * DAY_MS;
@@ -359,7 +363,7 @@ export function createStats(deps: StatsDeps, overrides: Partial<StatsOptions> = 
   const runMinutes = () =>
     serial("minute pass", async () => {
       const now = deps.clock.now();
-      const closedEnd = floorMinute(now - CLOSE_LAG_MS);
+      const closedEnd = floorMinute(now - options.closeLagMs);
       const ctx = context(now);
       const touched = new Set<DayKey>();
       for (const [cameraId, list] of [...queue]) {
@@ -430,7 +434,7 @@ export function createStats(deps: StatsDeps, overrides: Partial<StatsOptions> = 
     ctx: StatsContext,
     keepMarked: ReadonlySet<DayKey> = new Set(),
   ): Promise<DayKey[]> {
-    const closedEnd = floorMinute(ctx.nowMs - CLOSE_LAG_MS);
+    const closedEnd = floorMinute(ctx.nowMs - options.closeLagMs);
     const done: DayKey[] = [];
     for (const day of [...new Set(days)].sort()) {
       if (stopping) break;

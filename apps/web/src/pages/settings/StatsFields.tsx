@@ -1,5 +1,6 @@
 // Statistics section of the settings form: night window, anomaly detection sensitivity,
-// and alert thresholds.
+// alert thresholds and the evening digest hour (patch only: the hour select sits next to the
+// digest toggle in the Notifications card).
 import {
   type StatsSettings,
   type StatsSettingsPatch,
@@ -90,6 +91,9 @@ export function statsPatch(current: StatsSettings, next: StatsSettings): StatsSe
   }
 
   if (Object.keys(alerts).length > 0) patch.alerts = alerts;
+
+  // Evening digest hour
+  if (current.digestHour !== next.digestHour) patch.digestHour = next.digestHour;
 
   return Object.keys(patch).length > 0 ? patch : null;
 }

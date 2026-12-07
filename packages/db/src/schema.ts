@@ -1383,6 +1383,8 @@ export const BEHAVIOUR_LABELS = [...BEHAVIOUR_CLASSES, "not_visible"] as const;
 export const BEHAVIOUR_LABEL_SOURCES = ["user"] as const;
 export const VLM_SUBJECT_KINDS = ["track", "bark"] as const;
 export const VLM_JOB_STATES = ["queued", "running", "done", "failed", "skipped"] as const;
+/** Who wrote a caption or digest prose (migration 0006); mirrored in shared api/captions.ts. */
+export const CAPTION_PROVIDERS = ["local", "gemini"] as const;
 
 /** A behaviour label covers at most 10 minutes. */
 const BEHAVIOUR_LABEL_MAX_MS = 600_000;
@@ -1636,11 +1638,16 @@ export const vlmJobs = sqliteTable(
     enqueuedMs: integer("enqueued_ms").notNull(),
     startedMs: integer("started_ms"),
     finishedMs: integer("finished_ms"),
+    /** The provider that ran it, set when the job starts (migration 0006); null until then. */
+    provider: text("provider", { enum: CAPTION_PROVIDERS }),
   },
   (t) => [
     uniqueIndex("vlm_jobs_subject").on(t.subjectKind, t.subjectId),
     index("vlm_jobs_state_enqueued").on(t.state, t.enqueuedMs),
     index("vlm_jobs_enqueued").on(t.enqueuedMs),
+    /** The Gemini daily cap counts started rows per provider. */
+    index("vlm_jobs_provider_started").on(t.provider, t.startedMs),
+    check("vlm_jobs_provider", oneOfOrNull(t.provider, CAPTION_PROVIDERS)),
     check("vlm_jobs_subject_kind", oneOf(t.subjectKind, VLM_SUBJECT_KINDS)),
     check("vlm_jobs_subject_id", sql`${t.subjectId} >= 1`),
     check("vlm_jobs_state", oneOf(t.state, VLM_JOB_STATES)),
@@ -1675,10 +1682,13 @@ export const captions = sqliteTable(
     behaviours: text("behaviours").notNull(),
     dogsVisible: integer("dogs_visible").notNull(),
     model: text("model").notNull(),
-    modelSha256: text("model_sha256").notNull(),
+    /** The GGUF hash for `local`; null for `gemini` (a hosted model has no file to hash). */
+    modelSha256: text("model_sha256"),
     promptVersion: integer("prompt_version").notNull(),
     latencyMs: integer("latency_ms").notNull(),
     createdMs: integer("created_ms").notNull(),
+    /** Who wrote it (migration 0006); rows from before 0006 are `local`. */
+    provider: text("provider", { enum: CAPTION_PROVIDERS }).notNull().default("local"),
   },
   (t) => [
     uniqueIndex("captions_subject").on(t.subjectKind, t.subjectId),
@@ -1697,8 +1707,44 @@ export const captions = sqliteTable(
       "captions_model",
       sql`length(${t.model}) BETWEEN 1 AND ${sql.raw(String(MODEL_NAME_MAX))}`,
     ),
-    check("captions_model_sha256", isSha256(t.modelSha256)),
+    check("captions_provider", oneOf(t.provider, CAPTION_PROVIDERS)),
+    check(
+      "captions_model_sha256",
+      sql`(${t.provider} = 'local' AND ${t.modelSha256} IS NOT NULL AND ${isSha256(t.modelSha256)}) OR (${t.provider} = 'gemini' AND ${t.modelSha256} IS NULL)`,
+    ),
     check("captions_prompt_version", sql`${t.promptVersion} >= 1`),
     check("captions_latency", sql`${t.latencyMs} >= 0`),
+  ],
+);
+
+/** Digest prose is at most 600 characters. */
+const DIGEST_PROSE_MAX = 600;
+
+/**
+ * Optional prose for a closed day's digest (docs/summaries-design.md 8.6), at most one per day and
+ * provider. Text only, built from the blind-safe digest text; pruned with the stats rollups.
+ */
+export const digestProse = sqliteTable(
+  "digest_prose",
+  {
+    /** Local calendar day 'YYYY-MM-DD'. */
+    day: text("day").notNull(),
+    provider: text("provider", { enum: CAPTION_PROVIDERS }).notNull(),
+    model: text("model").notNull(),
+    text: text("text").notNull(),
+    createdMs: integer("created_ms").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.day, t.provider] }),
+    check("digest_prose_day", isDay(t.day)),
+    check("digest_prose_provider", oneOf(t.provider, CAPTION_PROVIDERS)),
+    check(
+      "digest_prose_model",
+      sql`length(${t.model}) BETWEEN 1 AND ${sql.raw(String(MODEL_NAME_MAX))}`,
+    ),
+    check(
+      "digest_prose_text",
+      sql`length(${t.text}) BETWEEN 1 AND ${sql.raw(String(DIGEST_PROSE_MAX))}`,
+    ),
   ],
 );

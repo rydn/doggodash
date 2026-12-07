@@ -1,13 +1,13 @@
 // The "Auto caption" block of the event drawer and the bark drawer: the VLM's caption with its
 // model, a note that it can be wrong, the state of a pending job, and Regenerate. Blind (held
 // out) subjects show only a note and are never fetched. A caption never hides anything else.
-import type { VlmJob, VlmSubjectKind } from "@doggodash/shared/api";
+import type { CaptionProvider, VlmJob, VlmSubjectKind } from "@doggodash/shared/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { errorMessage } from "../../api/client.js";
 import { Button } from "../ui/index.js";
 import { formatAbsolute } from "../ui/time.js";
 import styles from "./Captions.module.css";
-import { captionJobText } from "./caption-math.js";
+import { captionJobText, captionSourceLabel } from "./caption-math.js";
 import { captionQuery, regenerateCaption } from "./queries.js";
 
 export interface CaptionBlockProps {
@@ -54,8 +54,8 @@ export function CaptionBlock({ kind, id, blind }: CaptionBlockProps) {
         <>
           <p className={styles["text"]}>{caption.text}</p>
           <p className={styles["note"]}>
-            Written by {caption.model}, {formatAbsolute(caption.createdMs, Date.now())}. Automatic
-            captions can be wrong.
+            Written by {captionSourceLabel(caption)},{" "}
+            {formatAbsolute(caption.createdMs, Date.now())}. Automatic captions can be wrong.
           </p>
         </>
       )}
@@ -80,7 +80,7 @@ export function CaptionBlock({ kind, id, blind }: CaptionBlockProps) {
 }
 
 /**
- * One line of caption under a feed row's title; nothing when missing or blind. It shows only the
+ * One line of caption under a feed row's title, with who wrote it; nothing when missing or blind. It shows only the
  * caption embedded in the list item (the server fills it in one query, null while the VLM is off
  * or in held-out time) and never fetches per row: a feed of 60 rows must not cost 60 requests.
  */
@@ -89,14 +89,25 @@ export function FeedCaption({
   known,
 }: {
   blind: boolean;
-  /** The caption embedded in the list item; null or absent (an older server): no line. */
-  known: { text: string } | null | undefined;
+  /**
+   * The caption embedded in the list item; null or absent (an older server): no line. Provider
+   * and model label it (an older server may leave them out).
+   */
+  known: { text: string; provider?: CaptionProvider; model?: string } | null | undefined;
 }) {
   const text = blind ? null : (known?.text ?? null);
   if (!text) return null;
+  const source =
+    known?.provider && known.model
+      ? captionSourceLabel({ provider: known.provider, model: known.model })
+      : null;
   return (
-    <span className={styles["feedLine"]} title={`Auto caption (can be wrong): ${text}`}>
-      {text}
+    <span
+      className={styles["feedLine"]}
+      title={`Auto caption${source ? ` by ${source}` : ""} (can be wrong): ${text}`}
+    >
+      <span>{text}</span>
+      {source && <span className={styles["feedSource"]}> · {source}</span>}
     </span>
   );
 }

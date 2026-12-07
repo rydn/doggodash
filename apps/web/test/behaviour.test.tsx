@@ -126,6 +126,17 @@ function vlmStatusFixture(overrides: Partial<VlmStatus> = {}): VlmStatus {
     latencyP50Ms: 2400,
     rssBytes: 1.5e9,
     lastJobMs: T0,
+    provider: "local",
+    localSupported: true,
+    gemini: {
+      allowed: true,
+      keySet: false,
+      calls24h: 0,
+      cap: 200,
+      inputTokens24h: 0,
+      outputTokens24h: 0,
+      backoffUntilMs: null,
+    },
     ...overrides,
   };
 }
@@ -389,6 +400,7 @@ describe("captions", () => {
       text: "A dog digs by the fence.",
       model: "qwen3-vl-2b",
       createdMs: T0,
+      provider: "local",
       subjectKind: "track",
       subjectId: 7,
       cameraId: "fake-1",
@@ -439,6 +451,7 @@ describe("captions", () => {
       enqueuedMs: T0,
       startedMs: T0,
       finishedMs: T0,
+      provider: "local" as const,
     };
     expect(captionJobText(result({ caption: null, job }))).toBe("No caption: it failed (timeout).");
     expect(captionJobText(result({ job: { ...job, state: "queued" } }))).toBe(
@@ -466,6 +479,7 @@ describe("captions", () => {
           enqueuedMs: T0,
           startedMs: null,
           finishedMs: null,
+          provider: null,
         };
         return { status: 202, body: job };
       }
@@ -606,7 +620,7 @@ describe("behaviour and caption settings", () => {
   });
 
   it("saves the VLM settings through their own route", async () => {
-    const saved = { ...defaultVlmSettings(), enabled: true };
+    const saved = { ...defaultVlmSettings(), enabled: true, provider: "local" as const };
     const calls = stubApi((method, url) => {
       if (url.pathname === "/api/settings" && method === "GET") {
         return { status: 200, body: settingsFixture() };
@@ -634,10 +648,12 @@ describe("behaviour and caption settings", () => {
     });
     renderWith(<SettingsPage />);
     const section = await screen.findByRole("region", { name: "Auto caption settings" });
-    fireEvent.click(within(section).getByRole("checkbox", { name: /Write auto captions/ }));
+    fireEvent.click(within(section).getByRole("radio", { name: "Local" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(writes(calls)).toEqual([["PATCH", "/api/vlm/settings", { enabled: true }]]),
+      expect(writes(calls)).toEqual([
+        ["PATCH", "/api/vlm/settings", { enabled: true, provider: "local" }],
+      ]),
     );
     expect(await screen.findByText("Saved.")).toBeTruthy();
   });

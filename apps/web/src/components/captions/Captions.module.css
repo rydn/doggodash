@@ -37,3 +37,8 @@
   font-size: var(--text-sm);
   font-style: italic;
 }
+
+/* Who wrote the feed caption ("Local · model"), after the text. */
+.feedSource {
+  font-style: normal;
+}

@@ -21,6 +21,7 @@ import { SetupPage } from "./pages/auth/SetupPage.js";
 import { BarkQueuePage, BarksPage } from "./pages/barks/index.js";
 import { BehaviourPage, BehaviourQueuePage } from "./pages/behaviour/index.js";
 import { CameraPage } from "./pages/camera/CameraPage.js";
+import { parseDigestDay } from "./pages/digest/digest-math.js";
 import { DogsPage } from "./pages/dogs/index.js";
 import { type EventsSearch, parseEventsSearch } from "./pages/events/filters.js";
 import { EventsPage } from "./pages/events/index.js";
@@ -172,6 +173,38 @@ export const statsRoute = createRoute({
   },
 });
 
+// The daily digest page: its own chunk, loaded on first visit (the Home cards only need the
+// eager digest-math.ts and queries.ts).
+const DigestPage = lazy(() => import("./pages/digest/index.js"));
+
+const digestFallback = <p className="page-message">Loading the digest…</p>;
+
+/** /digest: today in the stats timezone. */
+const digestTodayRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/digest",
+  component: function DigestTodayRouteComponent() {
+    return (
+      <Suspense fallback={digestFallback}>
+        <DigestPage day={undefined} />
+      </Suspense>
+    );
+  },
+});
+
+export const digestRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/digest/$day",
+  component: function DigestRouteComponent() {
+    const { day } = digestRoute.useParams();
+    return (
+      <Suspense fallback={digestFallback}>
+        <DigestPage day={parseDigestDay(day)} />
+      </Suspense>
+    );
+  },
+});
+
 const dogsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/dogs",
@@ -259,6 +292,8 @@ const routeTree = rootRoute.addChildren([
     eventsRoute,
     audioLabelRoute,
     statsRoute,
+    digestTodayRoute,
+    digestRoute,
     dogsRoute,
     tagRoute,
     barksRoute,

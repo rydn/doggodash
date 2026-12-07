@@ -6,6 +6,7 @@ import {
   auditLog,
   barkEpisodes,
   captions,
+  identitySpans,
   notifications,
   tracks,
   vlmJobs,
@@ -16,7 +17,7 @@ import {
   QWEN3_VL_2B_Q4_K_M_SHA256,
   vlmStatusSchema,
 } from "@doggodash/shared";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listTracks } from "../../src/analytics/queries.js";
@@ -38,6 +39,7 @@ import {
   type VlmService,
 } from "../../src/vlm/index.js";
 import { ANSWER_SCHEMA, chatRequest, cleanCaption, parseAnswer } from "../../src/vlm/prompt.js";
+import { captionHeldOutSql } from "../../src/vlm/queries.js";
 import { llamaServerArgs, llamaServerEnv } from "../../src/vlm/server.js";
 import { insertTrack } from "../analytics/tracks-fixture.js";
 import { insertEpisode } from "../audio/fixtures.js";
@@ -111,6 +113,7 @@ describe("llama-server arguments and client", () => {
     threads: 4,
     gpu_layers: 99,
     ctx_size: 4096,
+    gemini: { allow: true, api_key_file: "/x/secrets/gemini-api-key", timeout_s: 30 },
   };
 
   it("binds 127.0.0.1 only, runs offline with one slot and no web UI, never -hf", () => {
@@ -238,7 +241,8 @@ describe("VLM service", () => {
     });
     reconcileCameras(services.db.db, services.cameras, T0);
     vlm = services.vlm;
-    if (options.enable !== false) vlm.patchSettings({ enabled: true });
+    // captionsOn(): enabled and a provider chosen (the default is off on a fresh database).
+    if (options.enable !== false) vlm.patchSettings({ enabled: true, provider: "local" });
   }
 
   afterEach(async () => {
@@ -337,6 +341,10 @@ describe("VLM service", () => {
       expect(vlm.enqueue("track", dogTrack(T0 + 200_000))).toBeNull();
       vlm.patchSettings({ captionTracks: true, enabled: false });
       expect(vlm.enqueue("track", dogTrack(T0 + 300_000))).toBeNull();
+      expect(vlm.vlmStatus().state).toBe("off");
+      // Enabled without a provider is still off (captionsOn).
+      vlm.patchSettings({ enabled: true, provider: "off" });
+      expect(vlm.enqueue("track", dogTrack(T0 + 400_000))).toBeNull();
       expect(vlm.vlmStatus().state).toBe("off");
       expect(fake.calls).toHaveLength(0);
     });
@@ -536,19 +544,31 @@ describe("VLM service", () => {
     });
 
     it("regenerate replaces the caption; delete removes it; old ones are pruned", async () => {
+      const updates: unknown[] = [];
+      services.events.on("caption.updated", (e) => updates.push(e));
       const id = dogTrack();
       vlm.enqueue("track", id);
       await vlm.kick();
+      const updated = {
+        type: "caption.updated",
+        subjectKind: "track",
+        subjectId: id,
+        cameraId: "fake-1",
+      };
+      expect(updates).toEqual([updated]);
       fake.answer = { ...DEFAULT_ANSWER, caption: "The dog lies down in the shade." };
       expect(vlm.regenerate("track", id)).toMatchObject({ state: "queued", attempts: 0 });
       await vlm.kick();
       const rows = services.db.db.select().from(captions).all();
       expect(rows.map((r) => r.text)).toEqual(["The dog lies down in the shade."]);
+      expect(updates).toEqual([updated, updated]);
       expect(() => vlm.regenerate("track", 999)).toThrow(/unknown track/);
       const open = insertTrack(services.db.db, { startMs: T0, endMs: null }).id;
       expect(() => vlm.regenerate("track", open)).toThrow(/still open/);
       expect(vlm.deleteCaption(rows[0]?.id ?? 0)).toBe(true);
       expect(vlm.deleteCaption(rows[0]?.id ?? 0)).toBe(false);
+      // Written twice and deleted once; never the caption text.
+      expect(updates).toEqual([updated, updated, updated]);
       vlm.enqueue("track", dogTrack(T0 + 100_000));
       await vlm.kick();
       now += 400 * 24 * 60 * 60_000;
@@ -809,23 +829,100 @@ describe("captions and VLM routes", () => {
     expect(off).toHaveLength(4);
     for (const item of off) expect(item.caption).toBeNull();
 
-    // Through the routes (VLM off by default): every item carries caption null, not absent.
-    const tracksRes = await app.inject({ url: "/api/analytics/tracks", headers: AUTH });
-    expect(tracksRes.statusCode).toBe(200);
-    for (const t of tracksRes.json().tracks) expect(t.caption).toBeNull();
-    const episodesRes = await app.inject({ url: "/api/audio/episodes", headers: AUTH });
-    expect(episodesRes.statusCode).toBe(200);
-    for (const e of episodesRes.json().items) expect(e.caption).toBeNull();
-    services.settings.setRoot("vlm", { ...services.vlm.vlmSettings(), enabled: true });
-    const onTracks = (await app.inject({ url: "/api/analytics/tracks", headers: AUTH })).json();
-    expect(onTracks.tracks.find((t: { id: number }) => t.id === seen).caption.text).toBe(
-      "The dog digs.",
+    // Through the routes: existing captions stay visible whatever the VLM state (off only stops
+    // generating), held-out ones are null (present, not absent), with the provider.
+    const viaRoutes = async () => {
+      const tracksRes = await app.inject({ url: "/api/analytics/tracks", headers: AUTH });
+      expect(tracksRes.statusCode).toBe(200);
+      const episodesRes = await app.inject({ url: "/api/audio/episodes", headers: AUTH });
+      expect(episodesRes.statusCode).toBe(200);
+      const t = new Map(
+        tracksRes.json().tracks.map((x: { id: number; caption: unknown }) => [x.id, x.caption]),
+      );
+      const e = new Map(
+        episodesRes.json().items.map((x: { id: number; caption: unknown }) => [x.id, x.caption]),
+      );
+      expect(t.get(seen)).toMatchObject({ text: "The dog digs.", provider: "local" });
+      expect(t.get(held)).toBeNull();
+      expect(e.get(seenBark)).toMatchObject({ text: "The dog digs.", provider: "local" });
+      expect(e.get(heldBark)).toBeNull();
+      expect(t.size + e.size).toBe(4);
+    };
+    expect(services.vlm.vlmSettings().enabled).toBe(false);
+    await viaRoutes();
+    services.settings.setRoot("vlm", {
+      ...services.vlm.vlmSettings(),
+      enabled: true,
+      provider: "local",
+    });
+    await viaRoutes();
+  });
+
+  it("hides the caption of a bark attributed to a held-out dog track, never the bark", async () => {
+    const db = services.db.db;
+    // A held-out identity span (every camera) over the dog track; no audio held-out span.
+    insertSpan(db, T0, T0 + 60 * 60_000, { heldOut: true });
+    const dog = insertTrack(db, { startMs: T0 + 10 * 60_000, endMs: T0 + 30 * 60_000 }).id;
+    const linked = insertEpisode(db, { startMs: T0 + 20 * 60_000, endMs: T0 + 20 * 60_000 + 4000 });
+    db.update(barkEpisodes)
+      .set({ trackId: dog, attribution: "visible" })
+      .where(eq(barkEpisodes.id, linked))
+      .run();
+    // Same time, no attributed track: only audio held-out spans apply, so it stays visible.
+    const unlinked = insertEpisode(db, {
+      startMs: T0 + 25 * 60_000,
+      endMs: T0 + 25 * 60_000 + 4000,
+    });
+    for (const [id, startMs, text] of [
+      [linked, T0 + 20 * 60_000, "A brown dog with a white chest barks at the gate."],
+      [unlinked, T0 + 25 * 60_000, "Something barks off screen."],
+    ] as const) {
+      db.insert(captions)
+        .values({
+          subjectKind: "bark",
+          subjectId: id,
+          cameraId: "fake-1",
+          startMs,
+          endMs: startMs + 4000,
+          text,
+          behaviours: JSON.stringify(DEFAULT_ANSWER.behaviours),
+          dogsVisible: 1,
+          model: "m",
+          modelSha256: sha("x"),
+          promptVersion: 1,
+          latencyMs: 900,
+          createdMs: startMs + 30_000,
+        })
+        .run();
+    }
+    // GET /api/captions
+    const get = async (subject: string) =>
+      captionResultSchema.parse(
+        (await app.inject({ url: `/api/captions?subject=${subject}`, headers: AUTH })).json(),
+      );
+    expect((await get(`bark:${linked}`)).caption).toBeNull();
+    expect((await get(`bark:${unlinked}`)).caption?.text).toBe("Something barks off screen.");
+    // The bark list embed: both barks listed, only the unlinked one with its caption.
+    const items = listEpisodes(db, { limit: 30, after: null }, { captions: true }).items;
+    expect(new Map(items.map((e) => [e.id, e.caption?.text ?? null]))).toEqual(
+      new Map([
+        [linked, null],
+        [unlinked, "Something barks off screen."],
+      ]),
     );
-    expect(onTracks.tracks.find((t: { id: number }) => t.id === held).caption).toBeNull();
-    const onEpisodes = (await app.inject({ url: "/api/audio/episodes", headers: AUTH })).json();
-    expect(onEpisodes.items.find((e: { id: number }) => e.id === seenBark).caption.text).toBe(
-      "The dog digs.",
-    );
+    // Search.
+    const search = await app.inject({ url: "/api/captions/search?q=barks", headers: AUTH });
+    expect(search.json().items.map((i: { subjectId: number }) => i.subjectId)).toEqual([unlinked]);
+    // The rule without a subject id (summaries read captions by camera and start).
+    const heldOut = (startMs: number) =>
+      db.get<{ hit: number }>(
+        sql`SELECT ${captionHeldOutSql("bark", "fake-1", startMs, startMs + 4000)} AS hit`,
+      )?.hit;
+    expect(heldOut(T0 + 20 * 60_000)).toBe(1);
+    expect(heldOut(T0 + 25 * 60_000)).toBe(0);
+    // Once the span is released the caption shows again.
+    db.update(identitySpans).set({ heldOut: false }).run();
+    expect((await get(`bark:${linked}`)).caption?.text).toMatch(/^A brown dog/);
   });
 
   it("regenerates (202, audited) and deletes (204, audited)", async () => {
@@ -857,6 +954,8 @@ describe("captions and VLM routes", () => {
   });
 
   it("reads and patches the VLM settings (audited) and reports status", async () => {
+    // A provider chosen up front (not audited: no route), so the route patch only turns it on.
+    services.vlm.patchSettings({ provider: "local" });
     const status = await app.inject({ url: "/api/vlm/status", headers: AUTH });
     expect(status.statusCode).toBe(200);
     expect(status.json()).toMatchObject({
@@ -908,7 +1007,7 @@ describe("captions and VLM routes", () => {
         .statusCode,
     ).toBe(401);
     expect((await backfill(range)).statusCode).toBe(409); // captions are off
-    services.vlm.patchSettings({ enabled: true });
+    services.vlm.patchSettings({ enabled: true, provider: "local" });
     expect((await backfill({ from: T0, to: T0 })).statusCode).toBe(400);
     expect((await backfill({ ...range, limit: QUEUE_CAP + 1 })).statusCode).toBe(400);
     expect((await backfill({ ...range, extra: 1 })).statusCode).toBe(400);

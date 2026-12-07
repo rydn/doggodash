@@ -78,6 +78,8 @@ export const notifyTogglesSchema = z.object({
   anomalies: z.boolean().default(true),
   longBark: z.boolean().default(true),
   unknownAnimal: z.boolean().default(true),
+  /** The evening daily digest (summaries); off by default and for settings stored before it. */
+  dailyDigest: z.boolean().default(false),
 });
 
 /** Runtime-tunable settings. Precedence: settings row > server config yaml > default. */
@@ -112,6 +114,7 @@ export const settingsPatchSchema = z
         anomalies: z.boolean().optional(),
         longBark: z.boolean().optional(),
         unknownAnimal: z.boolean().optional(),
+        dailyDigest: z.boolean().optional(),
       })
       .optional(),
     analytics: analyticsSettingsPatchSchema.optional(),
@@ -136,6 +139,8 @@ export const notificationKindSchema = z.enum([
   "unknown_animal",
   // Phase 6: the VLM server failed 3 starts in a row.
   "vlm_failed",
+  // Summaries: the evening digest of the day (notify.dailyDigest, off by default).
+  "daily_digest",
 ]);
 
 /** Bodies never contain hosts, URLs or credentials. */

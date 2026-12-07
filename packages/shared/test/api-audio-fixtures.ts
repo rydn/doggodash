@@ -60,6 +60,7 @@ export const episodeSummary = {
     text: "The dog barks at the gate.",
     model: "qwen3-vl-2b-instruct-q4_k_m",
     createdMs: T0 + 60_000,
+    provider: "local",
   },
 };
 

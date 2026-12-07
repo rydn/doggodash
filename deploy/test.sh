@@ -10,7 +10,8 @@
 #      sha256 is refused and leaves
 #      nothing behind, installs rename into place and are idempotent, and the linkage check
 #      refuses non-system libraries (and passes target/release/dd-daemon when it is built);
-#      llama.cpp (VLM) installs its whole directory with the pinned sha256 and build
+#      llama.cpp (VLM) installs its whole directory with the pinned sha256 and build; the
+#      Gemini key file (--gemini-key-file) is installed 0600 and never printed
 #   4. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
 #   5. install-go2rtc.sh installs the pinned release (downloaded, or the archive named by
 #      GO2RTC_TEST_ARCHIVE) and is idempotent; skipped with --offline
@@ -342,6 +343,29 @@ grep -q "$VLM_MODEL_SHA256" "$repo/config/server.example.yaml" || fail "VLM_MODE
 psha="$(rtmpose_sha256 "$repo")" || fail "RTMPOSE_M_AP10K_SHA256 not found in packages/shared"
 grep -q "$psha" "$repo/models/MODELS.md" || fail "RTMPOSE_M_AP10K_SHA256 is not in models/MODELS.md"
 ok "llama.cpp: whole directory installed and linked, sha256 and build checked, idempotent"
+
+# The optional Gemini key (--gemini-key-file): 0600 in a 0700 dir, trimmed, never printed.
+printf '  test-key-not-real \n' >"$tmp/gemini-key"
+keyout="$( (install_secret_file "$tmp/gemini-key" "$tmp/kd/secrets/gemini-api-key") 2>&1)" ||
+  fail "install_secret_file"
+[ "$(cat "$tmp/kd/secrets/gemini-api-key")" = "test-key-not-real" ] || fail "secret file content"
+[ "$(stat -f '%Lp' "$tmp/kd/secrets/gemini-api-key")" = 600 ] || fail "secret file mode"
+[ "$(stat -f '%Lp' "$tmp/kd/secrets")" = 700 ] || fail "secrets dir mode"
+[ "$(ls -A "$tmp/kd/secrets")" = gemini-api-key ] || fail "secret install left a staged file behind"
+case "$keyout" in *test-key-not-real*) fail "install_secret_file printed the key" ;; esac
+printf 'k\303\251y\n' >"$tmp/bad-key"
+if (install_secret_file "$tmp/bad-key" "$tmp/kd2/k") 2>/dev/null; then
+  fail "install_secret_file accepted a key that is not printable ASCII"
+fi
+printf '\n' >"$tmp/empty-key"
+if (install_secret_file "$tmp/empty-key" "$tmp/kd3/k") 2>/dev/null; then
+  fail "install_secret_file accepted an empty key"
+fi
+grep -q -- '--gemini-key-file) need_arg' "$DEPLOY_DIR/install.sh" || fail "install.sh has no --gemini-key-file"
+# shellcheck disable=SC2016 # literal text of install.sh, not expansions
+grep -q 'install_secret_file "$(abs_path "$gemini_key_file")" "$data_dir/secrets/gemini-api-key"' \
+  "$DEPLOY_DIR/install.sh" || fail "install.sh does not install the key to <data dir>/secrets/gemini-api-key"
+ok "Gemini key file installed 0600, trimmed, never printed"
 
 # 4. tampered archive
 case "$(uname -m)" in arm64) member=go2rtc_darwin_arm64 ;; *) member=go2rtc_darwin_amd64 ;; esac

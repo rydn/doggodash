@@ -1,17 +1,21 @@
-// VLM captions (docs/phase6-design.md s4): a queue of closed events (dog tracks of at least
-// minEventSeconds, bark episodes) in vlm_jobs, worked one at a time by the local llama-server,
-// which is started on demand and stopped after idleStopMinutes without a job. At most
-// maxJobsPerHour starts per hour; deferred while the host is busy (load average above 70 % of
-// the cores, or the vision daemon fell back to CPU) or while the server answers 503. Frames go
-// only to 127.0.0.1. Captions are annotations: nothing here filters, hides or changes a track or
-// a bark episode, and a failing VLM never touches recording, detection or barks.
+// VLM captions (docs/phase6-design.md s4; providers docs/summaries-design.md s8): a queue of
+// closed events (dog tracks of at least minEventSeconds, bark episodes) in vlm_jobs, worked one at
+// a time by the provider the settings name: the local llama-server (started on demand, stopped
+// after idleStopMinutes without a job; frames go only to 127.0.0.1) or Google Gemini (opt-in,
+// cropped frames only, held-out time re-checked right before each call, a daily cap on top of
+// the hourly limit). At most maxJobsPerHour starts per hour; local work is deferred while the
+// host is busy (load average above 70 % of the cores, or the vision daemon fell back to CPU) or
+// while the server answers 503. A job never moves from one provider to another: a failing
+// provider leaves its jobs queued. Captions are annotations: nothing here filters, hides or
+// changes a track or a bark episode, and a failing provider never touches recording, detection
+// or barks.
 
-import { createHash } from "node:crypto";
-import { accessSync, createReadStream, constants as fsConstants, statSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { captions, vlmJobs } from "@doggodash/db";
 import {
+  type Box,
   type CaptionResult,
+  captionsOn,
   mergeVlmSettings,
   type VlmBackfillBody,
   type VlmBackfillResult,
@@ -21,6 +25,7 @@ import {
   type VlmState,
   type VlmStatus,
   type VlmSubjectKind,
+  type VlmTestResult,
 } from "@doggodash/shared";
 import { and, eq } from "drizzle-orm";
 import type { AnalyticsService } from "../analytics/index.js";
@@ -29,16 +34,35 @@ import { HttpError } from "../http/errors.js";
 import type { NotifyService } from "../notify/index.js";
 import { type ClipRunner, spawnFfmpeg } from "../playback/clips.js";
 import type { ScheduledTask } from "../scheduler.js";
+import { SecretFile } from "../secrets.js";
 import type { Component, ComponentStatus, Core } from "../services.js";
 import type { BackoffOptions, SpawnFn } from "../supervisor/supervisor.js";
 import type { FetchLike } from "./client.js";
-import { VlmBusyError } from "./client.js";
-import { extractFrames, frameTimes, trackCrop } from "./frames.js";
-import { chatRequest, PROMPT_VERSION, parseAnswer } from "./prompt.js";
+import {
+  extractFrames,
+  frameTimes,
+  nearlyWholeFrame,
+  trackCrop,
+  trackFrameCrops,
+} from "./frames.js";
+import { localVlmSupport } from "./platform.js";
+import { PROMPT_VERSION } from "./prompt.js";
+import {
+  ProviderAnswerError,
+  ProviderAuthError,
+  ProviderBlockedError,
+  ProviderBusyError,
+  ProviderRejectedError,
+  ProviderUnavailableError,
+} from "./providers/errors.js";
+import { GeminiProvider } from "./providers/gemini.js";
+import { LocalProvider } from "./providers/local.js";
+import type { CaptionProvider, ProseAnswer } from "./providers/types.js";
 import {
   backfillCandidates,
   finishJob,
   insertJob,
+  isCaptionHeldOut,
   jobOf,
   jobStatsSince,
   latencyP50Since,
@@ -54,7 +78,7 @@ import {
   trimBacklog,
   visibleCaptionOf,
 } from "./queries.js";
-import { LlamaServer, type ServerPhase } from "./server.js";
+import type { ServerPhase } from "./server.js";
 
 export { registerVlmRoutes } from "./routes.js";
 
@@ -81,7 +105,19 @@ export interface VlmDeps extends Core {
 
 export interface VlmOptions {
   spawn?: SpawnFn;
+  /** The local server's loopback fetch (tests). */
   fetch?: FetchLike;
+  /**
+   * Gemini's fetch (tests inject one that routes the fixed origin to a fake server and throws
+   * for any other host). Production uses the global fetch.
+   */
+  geminiFetch?: FetchLike;
+  /** Gemini's per-call timeout (tests); defaults to vlm.gemini.timeout_s. */
+  geminiTimeoutMs?: number;
+  /** Gemini's wait between retries (tests make it instant). */
+  geminiSleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Whether this host supports the local VLM (tests); vlm/platform.ts by default. */
+  localSupported?: boolean;
   /** ffmpeg runner for the frames (tests). */
   run?: ClipRunner;
   freePort?: () => Promise<number>;
@@ -122,34 +158,27 @@ export interface VlmService extends Component {
   prune(): void;
   /** The llama-server phase (tests). */
   serverPhase(): ServerPhase;
+  /**
+   * POST /api/vlm/test: one call with a synthetic image to the given provider (default: the
+   * active one; off tests local). Never footage.
+   */
+  test(provider?: "local" | "gemini"): Promise<VlmTestResult>;
+  /** Store the Gemini API key in its secrets file (0600, atomic). Never logged or returned. */
+  setGeminiKey(key: string): void;
+  /** Remove the Gemini key file; true when one was there. */
+  deleteGeminiKey(): boolean;
+  /**
+   * Digest prose (docs/summaries-design.md 8.6) through the active provider, text only. Throws
+   * ProviderUnavailableError while captions are off; otherwise the providers/errors.ts errors.
+   */
+  prose(
+    input: string,
+    signal: AbortSignal,
+  ): Promise<ProseAnswer & { provider: "local" | "gemini" }>;
 }
 
-function isExecutable(file: string): boolean {
-  try {
-    accessSync(file, fsConstants.X_OK);
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isFile(file: string): boolean {
-  try {
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function sha256File(file: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash("sha256");
-    createReadStream(file)
-      .on("data", (chunk) => hash.update(chunk))
-      .on("error", reject)
-      .on("end", () => resolve(hash.digest("hex")));
-  });
-}
+/** Connection tests time out after this long (the local one may start the server). */
+export const TEST_TIMEOUT_MS = 60_000;
 
 export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
   const { db } = deps.db;
@@ -157,12 +186,11 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
   const log = deps.log.child({ area: "vlm" });
   const now = () => deps.clock.now();
   const run = options.run ?? spawnFfmpeg;
-  const sha256Of = options.sha256Of ?? sha256File;
   const cores = options.cores ?? Math.max(1, cpus().length);
   const loadAvg = options.loadAvg ?? (() => loadavg()[0] ?? 0);
   const jobTimeoutMs = options.jobTimeoutMs ?? JOB_TIMEOUT_MS;
 
-  const server = new LlamaServer({
+  const local = new LocalProvider({
     cfg,
     runDir: deps.paths.runDir,
     log,
@@ -173,90 +201,81 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
     ...(options.freePort ? { freePort: options.freePort } : {}),
     ...(options.newKey ? { newKey: options.newKey } : {}),
     ...(options.rssOf ? { rssOf: options.rssOf } : {}),
+    ...(options.sha256Of ? { sha256Of: options.sha256Of } : {}),
     ...(options.startupTimeoutMs !== undefined
       ? { startupTimeoutMs: options.startupTimeoutMs }
       : {}),
     ...(options.healthPollMs !== undefined ? { healthPollMs: options.healthPollMs } : {}),
     ...(options.backoff ? { backoff: options.backoff } : {}),
   });
+  const server = local.server;
+  /** The Gemini key: <data_dir>/secrets/gemini-api-key by default, 0600, re-read on change. */
+  const geminiKey = new SecretFile(cfg.gemini.api_key_file, deps.secrets);
+  const gemini = new GeminiProvider({
+    cfg: cfg.gemini,
+    settings: () => settings().gemini,
+    key: geminiKey,
+    db,
+    log: log.child({ provider: "gemini" }),
+    now,
+    ...(options.geminiFetch ? { fetch: options.geminiFetch } : {}),
+    ...(options.geminiTimeoutMs !== undefined ? { timeoutMs: options.geminiTimeoutMs } : {}),
+    ...(options.geminiSleep ? { sleep: options.geminiSleep } : {}),
+    onAuthFailed: () => {
+      if (!started) return;
+      noteState();
+      deps.notify
+        .notify({
+          kind: "vlm_failed",
+          title: "Auto captions paused",
+          body: "Google Gemini refused the API key or billing. Captions are paused until a connection test passes or the provider changes; recording and detection are not affected.",
+          priority: 3,
+          dedupeKey: "vlm_failed:gemini",
+          dedupeWindowMs: DAY_MS,
+        })
+        .catch((err: unknown) => log.warn({ err }, "notify failed"));
+    },
+  });
+  const providers = { local, gemini } as const;
+  const localSupported = options.localSupported ?? localVlmSupport().supported;
 
   let started = false;
   let draining: Promise<void> | null = null;
   let again = false;
   let abort: AbortController | null = null;
   let lastWorkMs = 0;
+  /** The provider of the job in flight (a provider change aborts it). */
+  let runningProvider: "local" | "gemini" | null = null;
   /** Why work is held back right now (fixed text), shown as the status reason. */
   let deferral: string | null = null;
-  /** null: the files check out; otherwise a fixed reason (no paths). */
-  let modelProblem: string | null = "not checked yet";
-  let modelCheck: Promise<void> | null = null;
-  const hashCache = new Map<string, { key: string; sha: string }>();
   let lastState: VlmState = "off";
   let sinceMs = now();
   const unsubscribe: (() => void)[] = [];
   const tasks: ScheduledTask[] = [];
 
   const settings = () => deps.settings.get().vlm;
+  /** Captions are generated only while on (enabled and a provider chosen); reads never gate. */
+  const on = () => captionsOn(settings());
+  /** The provider the settings name, or null when it is off. */
+  const active = (): CaptionProvider | null => {
+    const p = settings().provider;
+    return p === "off" ? null : providers[p];
+  };
 
-  async function fileMatches(file: string, expected: string): Promise<boolean> {
-    const st = statSync(file);
-    const key = `${st.size}:${st.mtimeMs}`;
-    const cached = hashCache.get(file);
-    if (cached?.key === key) return cached.sha === expected;
-    const sha = await sha256Of(file);
-    hashCache.set(file, { key, sha });
-    return sha === expected;
-  }
+  /** Captions are on and the settings still name this provider. */
+  const stillActive = (provider: CaptionProvider) => on() && settings().provider === provider.id;
 
-  async function checkModelNow(): Promise<void> {
-    let problem: string | null = null;
-    try {
-      if (!isExecutable(cfg.server_binary)) {
-        problem = "llama-server not installed (vlm.server_binary)";
-      } else if (!isFile(cfg.model)) {
-        problem = "VLM model file missing (vlm.model)";
-      } else if (!isFile(cfg.mmproj)) {
-        problem = "VLM projector file missing (vlm.mmproj)";
-      } else if (cfg.model_sha256 === null || cfg.mmproj_sha256 === null) {
-        problem = "vlm.model_sha256 and vlm.mmproj_sha256 are not set";
-      } else if (!(await fileMatches(cfg.model, cfg.model_sha256))) {
-        problem = "VLM model sha256 mismatch (vlm.model)";
-      } else if (!(await fileMatches(cfg.mmproj, cfg.mmproj_sha256))) {
-        problem = "VLM projector sha256 mismatch (vlm.mmproj)";
-      }
-    } catch (err) {
-      log.warn({ err }, "could not check the VLM files");
-      problem = "VLM files could not be read";
-    }
-    if (problem !== modelProblem) {
-      if (problem) log.warn({ reason: problem }, "VLM unavailable");
-      else log.info("VLM files verified");
-    }
-    modelProblem = problem;
-  }
-
-  function checkModel(): Promise<void> {
-    modelCheck ??= checkModelNow().finally(() => {
-      modelCheck = null;
-    });
-    return modelCheck;
+  /** Tell the web a subject's caption changed (no text: it refetches under the held-out rules). */
+  function captionUpdated(subjectKind: VlmSubjectKind, subjectId: number, cameraId: string): void {
+    deps.events.emit({ type: "caption.updated", subjectKind, subjectId, cameraId });
   }
 
   function currentState(): { state: VlmState; reason: string | null } {
-    if (!settings().enabled) return { state: "off", reason: null };
-    if (modelProblem !== null) return { state: "no_model", reason: modelProblem };
-    switch (server.phase) {
-      case "stopped":
-        return { state: "idle", reason: deferral };
-      case "starting":
-        return { state: "starting", reason: null };
-      case "ready":
-        return { state: "ready", reason: deferral };
-      case "backoff":
-        return { state: "backoff", reason: "restarting after an exit" };
-      case "failed":
-        return { state: "failed", reason: "the VLM server failed to start 3 times in a row" };
-    }
+    const provider = active();
+    if (!on() || provider === null) return { state: "off", reason: null };
+    const { state, reason } = provider.state();
+    if (state === "idle" || state === "ready") return { state, reason: deferral };
+    return { state, reason };
   }
 
   function noteState(): VlmState {
@@ -287,7 +306,7 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
       .catch((err: unknown) => log.warn({ err }, "notify failed"));
   });
 
-  /** Host busy: load average or the vision daemon running on its CPU fallback. */
+  /** Host busy (local only: Gemini does not load the Mac): load average or the vision daemon running on its CPU fallback. */
   function busyReason(): string | null {
     if (loadAvg() > BUSY_LOAD_FRACTION * cores) return "deferred: host busy";
     try {
@@ -309,7 +328,7 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
 
   function enqueue(kind: VlmSubjectKind, id: number): VlmJob | null {
     const s = settings();
-    if (!started || !s.enabled) return null;
+    if (!started || !captionsOn(s)) return null;
     if (kind === "track" && !s.captionTracks) return null;
     if (kind === "bark" && !s.captionBarks) return null;
     const span = subjectSpan(db, kind, id);
@@ -326,7 +345,7 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
 
   function backfill(body: VlmBackfillBody): VlmBackfillResult {
     const s = settings();
-    if (!s.enabled) throw new HttpError(409, "conflict", "auto captions are off");
+    if (!captionsOn(s)) throw new HttpError(409, "conflict", "auto captions are off");
     const nowMs = now();
     // Never past the cap: a backfill must not push live events out of the queue (trimBacklog).
     const room = Math.max(0, QUEUE_CAP - queuedCount(db));
@@ -358,27 +377,64 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
     return { queued, noFootage, remaining: candidates.length - i, queuedTotal: queuedCount(db) };
   }
 
-  async function runJob(job: ReturnType<typeof queuedJobs>[number]): Promise<"done" | "stop"> {
+  /** Back in the queue as it was (not the job's fault). */
+  function restore(job: { id: number; attempts: number }): void {
+    db.update(vlmJobs)
+      .set({ state: "queued", attempts: job.attempts })
+      .where(eq(vlmJobs.id, job.id))
+      .run();
+  }
+
+  async function runJob(
+    job: ReturnType<typeof queuedJobs>[number],
+    provider: CaptionProvider,
+  ): Promise<"done" | "stop"> {
     const span = subjectSpan(db, job.subjectKind, job.subjectId);
     if (!span) {
       finishJob(db, job.id, "skipped", "subject_gone", now());
       return "done";
     }
-    let client: Awaited<ReturnType<LlamaServer["ensureReady"]>>;
-    try {
-      client = await server.ensureReady();
-    } catch (err) {
-      log.info({ err: (err as Error).message }, "VLM server not ready; jobs stay queued");
+    const subject = {
+      subjectKind: job.subjectKind,
+      subjectId: job.subjectId,
+      cameraId: span.cameraId,
+      startMs: span.startMs,
+      endMs: span.endMs,
+    };
+    let crop: Box | null | readonly Box[];
+    if (provider.id === "gemini") {
+      // Held-out time is blind review: never sent anywhere, no frame is even read.
+      if (isCaptionHeldOut(db, subject)) {
+        finishJob(db, job.id, "skipped", "held_out", now());
+        return "done";
+      }
+      // Each frame cropped to the dog's box at that time. A whole frame (or a crop covering most
+      // of it) may show people or the street: only with gemini.sendWholeFrames.
+      const crops =
+        span.trackId !== null
+          ? trackFrameCrops(db, span.trackId, frameTimes(span.startMs, span.endMs))
+          : null;
+      if ((crops === null || crops.some(nearlyWholeFrame)) && !settings().gemini.sendWholeFrames) {
+        finishJob(db, job.id, "skipped", "no_crop", now());
+        return "done";
+      }
+      crop = crops;
+    } else {
+      crop = span.trackId !== null ? trackCrop(db, span.trackId) : null;
+    }
+    const controller = new AbortController();
+    if ((await provider.prepare(controller.signal)) !== "ready") {
       noteState();
       return "stop";
     }
+    if (!stillActive(provider)) return "stop";
     const startedMs = now();
     db.update(vlmJobs)
-      .set({ state: "running", attempts: job.attempts + 1, startedMs })
+      .set({ state: "running", attempts: job.attempts + 1, startedMs, provider: provider.id })
       .where(eq(vlmJobs.id, job.id))
       .run();
-    const controller = new AbortController();
     abort = controller;
+    runningProvider = provider.id;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(jobTimeoutMs)]);
     const attempts = job.attempts + 1;
     const retryOrFail = (reason: string) => {
@@ -389,7 +445,6 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
       }
     };
     try {
-      const crop = span.trackId !== null ? trackCrop(db, span.trackId) : null;
       const { frames } = await extractFrames(
         {
           db,
@@ -406,11 +461,24 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
         finishJob(db, job.id, "skipped", "footage_gone", now());
         return "done";
       }
-      const answer = parseAnswer(await client.chat(chatRequest(job.subjectKind, frames), signal));
-      if (!answer) {
-        retryOrFail("bad_answer");
+      // Right before the cloud call: a span marked held-out while the frames were read.
+      if (provider.id === "gemini" && isCaptionHeldOut(db, subject)) {
+        finishJob(db, job.id, "skipped", "held_out", now());
         return "done";
       }
+      // ...and captions still on with this provider (the kill switch): otherwise back in the
+      // queue as it was, nothing sent.
+      if (controller.signal.aborted || !stillActive(provider)) {
+        restore(job);
+        return "stop";
+      }
+      const result = await provider.caption({
+        kind: job.subjectKind,
+        frames,
+        signal,
+        job: { jobId: job.id, subjectKind: job.subjectKind, subjectId: job.subjectId },
+      });
+      const { answer } = result;
       const finishedMs = now();
       db.transaction((tx) => {
         tx.delete(captions)
@@ -428,8 +496,9 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
             text: answer.text,
             behaviours: JSON.stringify(answer.behaviours),
             dogsVisible: answer.dogsVisible,
-            model: cfg.model_name,
-            modelSha256: cfg.model_sha256 as string,
+            provider: provider.id,
+            model: result.model,
+            modelSha256: result.modelSha256,
             promptVersion: PROMPT_VERSION,
             latencyMs: Math.max(0, finishedMs - startedMs),
             createdMs: finishedMs,
@@ -440,29 +509,48 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
           .where(eq(vlmJobs.id, job.id))
           .run();
       });
+      captionUpdated(job.subjectKind, job.subjectId, span.cameraId);
       return "done";
     } catch (err) {
-      if (err instanceof VlmBusyError) {
-        // Not the job's fault: back in the queue as it was, try again on a later tick.
-        db.update(vlmJobs)
-          .set({ state: "queued", attempts: job.attempts })
-          .where(eq(vlmJobs.id, job.id))
-          .run();
-        deferral = "deferred: the VLM server is busy";
+      if (controller.signal.aborted) {
+        // Stopped or the provider changed: back in the queue as it was.
+        restore(job);
         return "stop";
       }
-      if (controller.signal.aborted) {
-        db.update(vlmJobs)
-          .set({ state: "queued", attempts: job.attempts })
-          .where(eq(vlmJobs.id, job.id))
-          .run();
+      if (err instanceof ProviderBusyError) {
+        // Not the job's fault: back in the queue as it was, try again on a later tick.
+        restore(job);
+        deferral =
+          provider.id === "local"
+            ? "deferred: the VLM server is busy"
+            : "deferred: Gemini is unavailable";
+        noteState();
         return "stop";
+      }
+      if (err instanceof ProviderUnavailableError || err instanceof ProviderAuthError) {
+        // Nothing to blame on the job (daily cap, key gone or refused): it waits.
+        restore(job);
+        noteState();
+        return "stop";
+      }
+      if (err instanceof ProviderRejectedError) {
+        finishJob(db, job.id, "failed", "provider_rejected", now());
+        return "done";
+      }
+      if (err instanceof ProviderBlockedError) {
+        finishJob(db, job.id, "skipped", "blocked", now());
+        return "done";
+      }
+      if (err instanceof ProviderAnswerError) {
+        retryOrFail("bad_answer");
+        return "done";
       }
       const timedOut = signal.aborted;
       const stderr = (err as { stderr?: unknown }).stderr;
       log.warn(
         {
           jobId: job.id,
+          provider: provider.id,
           err: deps.secrets.redact(err instanceof Error ? err.message : String(err)),
           ...(typeof stderr === "string" ? { stderr: deps.secrets.redact(stderr) } : {}),
         },
@@ -471,7 +559,10 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
       retryOrFail(timedOut ? "timeout" : stderr !== undefined ? "frames_failed" : "server_error");
       return "done";
     } finally {
-      if (abort === controller) abort = null;
+      if (abort === controller) {
+        abort = null;
+        runningProvider = null;
+      }
       lastWorkMs = now();
     }
   }
@@ -479,11 +570,11 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
   async function drain(): Promise<void> {
     do {
       again = false;
-      if (!started || !settings().enabled) return;
-      if (modelProblem !== null) await checkModel();
-      if (modelProblem !== null) return;
+      const provider = active();
+      if (!started || !on() || provider === null) return;
+      if (!(await provider.check())) return;
       for (const job of queuedJobs(db)) {
-        if (!started || !settings().enabled) return;
+        if (!started || !on() || active() !== provider) return;
         if (!footageReady(job)) continue;
         if (job.attempts > 0 && job.startedMs !== null && now() - job.startedMs < RETRY_DELAY_MS) {
           continue;
@@ -492,13 +583,13 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
           deferral = "deferred: hourly limit reached";
           return;
         }
-        const busy = busyReason();
+        const busy = provider.id === "local" ? busyReason() : null;
         if (busy) {
           deferral = busy;
           return;
         }
         deferral = null;
-        if ((await runJob(job)) === "stop") return;
+        if ((await runJob(job, provider)) === "stop") return;
         noteState();
       }
     } while (again && started);
@@ -522,17 +613,18 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
     if (!started) return;
     const s = settings();
     const phase = server.phase;
+    const localOn = captionsOn(s) && s.provider === "local";
     if (
       !draining &&
       phase !== "stopped" &&
       phase !== "failed" &&
-      (!s.enabled || now() - lastWorkMs >= s.idleStopMinutes * 60_000)
+      (!localOn || now() - lastWorkMs >= s.idleStopMinutes * 60_000)
     ) {
       log.info("stopping the idle VLM server");
       await server.stop();
     }
-    if (s.enabled) {
-      await checkModel();
+    if (captionsOn(s)) {
+      if (localOn) await local.checkModel();
       await kick();
     }
     noteState();
@@ -545,14 +637,18 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
   }
 
   function vlmStatus(): VlmStatus {
+    const s = settings();
     const state = noteState();
     const { reason } = currentState();
     const stats = jobStatsSince(db, now() - DAY_MS);
+    const usage = gemini.usage24h();
     return {
       state,
       reason,
       sinceMs,
-      model: cfg.model_sha256 !== null ? { name: cfg.model_name, sha256: cfg.model_sha256 } : null,
+      provider: s.provider,
+      localSupported,
+      model: s.provider === "gemini" ? gemini.model() : local.model(),
       queued: queuedCount(db),
       done24h: stats.done,
       failed24h: stats.failed,
@@ -560,16 +656,37 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
       latencyP50Ms: latencyP50Since(db, now() - DAY_MS),
       rssBytes: server.rssBytes(),
       lastJobMs: stats.lastJobMs,
+      gemini: {
+        allowed: cfg.gemini.allow,
+        keySet: gemini.keySet(),
+        calls24h: usage.calls,
+        cap: s.gemini.maxCallsPerDay,
+        inputTokens24h: usage.inputTokens,
+        outputTokens24h: usage.outputTokens,
+        backoffUntilMs: gemini.backoffUntilMs(),
+      },
     };
   }
 
+  /** The health row: its reason names the provider. */
   function status(): ComponentStatus {
     const { state, reason } = currentState();
     if (!started) return { name: "vlm", state: "stopped", detail: null };
-    if (state === "failed") return { name: "vlm", state: "error", detail: reason };
-    if (state === "no_model") return { name: "vlm", state: "degraded", detail: reason };
-    if (state === "backoff") return { name: "vlm", state: "degraded", detail: reason };
-    return { name: "vlm", state: "running", detail: state === "off" ? "off" : null };
+    const label = settings().provider === "gemini" ? "Google Gemini" : "local model";
+    const named = (text: string | null) => `${label}: ${text ?? state}`;
+    if (state === "failed" || state === "auth_failed") {
+      return { name: "vlm", state: "error", detail: named(reason) };
+    }
+    if (
+      state === "no_model" ||
+      state === "backoff" ||
+      state === "no_key" ||
+      state === "cloud_disabled"
+    ) {
+      return { name: "vlm", state: "degraded", detail: named(reason) };
+    }
+    if (state === "daily_cap") return { name: "vlm", state: "running", detail: named(reason) };
+    return { name: "vlm", state: "running", detail: state === "off" ? "off" : label };
   }
 
   return {
@@ -588,17 +705,24 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
           enqueue("bark", e.episodeId);
         }),
         deps.events.on("segment.indexed", () => {
-          if (settings().enabled) void kick();
+          if (on()) void kick();
         }),
         deps.settings.onChange((next) => {
-          if (!next.vlm.enabled && server.phase !== "stopped") void server.stop();
+          // Captions off or a provider change aborts the job in flight (the kill switch: frames
+          // being read or a retry wait never end in a call): it goes back to the queue as it
+          // was, and is never handed to the other provider mid-run.
+          if (abort && (!captionsOn(next.vlm) || next.vlm.provider !== runningProvider)) {
+            abort.abort();
+          }
+          const localOn = captionsOn(next.vlm) && next.vlm.provider === "local";
+          if (!localOn && server.phase !== "stopped") void server.stop();
         }),
       );
       tasks.push(
         deps.scheduler.every("vlm.queue", options.tickMs ?? TICK_MS, () => tick()),
         deps.scheduler.every("vlm.prune", PRUNE_MS, () => prune(), { initialDelayMs: 60_000 }),
       );
-      if (settings().enabled) void checkModel().then(() => kick());
+      if (on()) void startCheck().then(() => kick());
       noteState();
     },
     async stop() {
@@ -608,18 +732,33 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
       for (const task of tasks.splice(0)) task.cancel();
       abort?.abort();
       await draining;
-      await server.stop();
+      await local.stop();
+      await gemini.stop();
     },
     status,
     vlmStatus,
     vlmSettings: settings,
     patchSettings(patch) {
-      const next = mergeVlmSettings(settings(), patch);
+      const before = settings();
+      let next = mergeVlmSettings(before, patch);
+      if (patch.geminiAcknowledge === true) {
+        // Stamped here only: the client cannot send acknowledgedMs.
+        next = { ...next, gemini: { ...next.gemini, acknowledgedMs: now() } };
+      }
+      if (next.provider === "gemini" && next.gemini.acknowledgedMs === null) {
+        throw new HttpError(
+          409,
+          "gemini_not_acknowledged",
+          "accept the Google Gemini privacy notice before choosing it",
+        );
+      }
       deps.settings.setRoot("vlm", next);
-      // A settings change is a fresh chance after "failed" (and re-checks the files).
-      server.resetFailures();
+      // A settings change is a fresh chance after "failed" / "auth_failed" (and re-checks the
+      // files).
+      local.reset();
+      if (next.provider !== before.provider) gemini.reset();
       deferral = null;
-      if (next.enabled && started) void checkModel().then(() => kick());
+      if (captionsOn(next) && started) void startCheck().then(() => kick());
       noteState();
       return next;
     },
@@ -643,7 +782,17 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
       return toJob(row);
     },
     deleteCaption(id) {
-      return db.delete(captions).where(eq(captions.id, id)).run().changes > 0;
+      const removed = db
+        .delete(captions)
+        .where(eq(captions.id, id))
+        .returning({
+          subjectKind: captions.subjectKind,
+          subjectId: captions.subjectId,
+          cameraId: captions.cameraId,
+        })
+        .all();
+      for (const row of removed) captionUpdated(row.subjectKind, row.subjectId, row.cameraId);
+      return removed.length > 0;
     },
     enqueue,
     backfill,
@@ -651,7 +800,55 @@ export function createVlm(deps: VlmDeps, options: VlmOptions = {}): VlmService {
     tick,
     prune,
     serverPhase: () => server.phase,
+    async test(which) {
+      const s = settings();
+      const target = which ?? (s.provider === "gemini" ? "gemini" : "local");
+      // A test sends a (synthetic) request to Google: only after the privacy notice, like choosing it.
+      if (target === "gemini" && s.gemini.acknowledgedMs === null) {
+        throw new HttpError(
+          409,
+          "gemini_not_acknowledged",
+          "accept the Google Gemini privacy notice before testing it",
+        );
+      }
+      const signal = AbortSignal.timeout(TEST_TIMEOUT_MS);
+      const result = await providers[target].test(signal);
+      if (target === "local" && !(captionsOn(s) && s.provider === "local")) {
+        // A test does not leave the local server running when captions do not use it.
+        await server.stop();
+      }
+      if (result.ok && started && captionsOn(s) && s.provider === target) void kick();
+      noteState();
+      return result;
+    },
+    setGeminiKey(key) {
+      geminiKey.write(key);
+      // A new key is a fresh chance after auth_failed.
+      gemini.reset();
+      log.info("Gemini API key stored");
+      if (started && on()) void kick();
+      noteState();
+    },
+    deleteGeminiKey() {
+      const removed = geminiKey.remove();
+      if (removed) log.info("Gemini API key removed");
+      noteState();
+      return removed;
+    },
+    async prose(input, signal) {
+      const provider = active();
+      if (!on() || provider === null) throw new ProviderUnavailableError("auto captions are off");
+      if (!(await provider.check())) throw new ProviderUnavailableError();
+      const answer = await provider.prose(input, signal);
+      lastWorkMs = now();
+      return { ...answer, provider: provider.id };
+    },
   };
+
+  /** The local files are checked before the first local job; Gemini needs no check. */
+  function startCheck(): Promise<void> {
+    return settings().provider === "local" ? local.checkModel() : Promise.resolve();
+  }
 
   function subjectExists(kind: VlmSubjectKind, id: number): boolean {
     return (
