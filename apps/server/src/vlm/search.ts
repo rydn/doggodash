@@ -63,7 +63,9 @@ export function searchCaptions(db: Db, query: CaptionSearchQuery): CaptionSearch
       : sql`+${c.id} IN (SELECT rowid FROM captions_fts WHERE captions_fts MATCH ${match})`,
     // One statement for both kinds: each row is checked against its own kind's held-out rule.
     sql`NOT (CASE WHEN ${c.subjectKind} = 'track' THEN ${heldOut("track")} ELSE ${heldOut("bark")} END)`,
-    query.kind === undefined ? undefined : eq(c.subjectKind, query.kind),
+    // Not index-driving either (unary +): as a plain equality SQLite drove from captions_subject,
+    // checked every caption of that kind and then sorted (about 100 ms here, 255 ms on CI).
+    query.kind === undefined ? undefined : sql`+${c.subjectKind} = ${query.kind}`,
     query.cameraId === undefined ? undefined : eq(c.cameraId, query.cameraId),
     query.from === undefined ? undefined : gte(c.startMs, query.from),
     query.to === undefined ? undefined : lt(c.startMs, query.to),
