@@ -860,7 +860,9 @@ fn a_busy_thread_skips_tile_passes_and_keeps_the_sub_rate() {
         main.tile_passes_per_s.abs() < f64::EPSILON && main.infer_per_s.abs() < f64::EPSILON,
         "{main:?}"
     );
-    assert!(cam.fps_inferred >= 3.0, "the sub keeps the thread: {cam:?}");
+    // Not an absolute rate: a shared CI Mac ran the fake detector below 3 fps. The point is that
+    // the sub stream keeps being inferred while every tile pass is skipped.
+    assert!(cam.fps_inferred >= 1.0, "the sub keeps the thread: {cam:?}");
     pipeline.shutdown();
 }
 

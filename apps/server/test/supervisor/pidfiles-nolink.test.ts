@@ -10,7 +10,9 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...fs,
     linkSync: () => {
-      throw Object.assign(new Error("ENOTSUP: operation not supported on socket, link"), { code: "ENOTSUP" });
+      throw Object.assign(new Error("ENOTSUP: operation not supported on socket, link"), {
+        code: "ENOTSUP",
+      });
     },
   };
 });
@@ -25,7 +27,9 @@ describe("acquireInstanceLock without hard links", () => {
 
   it("takes, refuses and releases the lock through an exclusive create", () => {
     const release = acquireInstanceLock(dir);
-    expect(readFileSync(join(dir, INSTANCE_LOCK_FILE), "utf8")).toMatch(new RegExp(`^${process.pid}\\n`));
+    expect(readFileSync(join(dir, INSTANCE_LOCK_FILE), "utf8")).toMatch(
+      new RegExp(`^${process.pid}\\n`),
+    );
     expect(() => acquireInstanceLock(dir)).toThrow(/already running/);
     release();
     expect(existsSync(join(dir, INSTANCE_LOCK_FILE))).toBe(false);

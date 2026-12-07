@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.js";
 
@@ -220,7 +228,9 @@ export function acquireInstanceLock(runDir: string, options: InstanceLockOptions
       continue; // vanished between the create and the read: retry
     }
     if (seen === "" && freshFile(file)) {
-      throw new Error(`another doggodash server is starting on this data directory (${file}); stop it first`);
+      throw new Error(
+        `another doggodash server is starting on this data directory (${file}); stop it first`,
+      );
     }
     const record = parseLock(seen);
     if (record && ownerLive(record)) {

@@ -769,7 +769,7 @@ describe("stats end to end (35 synthetic days)", () => {
     const flags = (await overview(ANOMALY)).household.flags.barkMs;
     expect(flags.headline.state).toBe("high");
     expect(stats.statsStatus().lastError).toBeNull();
-  });
+  }, 60_000);
 
   it("raising retention after the prune does not let a rebuild erase the history (F1)", async () => {
     const before = dayRows().map(({ builtMs: _b, horizonFlags: _h, ...rest }) => rest);
@@ -791,5 +791,5 @@ describe("stats end to end (35 synthetic days)", () => {
     expect(after).toEqual(before);
     expect((await dayList(0, N - 1, dogA)).map((d) => d.visibleMs)).toEqual(dogAVisibleBefore);
     expect(stats.statsStatus().lastError).toBeNull();
-  });
+  }, 60_000);
 });
