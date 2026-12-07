@@ -122,4 +122,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Not cargo-deny-action: its container cannot install the toolchain rust-toolchain.toml
+      # pins. Install the pinned toolchain on the runner and a prebuilt cargo-deny instead.
+      - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny check
