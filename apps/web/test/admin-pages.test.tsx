@@ -8,7 +8,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HealthPage } from "../src/pages/health/index.js";
 import { SettingsPage } from "../src/pages/settings/index.js";
@@ -27,9 +27,17 @@ import {
 import { cameraFixture, fetchStub } from "./fixtures.js";
 
 // No media in jsdom: the player is a marker that exposes its props to the test.
-const player: { props: PlaybackPlayerProps | null } = { props: null };
+// `seeks` records each new seek request with the segments the player had at that moment.
+const player: {
+  props: PlaybackPlayerProps | null;
+  seeks: { ms: number; segments: number }[];
+} = { props: null, seeks: [] };
 vi.mock("../src/pages/timeline/PlaybackPlayer.js", () => ({
   PlaybackPlayer: (props: PlaybackPlayerProps) => {
+    const prev = player.props?.seek;
+    if (props.seek && (props.seek.ms !== prev?.ms || props.seek.seq !== prev?.seq)) {
+      player.seeks.push({ ms: props.seek.ms, segments: props.segments.length });
+    }
     player.props = props;
     return <div data-testid="player">{props.seek ? String(props.seek.ms) : "none"}</div>;
   },
@@ -45,6 +53,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   player.props = null;
+  player.seeks = [];
 });
 
 function renderPage(Page: () => ReactNode) {
@@ -210,6 +219,19 @@ describe("SettingsPage", () => {
   });
 });
 
+/** The timeline under a deep link that a button changes while the page stays mounted. */
+function LinkedTimeline({ first, next }: { first: number; next: number }) {
+  const [linkT, setLinkT] = useState(first);
+  return (
+    <>
+      <button type="button" onClick={() => setLinkT(next)}>
+        Next link
+      </button>
+      <TimelinePage cameraId="fake-1" t={linkT} />
+    </>
+  );
+}
+
 describe("TimelinePage", () => {
   const t = FIXTURE_T0;
   const bounds = localDayBounds(localDayKey(t));
@@ -240,6 +262,18 @@ describe("TimelinePage", () => {
     );
     await waitFor(() => expect(player.props?.segments).toHaveLength(4));
     expect(player.props?.bounds).toEqual(bounds);
+  });
+
+  it("seeks a deep link only once the day's segments are loaded, and again for a new link", async () => {
+    stubTimeline();
+    const later = t + 60_000;
+    renderPage(() => <LinkedTimeline first={t} next={later} />);
+    await waitFor(() => expect(player.seeks).toHaveLength(1));
+    // Seeking with no segments found nothing to play and was never retried (the Play bug).
+    expect(player.seeks[0]).toEqual({ ms: t, segments: 4 });
+    fireEvent.click(screen.getByRole("button", { name: "Next link" }));
+    await waitFor(() => expect(player.seeks).toHaveLength(2));
+    expect(player.seeks[1]).toEqual({ ms: later, segments: 4 });
   });
 
   it("steps 10 s and seeks on keyboard scrubbing", async () => {

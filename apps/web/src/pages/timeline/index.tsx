@@ -4,7 +4,7 @@
 import { apiPath, apiRoutes, type BarkKind, type DetectionClass } from "@doggodash/shared/api";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { cameraQuery } from "../../api/queries.js";
 import { Button, IconButton, Sheet } from "../../components/ui/index.js";
@@ -59,7 +59,10 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
 
   const [zoomed, setZoomed] = useState(false);
   const [playheadMs, setPlayheadMs] = useState<number | null>(t ?? null);
-  const [seek, setSeek] = useState<SeekRequest | null>(t === undefined ? null : { ms: t, seq: 0 });
+  // A deep link's t is sought only once the day's segments are loaded: the player reads the
+  // segments at seek time, so seeking earlier finds nothing to play and never retries.
+  const [seek, setSeek] = useState<SeekRequest | null>(null);
+  const appliedT = useRef<number | undefined>(undefined);
   const [status, setStatus] = useState<PlaybackStatus>({ kind: "idle" });
   const [paused, setPaused] = useState(false);
   const [rate, setRate] = useState(1);
@@ -88,9 +91,26 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const nextEvent = adjacentMarker(trackMarkers, playheadMs, 1, bounds, nowMs);
 
   const goTo = (ms: number) => {
+    appliedT.current = t; // the user's own choice wins over a deep link still waiting to load
     setPlayheadMs(ms);
     setSeek((prev) => ({ ms, seq: (prev?.seq ?? 0) + 1 }));
   };
+
+  // Seek to a deep link's t (also a new t while the page stays mounted) once its day is loaded.
+  const segmentsReady = timeline.isSuccess;
+  useEffect(() => {
+    if (t === undefined || appliedT.current === t) return;
+    const key = localDayKey(t);
+    if (key !== day) {
+      setDay(key);
+      setPlayheadMs(t);
+      return;
+    }
+    if (!segmentsReady) return;
+    appliedT.current = t;
+    setPlayheadMs(t);
+    setSeek((prev) => ({ ms: t, seq: (prev?.seq ?? 0) + 1 }));
+  }, [t, day, segmentsReady]);
 
   const changeDay = (key: string) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
