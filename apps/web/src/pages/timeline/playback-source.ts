@@ -37,6 +37,11 @@ export interface PlaybackListener {
   status(status: PlaybackStatus): void;
   /** Reached the end of the loaded window at this wall time. */
   ended(wallMs: number): void;
+  /**
+   * Opt-in: when unmuted autoplay is refused, play muted and call this (the UI offers "Tap for
+   * sound"). Without it a refusal leaves the video paused.
+   */
+  mutedByPolicy?(): void;
 }
 
 /** Fragment fields hls.js exposes after parsing a playlist. */
@@ -226,8 +231,20 @@ export class PlaybackSource {
   }
 
   #play(): void {
-    this.#video.play().catch(() => {
-      // Autoplay refused (no user gesture yet): stay paused, the play button works.
+    const video = this.#video;
+    video.play().catch((error: unknown) => {
+      if (this.#destroyed) return;
+      const onMuted = this.#listener.mutedByPolicy;
+      if (onMuted && isNotAllowed(error) && !video.muted) {
+        // Sound without a user gesture refused (typical on phones): play muted instead.
+        video.muted = true;
+        video.play().then(
+          () => onMuted.call(this.#listener),
+          () => this.#listener.status({ kind: "paused" }),
+        );
+        return;
+      }
+      // Any other refusal: stay paused, the play button works.
       this.#listener.status({ kind: "paused" });
     });
   }
@@ -245,6 +262,14 @@ export class PlaybackSource {
     this.#video.removeAttribute("src");
     this.#video.load();
   }
+}
+
+function isNotAllowed(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "NotAllowedError"
+  );
 }
 
 async function detectMode(video: HTMLVideoElement): Promise<PlaybackMode> {

@@ -1,11 +1,13 @@
 // Detail drawer of one event (track): thumbnail, play link, timing, scores, zones visited and
-// whether recordings still cover it. Escape or the close button closes it.
+// whether recordings still cover it. A Sheet: a bottom sheet on phones, a side drawer from 1024px;
+// Escape, the scrim or the close button closes it.
 import { TRACK_PLAY_PREROLL_MS, type TrackDetail } from "@doggodash/shared/api";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { errorMessage } from "../../api/client.js";
 import { ptzStateQuery } from "../../api/queries.js";
+import { Icon, Sheet } from "../../components/ui/index.js";
 import { formatDuration } from "../storage/format.js";
 import { formatClock } from "../timeline/timeline-math.js";
 import styles from "./Events.module.css";
@@ -18,6 +20,7 @@ import {
   trackDurationMs,
 } from "./labels.js";
 import { trackQuery } from "./queries.js";
+import { useFocusSheetClose } from "./sheet-focus.js";
 
 export interface EventDrawerProps {
   trackId: number;
@@ -29,38 +32,28 @@ export interface EventDrawerProps {
 
 export function EventDrawer({ trackId, cameraName, blind = false, onClose }: EventDrawerProps) {
   const track = useQuery(trackQuery(trackId));
-  const closeRef = useRef<HTMLButtonElement>(null);
-
+  const body = useRef<HTMLDivElement>(null);
   // Mounted per track (keyed by the page), so this runs once per opened event.
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useFocusSheetClose(body);
 
   const t = track.data;
   return (
-    <aside className={styles["drawer"]} role="dialog" aria-label="Event details">
-      <header className={styles["drawerHeader"]}>
-        <h2>{t ? `${CLASS_LABELS[t.class]} · ${cameraName(t.cameraId)}` : "Event"}</h2>
-        <button type="button" ref={closeRef} onClick={onClose}>
-          Close
-        </button>
-      </header>
-      {track.isPending && <p className={styles["muted"]}>Loading event…</p>}
-      {track.isError && (
-        <p role="alert" className={styles["error"]}>
-          Could not load the event: {errorMessage(track.error)}
-        </p>
-      )}
-      {t && <EventDetail track={t} cameraName={cameraName(t.cameraId)} blind={blind} />}
-    </aside>
+    <Sheet
+      open
+      onClose={onClose}
+      title={t ? `${CLASS_LABELS[t.class]} · ${cameraName(t.cameraId)}` : "Event"}
+      className={styles["drawerSheet"]}
+    >
+      <div ref={body} className={styles["drawer"]}>
+        {track.isPending && <p className={styles["muted"]}>Loading event…</p>}
+        {track.isError && (
+          <p role="alert" className={styles["error"]}>
+            Could not load the event: {errorMessage(track.error)}
+          </p>
+        )}
+        {t && <EventDetail track={t} cameraName={cameraName(t.cameraId)} blind={blind} />}
+      </div>
+    </Sheet>
   );
 }
 
@@ -97,7 +90,9 @@ function EventDetail({
           to="/timeline/$cameraId"
           params={{ cameraId: track.cameraId }}
           search={{ t: track.startMs - TRACK_PLAY_PREROLL_MS }}
+          className={styles["linkButton"]}
         >
+          <Icon name="play" size={18} />
           Play from {formatClock(track.startMs - TRACK_PLAY_PREROLL_MS)}
         </Link>
       </div>

@@ -2,14 +2,18 @@
 // over the preset's snapshot when the server has one), the zones with time, visits and mean
 // dwell, the zone-to-zone moves, and the household's together time (dogs together, a dog with
 // a person, the pairs of the last day). Every cell, row and bar opens the events behind it.
+// Phones get the range fields in a bottom sheet behind a "Filters" button and the zone table
+// as one card per zone (CSS, from the cells' data-label).
 import { STATS_DOG_KEYS, STATS_PLACES_MAX_DAYS } from "@doggodash/shared/api";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { errorMessage } from "../../api/client.js";
 import { dogsQuery, keyedDogs } from "../../api/dogs.js";
 import { camerasQuery } from "../../api/queries.js";
+import { useChartHeight } from "../../components/charts/chart-height.js";
 import { useChartTokens } from "../../components/charts/chart-theme.js";
 import { EChart } from "../../components/charts/EChart.js";
+import { Button, Sheet } from "../../components/ui/index.js";
 import local from "./BarksPlaces.module.css";
 import { FlagChip } from "./FlagChip.js";
 import { formatDuration } from "./overview-math.js";
@@ -42,6 +46,7 @@ import { patchStatsSearch, type StatsTabZoneProps, statsRange } from "./stats-se
 import { localDayIn } from "./stats-time.js";
 
 export function PlacesTab({ search, onSearchChange, timeZone }: StatsTabZoneProps) {
+  const heatHeight = useChartHeight(200);
   const tokens = useChartTokens();
   const dogs = useQuery(dogsQuery());
   const cameras = useQuery(camerasQuery());
@@ -50,6 +55,7 @@ export function PlacesTab({ search, onSearchChange, timeZone }: StatsTabZoneProp
   const period = search.period ?? "all";
   const dogKey = search.dog ?? STATS_DOG_KEYS.household;
   const open = useOpenStatsLink();
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   // The presets with data are only known from a heat answer; remember them per camera so an
   // unset preset can default to the one with the most days.
@@ -134,85 +140,108 @@ export function PlacesTab({ search, onSearchChange, timeZone }: StatsTabZoneProp
   const set = (patch: Parameters<typeof patchStatsSearch>[1]) =>
     onSearchChange(patchStatsSearch(search, patch));
 
+  const controls = (
+    <>
+      <label>
+        Camera
+        <select value={camera ?? ""} onChange={(e) => set({ camera: e.target.value || undefined })}>
+          {(cameras.data ?? []).map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Preset
+        <select value={preset} onChange={(e) => set({ preset: Number(e.target.value) })}>
+          {presetOptions(presets, preset).map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Period
+        <select
+          value={period}
+          onChange={(e) => {
+            const v = e.target.value;
+            set({ period: v === "day" || v === "night" ? v : undefined });
+          }}
+        >
+          <option value="all">Whole day</option>
+          <option value="day">Day</option>
+          <option value="night">Night</option>
+        </select>
+      </label>
+      <label>
+        Dog
+        <select
+          value={search.dog === undefined ? "" : String(search.dog)}
+          onChange={(e) => set({ dog: e.target.value === "" ? undefined : Number(e.target.value) })}
+        >
+          <option value="">All dogs</option>
+          {keyedDogs(dogs.data?.dogs).map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+          <option value={STATS_DOG_KEYS.unknown}>Unknown dog</option>
+          <option value={STATS_DOG_KEYS.hidden}>Hidden (blind review)</option>
+          <option value={STATS_DOG_KEYS.other}>Other animals</option>
+        </select>
+      </label>
+      <label>
+        From
+        <input
+          type="date"
+          value={from}
+          max={to}
+          onChange={(e) => set({ from: e.target.value || undefined })}
+        />
+      </label>
+      <label>
+        To
+        <input
+          type="date"
+          value={to}
+          min={from}
+          onChange={(e) => set({ to: e.target.value || undefined })}
+        />
+      </label>
+      <span className={styles["muted"]}>Up to {STATS_PLACES_MAX_DAYS} days</span>
+    </>
+  );
+
   return (
     <div className={styles["tab"]}>
-      <div className={styles["toolbar"]}>
-        <label>
-          Camera
-          <select
-            value={camera ?? ""}
-            onChange={(e) => set({ camera: e.target.value || undefined })}
-          >
-            {(cameras.data ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Preset
-          <select value={preset} onChange={(e) => set({ preset: Number(e.target.value) })}>
-            {presetOptions(presets, preset).map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Period
-          <select
-            value={period}
-            onChange={(e) => {
-              const v = e.target.value;
-              set({ period: v === "day" || v === "night" ? v : undefined });
-            }}
-          >
-            <option value="all">Whole day</option>
-            <option value="day">Day</option>
-            <option value="night">Night</option>
-          </select>
-        </label>
-        <label>
-          Dog
-          <select
-            value={search.dog === undefined ? "" : String(search.dog)}
-            onChange={(e) =>
-              set({ dog: e.target.value === "" ? undefined : Number(e.target.value) })
-            }
-          >
-            <option value="">All dogs</option>
-            {keyedDogs(dogs.data?.dogs).map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-            <option value={STATS_DOG_KEYS.unknown}>Unknown dog</option>
-            <option value={STATS_DOG_KEYS.hidden}>Hidden (blind review)</option>
-            <option value={STATS_DOG_KEYS.other}>Other animals</option>
-          </select>
-        </label>
-        <label>
-          From
-          <input
-            type="date"
-            value={from}
-            max={to}
-            onChange={(e) => set({ from: e.target.value || undefined })}
-          />
-        </label>
-        <label>
-          To
-          <input
-            type="date"
-            value={to}
-            min={from}
-            onChange={(e) => set({ to: e.target.value || undefined })}
-          />
-        </label>
-        <span className={styles["muted"]}>Up to {STATS_PLACES_MAX_DAYS} days</span>
+      <div className={local["filtersBar"]}>
+        <p className={styles["muted"]}>
+          {camera !== undefined ? `${cameraName(camera)} · ` : ""}
+          {from === to ? from : `${from} to ${to}`}
+        </p>
+        <Button icon="filter" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
+          Filters
+        </Button>
       </div>
+      <div className={local["filtersInline"]}>
+        <div className={styles["toolbar"]}>{controls}</div>
+      </div>
+      <Sheet
+        open={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        title="Filters"
+        placement="bottom"
+        footer={
+          <Button variant="primary" block onClick={() => setFiltersOpen(false)}>
+            Done
+          </Button>
+        }
+      >
+        <div className={local["sheetFields"]}>{controls}</div>
+      </Sheet>
 
       <section className={styles["panel"]} aria-label="Heat map">
         <header className={styles["panelHeader"]}>
@@ -277,7 +306,7 @@ export function PlacesTab({ search, onSearchChange, timeZone }: StatsTabZoneProp
             <p className={styles["muted"]}>No zone visits in this range.</p>
           )}
           {zoneList.length > 0 && (
-            <table className={local["table"]}>
+            <table className={local["table"]} aria-label="Time per zone">
               <thead>
                 <tr>
                   <th>Zone</th>
@@ -290,13 +319,21 @@ export function PlacesTab({ search, onSearchChange, timeZone }: StatsTabZoneProp
               <tbody>
                 {zoneList.map((z) => (
                   <tr key={z.zoneId} className={z.deleted ? local["deleted"] : undefined}>
-                    <td>
+                    <td data-label="Zone">
                       <StatsLinkTo link={z.link}>{z.label}</StatsLinkTo>
                     </td>
-                    {search.camera === undefined && <td>{cameraName(z.cameraId)}</td>}
-                    <td className={local["num"]}>{formatDuration(z.dwellMs)}</td>
-                    <td className={local["num"]}>{z.visits}</td>
-                    <td className={local["num"]}>{formatDuration(z.meanDwellMs)}</td>
+                    {search.camera === undefined && (
+                      <td data-label="Camera">{cameraName(z.cameraId)}</td>
+                    )}
+                    <td data-label="Time" className={local["num"]}>
+                      {formatDuration(z.dwellMs)}
+                    </td>
+                    <td data-label="Visits" className={local["num"]}>
+                      {z.visits}
+                    </td>
+                    <td data-label="Mean stay" className={local["num"]}>
+                      {formatDuration(z.meanDwellMs)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -355,7 +392,7 @@ export function PlacesTab({ search, onSearchChange, timeZone }: StatsTabZoneProp
         <div className={styles["chartBox"]}>
           <EChart
             option={togetherChart}
-            height={200}
+            height={heatHeight}
             ariaLabel={`Dogs together and with people per day from ${from} to ${to}`}
             onPointClick={onTogetherClick}
           />

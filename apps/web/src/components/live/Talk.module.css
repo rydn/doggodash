@@ -1,13 +1,20 @@
 .talk {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-2);
 }
 
+/* Hold to talk: a full-width 56px target so it can be held with a thumb. */
 .talk button {
+  width: 100%;
+  min-height: var(--tap-lg);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  font-weight: var(--weight-bold);
   touch-action: none;
   user-select: none;
-  padding: 10px 16px;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .talk button.active {

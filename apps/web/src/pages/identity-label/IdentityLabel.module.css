@@ -1,57 +1,105 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 .header {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 12px;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
 }
 
 .header h1 {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: var(--text-xl);
 }
 
-.toolbar {
+.headerTools {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-3);
+  margin-left: auto;
 }
 
-.toolbar select,
-.toolbar input {
-  padding: 6px 8px;
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  font-size: var(--text-sm);
+}
+
+.check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+
+.filters {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.filters select,
+.filters input {
+  min-height: var(--tap);
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-1);
   color: var(--text);
+  font-size: 16px;
 }
 
-.toolbar input[type="checkbox"] {
-  padding: 0;
+.sheetFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 .counters {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
   margin: 0;
-  padding: 0;
+  padding: 0 0 var(--space-1);
+  overflow-x: auto;
   list-style: none;
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
+  scroll-snap-type: x proximity;
+}
+
+@media (min-width: 640px) {
+  .counters {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
 }
 
 .counters li {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 0 0 auto;
   min-width: 150px;
   padding: 6px 8px;
+  scroll-snap-align: start;
   border: 1px solid var(--border);
   border-left: 4px solid var(--dog, var(--border));
   border-radius: var(--radius);
@@ -65,8 +113,15 @@
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+@media (min-width: 640px) {
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr));
+    gap: 10px;
+  }
 }
 
 @media (min-width: 1500px) {
@@ -86,6 +141,7 @@
   color: var(--text);
   text-align: left;
   cursor: pointer;
+  min-width: 0;
 }
 
 .tile:focus-visible,
@@ -116,6 +172,12 @@
   border-radius: 4px;
   color: var(--text-muted);
   font-size: 0.85rem;
+}
+
+@media (max-width: 639.98px) {
+  .tile .meta {
+    font-size: var(--text-xs);
+  }
 }
 
 .meta {
@@ -159,21 +221,115 @@
   text-transform: uppercase;
 }
 
-.actions {
+/* Sticky bottom action bar: above the tab bar on phones, at the bottom on desktop. */
+.actionBar {
+  position: sticky;
+  bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 calc(-1 * var(--gap));
+  padding: var(--space-2) var(--gap);
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-2);
+}
+
+@media (min-width: 1024px) {
+  .actionBar {
+    bottom: 0;
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+}
+
+.identityRow,
+.controlRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.identityRow {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.identityRow > button {
+  flex: 0 0 auto;
+}
+
+@media (min-width: 640px) {
+  .identityRow {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
+
+.controlRow {
+  flex-wrap: wrap;
+}
+
+.dogButton {
+  border-left: 6px solid var(--dog, var(--border));
+}
+
+.controlRow button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.key {
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.secondary,
+.secondaryButtons {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
 }
 
-.actions button[aria-pressed="true"] {
-  border-color: var(--accent);
+.sheetBody .secondaryButtons {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.phoneOnly {
+  margin-left: auto;
+}
+
+@media (max-width: 1023.98px) {
+  .desktopOnly {
+    display: none;
+  }
+
+  /* No keyboard on a phone: the key hints only take space. */
+  .key {
+    display: none;
+  }
+}
+
+@media (min-width: 1024px) {
+  .phoneOnly {
+    display: none;
+  }
 }
 
 .toast {
   min-height: 1.5em;
   margin: 0;
   color: var(--warn);
+  font-size: var(--text-sm);
+}
+
+.toast:empty {
+  display: none;
 }
 
 .help {

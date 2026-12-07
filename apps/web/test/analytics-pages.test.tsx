@@ -378,7 +378,13 @@ describe("CameraPage analytics tab", () => {
     });
     renderPage(() => <CameraPage cameraId="fake-1" />);
     expect(await screen.findByTestId("player")).toBeTruthy();
+    // Sound is an icon toggle under the player.
+    const unmute = screen.getByRole("button", { name: "Unmute" });
+    expect(unmute.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(unmute);
+    expect(screen.getByRole("button", { name: "Mute" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: "Analytics" }));
+    expect(screen.getByText(/Edit zones on a larger screen/)).toBeTruthy();
     expect(screen.queryByTestId("player")).toBeNull();
     expect(screen.getByRole("tab", { name: "Analytics" }).getAttribute("aria-selected")).toBe(
       "true",

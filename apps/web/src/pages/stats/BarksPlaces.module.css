@@ -1,4 +1,7 @@
-/* Barks and Places tabs: share lists, tables and the heat grid over the preset snapshot. */
+/*
+ * Barks and Places tabs: share lists, tables and the heat grid over the preset snapshot.
+ * Phones (< 640px): the Places range fields move into a bottom sheet and tables become cards.
+ */
 .list {
   display: grid;
   gap: 4px;
@@ -23,7 +26,7 @@
 
 .grid2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: var(--gap);
 }
 
@@ -35,7 +38,7 @@
 
 .table th,
 .table td {
-  padding: 4px 8px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--border);
   text-align: left;
 }
@@ -80,4 +83,104 @@
 .heatLayer {
   position: absolute;
   inset: 0;
+}
+
+/* Places filters: a summary and a "Filters" button on phones, the toolbar inline from 640px. */
+.filtersBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.filtersBar p {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filtersInline {
+  display: none;
+}
+
+.sheetFields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.sheetFields label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.sheetFields select,
+.sheetFields input {
+  width: 100%;
+  min-height: var(--tap);
+  color: var(--text);
+}
+
+@media (min-width: 640px) {
+  .filtersBar {
+    display: none;
+  }
+
+  .filtersInline {
+    display: block;
+  }
+}
+
+/* Tables as cards on phones: each row a bordered block, each cell "label  value". */
+@media (max-width: 639.98px) {
+  .table,
+  .table tbody,
+  .table tr,
+  .table td {
+    display: block;
+  }
+
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .table tr {
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .table tr:last-child {
+    border-bottom: none;
+  }
+
+  .table td {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 2px 0;
+    border: none;
+  }
+
+  .table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+    font-weight: var(--weight-medium);
+    text-align: left;
+  }
+
+  .table td:first-child {
+    font-weight: var(--weight-medium);
+  }
+
+  .table td:first-child::before {
+    display: none;
+  }
 }

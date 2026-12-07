@@ -16,8 +16,8 @@ import { cameraFixture, fetchStub } from "./fixtures.js";
 
 // No WebSockets in unit tests: the player is replaced by a marker element.
 vi.mock("../src/components/live/LivePlayer.js", () => ({
-  LivePlayer: ({ cameraId, kind }: { cameraId: string; kind: string }) => (
-    <div data-testid="player">{`${cameraId}/${kind}`}</div>
+  LivePlayer: ({ cameraId, kind, muted }: { cameraId: string; kind: string; muted: boolean }) => (
+    <div data-testid="player" data-muted={String(muted)}>{`${cameraId}/${kind}`}</div>
   ),
 }));
 
@@ -69,6 +69,47 @@ describe("LivePage", () => {
     ]);
     expect(screen.getByText("Camera disabled")).toBeTruthy();
     expect(screen.getAllByText("Recording")).toHaveLength(2);
+  });
+
+  it("gives each tile an unmute button outside its link, and unmutes one tile at a time", async () => {
+    vi.stubGlobal(
+      "fetch",
+      fetchStub({
+        "GET /api/cameras": {
+          body: [
+            cameraFixture({ id: "fake-1", name: "Front garden", sortOrder: 0 }),
+            cameraFixture({ id: "fake-2", name: "Back garden", sortOrder: 1 }),
+          ],
+        },
+      }).fetch,
+    );
+    renderPage(LivePage);
+    const front = await screen.findByRole("button", { name: "Unmute Front garden" });
+    const back = screen.getByRole("button", { name: "Unmute Back garden" });
+    expect(front.closest("a")).toBeNull();
+    expect(front.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(front);
+    expect(front.getAttribute("aria-label")).toBe("Mute Front garden");
+    expect(front.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByTestId("player").map((p) => p.dataset["muted"])).toEqual([
+      "false",
+      "true",
+    ]);
+
+    fireEvent.click(back);
+    expect(front.getAttribute("aria-label")).toBe("Unmute Front garden");
+    expect(back.getAttribute("aria-label")).toBe("Mute Back garden");
+    expect(screen.getAllByTestId("player").map((p) => p.dataset["muted"])).toEqual([
+      "true",
+      "false",
+    ]);
+
+    fireEvent.click(back);
+    expect(screen.getAllByTestId("player").map((p) => p.dataset["muted"])).toEqual([
+      "true",
+      "true",
+    ]);
   });
 
   it("shows an error when the camera list fails", async () => {

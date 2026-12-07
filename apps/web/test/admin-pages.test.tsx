@@ -97,6 +97,8 @@ describe("StoragePage", () => {
     expect(screen.getByText(/deleted 12 segments, freed 3.0 GB/)).toBeTruthy();
     expect(await screen.findAllByText("Front garden")).not.toHaveLength(0);
     expect(screen.getByText("28.4")).toBeTruthy();
+    // Phones show each camera row as a card labelled from data-label.
+    expect(screen.getByText("28.4").getAttribute("data-label")).toBe("GB/day (7 d)");
     const chart = await screen.findByRole("img", { name: "Bytes recorded per day" });
     expect(chart.querySelectorAll("g")).toHaveLength(30);
   });
@@ -161,8 +163,10 @@ describe("SettingsPage", () => {
     const retention = await screen.findByLabelText("Keep footage for (days)");
     const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
+    expect(screen.getByText("No changes")).toBeTruthy();
     fireEvent.change(retention, { target: { value: "7" } });
     expect(save.disabled).toBe(false);
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
     fireEvent.click(save);
     await waitFor(() => expect(stub.calls.some((c) => c.init.method === "PATCH")).toBe(true));
     const patch = stub.calls.find((c) => c.init.method === "PATCH");

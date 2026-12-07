@@ -4,73 +4,95 @@
   flex-direction: column;
   gap: var(--gap);
   max-width: 1200px;
+  min-width: 0;
 }
 
 .header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 .header h1 {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: var(--text-xl);
 }
 
+/* The view switch scrolls sideways on narrow phones instead of wrapping. */
 .tabs {
-  display: flex;
-  gap: 4px;
-  margin-left: 8px;
-}
-
-.tabs button {
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: none;
-}
-
-.tabs button[aria-selected="true"] {
-  border-color: var(--border);
-  background: var(--surface-1);
-  font-weight: 600;
+  align-self: flex-start;
 }
 
 .tab {
   display: flex;
   flex-direction: column;
   gap: var(--gap);
+  min-width: 0;
 }
 
+/* Range and filter fields: two to a row on phones, one wrapping row from 640px. */
 .toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px 16px;
-  padding: 12px 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3);
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
+}
+
+/* Notes ("Up to 31 days", the zone) take a whole row; buttons sit two to a row. */
+.toolbar > span,
+.toolbar > p {
+  grid-column: 1 / -1;
 }
 
 .toolbar label,
 .spark label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 0.8rem;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
 .toolbar select,
 .toolbar input,
 .spark select {
+  width: 100%;
+  min-height: var(--tap);
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-1);
   color: var(--text);
-  font-size: 0.95rem;
+}
+
+@media (min-width: 640px) {
+  .header {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .toolbar select,
+  .toolbar input,
+  .spark select {
+    width: auto;
+    font-size: var(--text-md);
+  }
 }
 
 .muted {
@@ -110,8 +132,8 @@
 /* Cards */
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -122,11 +144,20 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 16px;
+  min-width: 0;
+  padding: var(--space-3);
   background: var(--surface-1);
   border: 1px solid var(--border);
   border-top: 4px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+}
+
+@media (min-width: 640px) {
+  .card,
+  .panel {
+    padding: var(--space-3) var(--space-4);
+  }
 }
 
 .panel {

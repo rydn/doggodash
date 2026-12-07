@@ -8,6 +8,7 @@ import { useCallback, useMemo } from "react";
 import { errorMessage } from "../../api/client.js";
 import { dogsQuery, keyedDogs } from "../../api/dogs.js";
 import { camerasQuery } from "../../api/queries.js";
+import { useChartHeight } from "../../components/charts/chart-height.js";
 import { seriesPalette, useChartTokens } from "../../components/charts/chart-theme.js";
 import { EChart } from "../../components/charts/EChart.js";
 import local from "./BarksPlaces.module.css";
@@ -38,6 +39,7 @@ import { patchStatsSearch, type StatsTabZoneProps, statsRange } from "./stats-se
 import { localDayIn } from "./stats-time.js";
 
 export function BarksTab({ search, onSearchChange, timeZone }: StatsTabZoneProps) {
+  const calendarHeight = useChartHeight(160);
   const tokens = useChartTokens();
   const dogs = useQuery(dogsQuery());
   const cameras = useQuery(camerasQuery());
@@ -166,7 +168,7 @@ export function BarksTab({ search, onSearchChange, timeZone }: StatsTabZoneProps
             <div className={styles["chartBox"]}>
               <EChart
                 option={calendarOption}
-                height={160}
+                height={calendarHeight}
                 ariaLabel={`Barking per day from ${from} to ${to}`}
                 onPointClick={onDayClick}
               />

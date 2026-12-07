@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { queryKeys } from "../../api/keys.js";
+import { Button } from "../../components/ui/index.js";
 import { formatEventTime } from "../events/labels.js";
 import styles from "./IdentityReview.module.css";
 import { useCreateSpanMutation, usePatchSpanMutation } from "./queries.js";
@@ -91,16 +92,16 @@ export function SpansPanel({ spans, cameras, selectedId, onSelect }: SpansPanelP
           End
           <input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
         </label>
-        <button type="button" onClick={preset}>
+        <Button variant="ghost" onClick={preset}>
           Last 7 days
-        </button>
+        </Button>
         <label className={styles["check"]}>
           <input type="checkbox" checked={heldOut} onChange={(e) => setHeldOut(e.target.checked)} />
           Held out
         </label>
-        <button type="submit" disabled={!valid || create.isPending}>
+        <Button type="submit" variant="primary" disabled={!valid || create.isPending}>
           Create span
-        </button>
+        </Button>
       </form>
       {!valid && (
         <p className={styles["muted"]}>The end must be after the start (at most 8 days).</p>
@@ -139,35 +140,38 @@ export function SpansPanel({ spans, cameras, selectedId, onSelect }: SpansPanelP
               </span>
               {s.heldOut && <span className={styles["badge"]}>Held out</span>}
               {s.complete && <span className={styles["badge"]}>Complete</span>}
-              <label className={styles["check"]}>
-                <input
-                  type="checkbox"
-                  checked={s.heldOut}
-                  disabled={patch.isPending}
-                  onChange={(e) =>
-                    patch.mutate({ spanId: s.id, patch: { heldOut: e.target.checked } })
-                  }
-                />
-                Held out
-              </label>
-              <label className={styles["check"]}>
-                <input
-                  type="checkbox"
-                  checked={s.complete}
-                  disabled={patch.isPending}
-                  onChange={(e) =>
-                    patch.mutate({ spanId: s.id, patch: { complete: e.target.checked } })
-                  }
-                />
-                Complete
-              </label>
-              <button
-                type="button"
+              <span className={styles["spanToggles"]}>
+                <label className={styles["check"]}>
+                  <input
+                    type="checkbox"
+                    checked={s.heldOut}
+                    disabled={patch.isPending}
+                    onChange={(e) =>
+                      patch.mutate({ spanId: s.id, patch: { heldOut: e.target.checked } })
+                    }
+                  />
+                  Held out
+                </label>
+                <label className={styles["check"]}>
+                  <input
+                    type="checkbox"
+                    checked={s.complete}
+                    disabled={patch.isPending}
+                    onChange={(e) =>
+                      patch.mutate({ spanId: s.id, patch: { complete: e.target.checked } })
+                    }
+                  />
+                  Complete
+                </label>
+              </span>
+              <Button
+                variant={s.id === selectedId ? "primary" : "secondary"}
+                className={styles["spanReview"]}
                 aria-pressed={s.id === selectedId}
                 onClick={() => onSelect(s.id)}
               >
                 Review
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

@@ -1,6 +1,7 @@
 // Detail drawer of one bark episode: the clip window played from the continuous recordings, a
 // score strip per kind with its threshold, attribution with links to the dog tracks, review
-// buttons (keys 1-7) and "Save clip" through the recordings clip export. Escape closes it.
+// buttons (keys 1-7) and "Save clip" through the recordings clip export. A Sheet: a bottom sheet
+// on phones, a side drawer from 1024px; Escape, the scrim or the close button closes it.
 import {
   type AudioLabelKind,
   apiPath,
@@ -14,6 +15,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { apiRequest, errorMessage } from "../../../api/client.js";
 import { queryKeys } from "../../../api/keys.js";
+import { Button, Icon, Sheet } from "../../../components/ui/index.js";
 import { settingsQuery } from "../../settings/index.js";
 import { formatDuration } from "../../storage/format.js";
 import { PlaybackPlayer, type SeekRequest } from "../../timeline/PlaybackPlayer.js";
@@ -22,6 +24,7 @@ import { clipStatusQuery, timelineQuery } from "../../timeline/queries.js";
 import { formatClock, type Span } from "../../timeline/timeline-math.js";
 import styles from "../Events.module.css";
 import { formatEventTime } from "../labels.js";
+import { useFocusSheetClose } from "../sheet-focus.js";
 import {
   ATTRIBUTION_LABELS,
   audioLabelText,
@@ -49,38 +52,28 @@ export interface BarkDrawerProps {
 
 export function BarkDrawer({ episodeId, cameraName, onClose }: BarkDrawerProps) {
   const episode = useQuery(episodeQuery(episodeId));
-  const closeRef = useRef<HTMLButtonElement>(null);
-
+  const body = useRef<HTMLDivElement>(null);
   // Mounted per episode (keyed by the list), so this runs once per opened episode.
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useFocusSheetClose(body);
 
   const ep = episode.data;
   return (
-    <aside className={styles["drawer"]} role="dialog" aria-label="Bark details">
-      <header className={styles["drawerHeader"]}>
-        <h2>{ep ? `${KIND_LABELS[ep.kind]} · ${cameraName(ep.cameraId)}` : "Bark"}</h2>
-        <button type="button" ref={closeRef} onClick={onClose}>
-          Close
-        </button>
-      </header>
-      {episode.isPending && <p className={styles["muted"]}>Loading bark…</p>}
-      {episode.isError && (
-        <p role="alert" className={styles["error"]}>
-          Could not load the bark: {errorMessage(episode.error)}
-        </p>
-      )}
-      {ep && <BarkDetail episode={ep} cameraName={cameraName} />}
-    </aside>
+    <Sheet
+      open
+      onClose={onClose}
+      title={ep ? `${KIND_LABELS[ep.kind]} · ${cameraName(ep.cameraId)}` : "Bark"}
+      className={styles["drawerSheet"]}
+    >
+      <div ref={body} className={styles["drawer"]}>
+        {episode.isPending && <p className={styles["muted"]}>Loading bark…</p>}
+        {episode.isError && (
+          <p role="alert" className={styles["error"]}>
+            Could not load the bark: {errorMessage(episode.error)}
+          </p>
+        )}
+        {ep && <BarkDetail episode={ep} cameraName={cameraName} />}
+      </div>
+    </Sheet>
   );
 }
 
@@ -138,7 +131,9 @@ function BarkDetail({
           to="/timeline/$cameraId"
           params={{ cameraId: ep.cameraId }}
           search={{ t: barkPlayMs(ep) }}
+          className={styles["linkButton"]}
         >
+          <Icon name="video" size={18} />
           Open in timeline from {formatClock(barkPlayMs(ep))}
         </Link>
       </div>
@@ -385,15 +380,15 @@ function ClipPlayer({ cameraId, clip }: { cameraId: string; clip: Span }) {
         onEnded={() => setPaused(true)}
       />
       <div className={styles["actions"]}>
-        <button type="button" onClick={play} disabled={!recorded}>
+        <Button variant="primary" icon="play" onClick={play} disabled={!recorded}>
           {seek === null ? "Play clip" : "Replay clip"}
-        </button>
+        </Button>
         {playing && (
-          <button type="button" onClick={() => setPaused(true)}>
+          <Button icon="pause" onClick={() => setPaused(true)}>
             Pause
-          </button>
+          </Button>
         )}
-        <span className={styles["muted"]}>
+        <span className={`${styles["muted"]} num`}>
           {formatClock(clip.startMs)} to {formatClock(clip.endMs)}
         </span>
       </div>
@@ -426,13 +421,9 @@ function SaveClip({ cameraId, clip }: { cameraId: string; clip: Span }) {
   });
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => create.mutate()}
-        disabled={create.isPending || create.isSuccess}
-      >
+      <Button onClick={() => create.mutate()} disabled={create.isPending || create.isSuccess}>
         Save clip
-      </button>
+      </Button>
       {create.isError && (
         <p role="alert" className={styles["error"]}>
           Could not save the clip: {errorMessage(create.error)}

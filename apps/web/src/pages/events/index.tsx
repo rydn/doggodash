@@ -1,6 +1,7 @@
-// Events: two tabs kept in the URL (?tab=barks). Tracks: what the analyser saw, newest first,
-// with filters (camera, class, days, zone, minimum length), thumbnails, infinite scroll, a detail
-// drawer and "play" into the timeline. Barks: the bark episodes (barks/BarkList.tsx).
+// Events: two views kept in the URL (?tab=barks) behind a segmented control. Tracks: what the
+// analyser saw, newest first, with quick class chips and filters (camera, class, days, zone,
+// minimum length; a bottom sheet on phones), feed-style cards, infinite scroll, a detail sheet and
+// "play" into the timeline. Barks: the bark episodes (barks/BarkList.tsx).
 import {
   type CameraSummary,
   DETECTION_CLASSES,
@@ -10,9 +11,10 @@ import {
 } from "@doggodash/shared/api";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useId, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { errorMessage } from "../../api/client.js";
 import { camerasQuery } from "../../api/queries.js";
+import { FilterChips, Icon, SegmentedControl } from "../../components/ui/index.js";
 import { dogsQuery } from "../identity-review/queries.js";
 import { formatDuration } from "../storage/format.js";
 import { BarkList } from "./barks/BarkList.js";
@@ -20,10 +22,11 @@ import { EventDrawer } from "./EventDrawer.js";
 import styles from "./Events.module.css";
 import {
   clearedEventsSearch,
-  EVENTS_TABS,
   type EventsSearch,
   type EventsSearchPatch,
+  type EventsTab,
   eventsTab,
+  filterCount,
   isFiltered,
   MIN_DURATION_OPTIONS,
   minDurationLabel,
@@ -34,7 +37,7 @@ import {
 } from "./filters.js";
 import { IdentityChip } from "./IdentityBlock.js";
 import { CLASS_COLORS, CLASS_LABELS, formatEventTime, trackDurationMs } from "./labels.js";
-import { CameraDayFilters, LoadMore } from "./list-parts.js";
+import { CameraDayFilters, FilterPanel, LoadMore } from "./list-parts.js";
 import { tracksQuery, zonesQuery } from "./queries.js";
 
 export interface EventsPageProps {
@@ -70,36 +73,20 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
     [cameras.data],
   );
   const tab = eventsTab(search);
-  const tabsId = useId();
 
   return (
     <div className={styles["page"]}>
       <header className={styles["header"]}>
         <h1>Events</h1>
-        <div className={styles["tabs"]} role="tablist" aria-label="Event kinds">
-          {EVENTS_TABS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              id={`${tabsId}-${t}`}
-              aria-selected={tab === t}
-              aria-controls={`${tabsId}-panel`}
-              onClick={() => {
-                if (t !== tab) onSearchChange(switchEventsTab(search, t));
-              }}
-            >
-              {t === "barks" ? "Barks" : "Tracks"}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl<EventsTab>
+          label="Event kinds"
+          options={TAB_OPTIONS}
+          value={tab}
+          onChange={(t) => onSearchChange(switchEventsTab(search, t))}
+          className={styles["kinds"]}
+        />
       </header>
-      <div
-        role="tabpanel"
-        id={`${tabsId}-panel`}
-        aria-labelledby={`${tabsId}-${tab}`}
-        className={styles["page"]}
-      >
+      <div className={styles["page"]}>
         {tab === "barks" ? (
           <BarkList
             search={search}
@@ -119,6 +106,17 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
     </div>
   );
 }
+
+const TAB_OPTIONS = [
+  { value: "tracks", label: "Tracks", icon: "video" },
+  { value: "barks", label: "Barks", icon: "wave" },
+] as const;
+
+const CLASS_CHIPS = DETECTION_CLASSES.map((c) => ({
+  value: c,
+  label: CLASS_LABELS[c],
+  color: CLASS_COLORS[c],
+}));
 
 interface TabProps extends EventsPageProps {
   cameras: readonly CameraSummary[];
@@ -146,6 +144,7 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
     minDurations.push(search.minDuration);
   }
   const filtered = isFiltered(search, "tracks");
+  const clear = () => onSearchChange(clearedEventsSearch(search));
 
   const closeDrawer = useCallback(
     () => onSearchChange(patchEventsSearch(search, { track: undefined })),
@@ -154,7 +153,19 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
 
   return (
     <>
-      <section className={styles["filters"]} aria-label="Event filters">
+      <FilterPanel
+        label="Event filters"
+        count={filterCount(search, "tracks")}
+        onClear={clear}
+        quick={
+          <FilterChips
+            label="Quick class filter"
+            options={CLASS_CHIPS}
+            value={search.class ?? null}
+            onChange={(c) => set({ class: c ?? undefined })}
+          />
+        }
+      >
         <CameraDayFilters search={search} set={set} cameras={cameras} />
         <label>
           Class
@@ -228,14 +239,7 @@ function TrackEvents({ search, onSearchChange, cameras, cameraName }: TabProps) 
             ))}
           </select>
         </label>
-        <button
-          type="button"
-          onClick={() => onSearchChange(clearedEventsSearch(search))}
-          disabled={!filtered}
-        >
-          Clear filters
-        </button>
-      </section>
+      </FilterPanel>
 
       {tracks.isSuccess && (
         <p className={styles["muted"]}>
@@ -325,36 +329,42 @@ function EventCard({
           </span>
         )}
       </button>
-      <div className={styles["meta"]}>
-        <span className={styles["chip"]}>
-          <i className={styles["dot"]} style={{ background: CLASS_COLORS[track.class] }} />
-          {CLASS_LABELS[track.class]}
-        </span>
-        <span>{cameraName}</span>
-        {track.class === "dog" && track.identity && (
-          <IdentityChip
-            status={track.identity.status}
-            dogId={track.identity.dogId}
-            corrected={track.identity.corrected}
-            dogs={dogs}
-          />
-        )}
-      </div>
-      <div className={styles["meta"]}>
-        <time dateTime={new Date(track.startMs).toISOString()}>
-          {formatEventTime(track.startMs)}
-        </time>
-        <span className={styles["muted"]}>
-          {track.endMs === null ? "ongoing" : formatDuration(trackDurationMs(track))}
-        </span>
+      <div className={styles["cardBody"]}>
+        <div className={styles["meta"]}>
+          <span className={styles["chip"]}>
+            <i className={styles["dot"]} style={{ background: CLASS_COLORS[track.class] }} />
+            {CLASS_LABELS[track.class]}
+          </span>
+          {track.class === "dog" && track.identity && (
+            <IdentityChip
+              status={track.identity.status}
+              dogId={track.identity.dogId}
+              corrected={track.identity.corrected}
+              dogs={dogs}
+            />
+          )}
+        </div>
+        <div className={styles["meta"]}>
+          <span className={styles["camera"]}>{cameraName}</span>
+        </div>
+        <div className={styles["meta"]}>
+          <time className="num" dateTime={new Date(track.startMs).toISOString()}>
+            {formatEventTime(track.startMs)}
+          </time>
+          <span className={`${styles["muted"]} num`}>
+            {track.endMs === null ? "ongoing" : formatDuration(trackDurationMs(track))}
+          </span>
+        </div>
       </div>
       <Link
         to="/timeline/$cameraId"
         params={{ cameraId: track.cameraId }}
         search={{ t: track.startMs - TRACK_PLAY_PREROLL_MS }}
         aria-label={`Play: ${label}`}
+        className={styles["play"]}
       >
-        Play
+        <Icon name="play" size={20} />
+        <span className={styles["playText"]}>Play</span>
       </Link>
     </li>
   );

@@ -1,21 +1,90 @@
-/* Design tokens and base element styles. Dark by default; light follows the OS setting. */
+/*
+ * Design tokens and base element styles (docs/ui-design.md section 1.1). Dark by default; light
+ * follows the OS setting. Mobile first: default rules target phones (< 640px); breakpoints are
+ * literal (640px tablet, 1024px desktop, 1440px wide) because media queries cannot read tokens.
+ */
 :root {
   color-scheme: dark;
+
+  /* Colour roles */
   --bg: #0f1115;
   --surface-1: #171a21;
   --surface-2: #222631;
+  --surface-3: #2c3140;
+  --surface-overlay: rgba(4, 6, 10, 0.62);
   --border: #2e3340;
   --text: #e6e8ee;
   --text-muted: #9aa1b2;
   --accent: #5b9dff;
   --accent-text: #0b1220;
+  --accent-soft: rgba(91, 157, 255, 0.16);
   --ok: #3ccf7e;
+  --ok-soft: rgba(60, 207, 126, 0.15);
   --warn: #f2b33d;
+  --warn-soft: rgba(242, 179, 61, 0.15);
   --danger: #ff6b6b;
-  --radius: 8px;
-  --gap: 16px;
+  --danger-soft: rgba(255, 107, 107, 0.15);
+  --focus: rgba(91, 157, 255, 0.6);
+  --live: #ff4d4f;
+
+  /* Spacing (4px scale) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --gap: 12px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  /* Type */
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 26px;
+  --text-3xl: 32px;
+  --weight-medium: 500;
+  --weight-bold: 650;
+
+  /* Elevation (dark: lighter borders carry most of the separation) */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 -2px 16px rgba(0, 0, 0, 0.45);
+  --shadow-3: 0 8px 28px rgba(0, 0, 0, 0.55);
+
+  /* Interaction */
+  --tap: 44px;
+  --tap-lg: 56px;
+  --focus-ring: 0 0 0 3px var(--focus);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+
+  /* Safe areas and chrome */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --tabbar-h: 56px;
+  --appbar-h: 52px;
+
+  /* Layout */
+  --content-max: 1280px;
+}
+
+@media (min-width: 640px) {
+  :root {
+    --gap: var(--space-4);
+  }
 }
 
 @media (prefers-color-scheme: light) {
@@ -24,14 +93,32 @@
     --bg: #f5f6f8;
     --surface-1: #ffffff;
     --surface-2: #eceef2;
+    --surface-3: #dfe2e8;
+    --surface-overlay: rgba(15, 17, 21, 0.4);
     --border: #d6d9e0;
     --text: #1a1d24;
     --text-muted: #5d6475;
     --accent: #2f6fd6;
     --accent-text: #ffffff;
+    --accent-soft: rgba(47, 111, 214, 0.12);
     --ok: #18934f;
+    --ok-soft: rgba(24, 147, 79, 0.12);
     --warn: #a86b00;
+    --warn-soft: rgba(168, 107, 0, 0.12);
     --danger: #c93636;
+    --danger-soft: rgba(201, 54, 54, 0.12);
+    --focus: rgba(47, 111, 214, 0.45);
+    --live: #e02424;
+    --shadow-1: 0 1px 3px rgba(15, 17, 21, 0.08);
+    --shadow-2: 0 -2px 16px rgba(15, 17, 21, 0.12);
+    --shadow-3: 0 8px 28px rgba(15, 17, 21, 0.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
   }
 }
 
@@ -41,14 +128,29 @@
   box-sizing: border-box;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html,
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 15px;
+  font-size: var(--text-md);
   line-height: 1.45;
+}
+
+body {
+  overscroll-behavior-y: none;
+}
+
+/* An open Sheet (components/ui/Sheet.tsx) locks the page scroll behind it. */
+html:has(dialog[data-ui-sheet][open]) {
+  overflow: hidden;
 }
 
 #root {
@@ -58,6 +160,7 @@ body {
 a {
   color: var(--accent);
   text-decoration: none;
+  touch-action: manipulation;
 }
 
 a:hover {
@@ -72,9 +175,16 @@ h3 {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
+}
+
+button,
+[role="button"] {
+  min-height: var(--tap);
+  touch-action: manipulation;
 }
 
 button {
@@ -97,6 +207,7 @@ button.primary {
   font-weight: 600;
 }
 
+/* Inline text buttons keep no visible padding; min-height keeps the 44px hit area. */
 button.link {
   padding: 0;
   border: none;
@@ -104,18 +215,27 @@ button.link {
   color: var(--accent);
 }
 
-input {
+input,
+select,
+textarea {
   padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-1);
 }
 
-input:focus-visible,
-button:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* 16px inputs on phones stop iOS from zooming into a focused field. */
+@media (max-width: 639.98px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 button:hover:not(:disabled) {
@@ -125,6 +245,10 @@ button:hover:not(:disabled) {
 button.danger:hover:not(:disabled) {
   border-color: var(--danger);
   color: var(--danger);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
 }
 
 .page-message {

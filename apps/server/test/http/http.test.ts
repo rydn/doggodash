@@ -381,6 +381,12 @@ describe("static web app", () => {
       });
       expect(page.statusCode).toBe(200);
       expect(page.body).toContain("<title>dd</title>");
+      expect(page.headers["cache-control"]).toBe("no-cache");
+      // The root is the Home page (and the manifest's start_url), not a directory listing.
+      const root = await app.inject({ method: "GET", url: "/", headers: { accept: "text/html" } });
+      expect(root.statusCode).toBe(200);
+      expect(root.body).toContain("<title>dd</title>");
+      expect(root.headers["cache-control"]).toBe("no-cache");
       const api = await app.inject({
         method: "GET",
         url: "/api/health/nope",

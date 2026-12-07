@@ -7,6 +7,7 @@
 
 .header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -102,7 +103,10 @@
   align-items: center;
   justify-content: center;
   margin: 0;
+  padding: var(--space-3);
+  text-align: center;
   color: #ddd;
+  pointer-events: none;
 }
 
 .clock,
@@ -121,8 +125,30 @@
   border-radius: var(--radius);
 }
 
+.clip summary {
+  cursor: pointer;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+}
+
+.clip summary::-webkit-details-marker {
+  display: none;
+}
+
+.clip summary::before {
+  content: "▸";
+  margin-right: var(--space-2);
+  color: var(--text-muted);
+}
+
+.clip[open] summary::before {
+  content: "▾";
+}
+
 .clip h2 {
-  margin: 0 0 8px;
+  display: inline;
+  margin: 0;
   font-size: 1rem;
 }
 
@@ -139,4 +165,176 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-1);
+}
+
+.dayPicker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.dayPicker input {
+  min-height: var(--tap);
+  font-size: 16px;
+}
+
+/* Phones (< 640 px): transport and speed live in the player overlay, the legend in a sheet. */
+.phoneOnly {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  .phoneOnly {
+    display: inline-flex;
+  }
+
+  .desktopOnly,
+  .legendInline {
+    display: none;
+  }
+
+  .player {
+    margin-inline: calc(-1 * var(--space-3));
+    border-radius: 0;
+  }
+}
+
+/* Video + PlayerControls overlay. */
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.stage:fullscreen {
+  background: #000;
+}
+
+.pcRoot {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.pcHidden {
+  opacity: 0;
+}
+
+.pcRoot:focus-within {
+  opacity: 1;
+}
+
+.pcCentre {
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+  border-radius: var(--radius-pill);
+  width: 64px;
+  height: 64px;
+}
+
+.pcCentre:hover:not(:disabled) {
+  background: rgb(0 0 0 / 75%);
+}
+
+.pcBar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  background: linear-gradient(transparent, rgb(0 0 0 / 70%));
+  color: #fff;
+}
+
+.pcControl {
+  color: #fff;
+}
+
+.pcControl:hover:not(:disabled) {
+  background: rgb(255 255 255 / 15%);
+}
+
+.pcClock {
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  padding-inline: var(--space-1);
+}
+
+.pcSpacer {
+  flex: 1;
+}
+
+/* A first tap on hidden controls only reveals them. */
+.pcHidden > * {
+  pointer-events: none;
+}
+
+.pcVolume {
+  width: 96px;
+  accent-color: var(--accent);
+}
+
+.pcSpeed {
+  display: none;
+  min-height: var(--tap);
+  padding: 0 var(--space-2);
+  border: 1px solid rgb(255 255 255 / 30%);
+  border-radius: var(--radius);
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+  font-size: 16px;
+}
+
+.pcTapForSound {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: var(--weight-bold);
+  animation: pc-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pc-pulse {
+  50% {
+    opacity: 0.7;
+  }
+}
+
+@media (max-width: 639px) {
+  .pcCentre {
+    width: 72px;
+    height: 72px;
+  }
+
+  .pcVolume {
+    display: none;
+  }
+
+  .pcSpeed {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pcRoot {
+    transition: none;
+  }
+
+  .pcTapForSound {
+    animation: none;
+  }
 }

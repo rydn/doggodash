@@ -5,6 +5,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  Link,
   Outlet,
   redirect,
 } from "@tanstack/react-router";
@@ -17,17 +18,22 @@ import { AudioLabelPage } from "./pages/audio-label/index.js";
 import { type LabelSearch, parseLabelSearch } from "./pages/audio-label/label-math.js";
 import { LoginPage } from "./pages/auth/LoginPage.js";
 import { SetupPage } from "./pages/auth/SetupPage.js";
+import { BarkQueuePage, BarksPage } from "./pages/barks/index.js";
 import { CameraPage } from "./pages/camera/CameraPage.js";
 import { DogsPage } from "./pages/dogs/index.js";
 import { type EventsSearch, parseEventsSearch } from "./pages/events/filters.js";
 import { EventsPage } from "./pages/events/index.js";
 import { HealthPage } from "./pages/health/index.js";
+import { type HomeSearch, parseHomeSearch } from "./pages/home/home-search.js";
+import { HomePage } from "./pages/home/index.js";
 import { IdentityLabelPage } from "./pages/identity-label/index.js";
 import { IdentityReviewPage } from "./pages/identity-review/index.js";
 import { LivePage } from "./pages/live/LivePage.js";
 import { SettingsPage } from "./pages/settings/index.js";
 import { parseStatsSearch, type StatsSearch } from "./pages/stats/stats-search.js";
 import { StoragePage } from "./pages/storage/index.js";
+import { TagQueuePage } from "./pages/tag/index.js";
+import { parseTagSearch, type TagSearch } from "./pages/tag/tag-search.js";
 import { TimelinePage } from "./pages/timeline/index.js";
 
 export interface RouterContext {
@@ -66,7 +72,27 @@ const setupRoute = createRoute({
 
 const appRoute = createRoute({ getParentRoute: () => rootRoute, id: "app", component: Shell });
 
-const liveRoute = createRoute({ getParentRoute: () => appRoute, path: "/", component: LivePage });
+export const homeRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/",
+  validateSearch: (search: Record<string, unknown>): HomeSearch => parseHomeSearch(search),
+  component: function HomeRouteComponent() {
+    const search = homeRoute.useSearch();
+    const navigate = homeRoute.useNavigate();
+    return (
+      <HomePage
+        search={search}
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
+      />
+    );
+  },
+});
+
+const liveRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/live",
+  component: LivePage,
+});
 
 export const cameraRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -151,6 +177,34 @@ const dogsRoute = createRoute({
   component: DogsPage,
 });
 
+export const tagRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/dogs/tag",
+  validateSearch: (search: Record<string, unknown>): TagSearch => parseTagSearch(search),
+  component: function TagRouteComponent() {
+    const search = tagRoute.useSearch();
+    const navigate = tagRoute.useNavigate();
+    return (
+      <TagQueuePage
+        search={search}
+        onSearchChange={(next) => void navigate({ search: next, replace: true })}
+      />
+    );
+  },
+});
+
+const barksRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/barks",
+  component: BarksPage,
+});
+
+const barkReviewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/barks/review",
+  component: BarkQueuePage,
+});
+
 const identityLabelRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/identity/label",
@@ -185,6 +239,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   setupRoute,
   appRoute.addChildren([
+    homeRoute,
     liveRoute,
     cameraRoute,
     timelineRoute,
@@ -192,6 +247,9 @@ const routeTree = rootRoute.addChildren([
     audioLabelRoute,
     statsRoute,
     dogsRoute,
+    tagRoute,
+    barksRoute,
+    barkReviewRoute,
     identityLabelRoute,
     identityReviewRoute,
     storageRoute,
@@ -208,7 +266,7 @@ export function createAppRouter(queryClient: QueryClient) {
     defaultNotFoundComponent: () => (
       <main className="page-message">
         <h1>Not found</h1>
-        <a href="/">Back to live view</a>
+        <Link to="/">Back to home</Link>
       </main>
     ),
   });

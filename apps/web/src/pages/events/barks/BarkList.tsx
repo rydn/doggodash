@@ -1,6 +1,7 @@
 // Barks tab of the events page: bark episodes newest first, with filters (camera, days, kind,
-// attribution, review), a "barking now" chip per camera with an open episode, infinite scroll,
-// the detail drawer and "play" into the timeline.
+// attribution, review; quick kind chips, the rest in a bottom sheet on phones), a "barking now"
+// chip per camera with an open episode, feed-style rows, infinite scroll, the detail sheet and
+// "play" into the timeline.
 import {
   BARK_ATTRIBUTIONS,
   BARK_KINDS,
@@ -12,6 +13,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import { errorMessage } from "../../../api/client.js";
+import { FilterChips, Icon } from "../../../components/ui/index.js";
 import { analyticsStatusQuery } from "../../health/AnalyticsCard.js";
 import { formatDuration } from "../../storage/format.js";
 import styles from "../Events.module.css";
@@ -20,11 +22,12 @@ import {
   type EventsSearch,
   type EventsSearchPatch,
   episodeFilterQuery,
+  filterCount,
   isFiltered,
   patchEventsSearch,
 } from "../filters.js";
 import { formatEventTime } from "../labels.js";
-import { CameraDayFilters, LoadMore } from "../list-parts.js";
+import { CameraDayFilters, FilterPanel, LoadMore } from "../list-parts.js";
 import { BarkDrawer } from "./BarkDrawer.js";
 import {
   ATTRIBUTION_LABELS,
@@ -79,6 +82,12 @@ export function barkingNow(
   return [...out].map(([cameraId, episodeId]) => ({ cameraId, episodeId }));
 }
 
+const KIND_CHIPS = BARK_KINDS.map((k) => ({
+  value: k,
+  label: KIND_LABELS[k],
+  color: KIND_COLORS[k],
+}));
+
 export function BarkList({ search, onSearchChange, cameras, cameraName }: BarkListProps) {
   const filter = episodeFilterQuery(search);
   const episodes = useInfiniteQuery({
@@ -100,7 +109,19 @@ export function BarkList({ search, onSearchChange, cameras, cameraName }: BarkLi
 
   return (
     <>
-      <section className={styles["filters"]} aria-label="Bark filters">
+      <FilterPanel
+        label="Bark filters"
+        count={filterCount(search, "barks")}
+        onClear={() => onSearchChange(clearedEventsSearch(search))}
+        quick={
+          <FilterChips
+            label="Quick kind filter"
+            options={KIND_CHIPS}
+            value={search.kind ?? null}
+            onChange={(k) => set({ kind: k ?? undefined })}
+          />
+        }
+      >
         <CameraDayFilters search={search} set={set} cameras={cameras} />
         <label>
           Kind
@@ -146,14 +167,7 @@ export function BarkList({ search, onSearchChange, cameras, cameraName }: BarkLi
             ))}
           </select>
         </label>
-        <button
-          type="button"
-          onClick={() => onSearchChange(clearedEventsSearch(search))}
-          disabled={!filtered}
-        >
-          Clear filters
-        </button>
-      </section>
+      </FilterPanel>
 
       {now.length > 0 && (
         <section className={styles["now"]} aria-label="Barking now">
@@ -242,26 +256,34 @@ function BarkRow({
         onClick={onOpen}
         aria-label={`Details: ${label}`}
       >
-        <span className={styles["chip"]}>
-          <i className={styles["dot"]} style={{ background: KIND_COLORS[ep.kind] }} />
-          {KIND_LABELS[ep.kind]}
-        </span>
-        <span>{cameraName}</span>
-        <time dateTime={new Date(ep.startMs).toISOString()}>{formatEventTime(ep.startMs)}</time>
-        <span className={styles["muted"]}>
-          {ep.endMs === null ? "ongoing" : formatDuration(episodeDurationMs(ep, nowMs))}
-        </span>
-        {ep.barkCount !== null && (
-          <span>
-            {ep.barkCount} bark{ep.barkCount === 1 ? "" : "s"}
+        <span className={styles["rowLine"]}>
+          <span className={styles["chip"]}>
+            <i className={styles["dot"]} style={{ background: KIND_COLORS[ep.kind] }} />
+            {KIND_LABELS[ep.kind]}
           </span>
-        )}
-        {ep.confidence !== null && (
-          <span className={styles["muted"]}>{percentText(ep.confidence)}</span>
-        )}
-        <span className={styles["muted"]}>{ATTRIBUTION_LABELS[ep.attribution]}</span>
-        <span className={styles["badge"]} data-review={ep.review}>
-          {REVIEW_LABELS[ep.review]}
+          <span className={styles["camera"]}>{cameraName}</span>
+        </span>
+        <span className={styles["rowLine"]}>
+          <time className="num" dateTime={new Date(ep.startMs).toISOString()}>
+            {formatEventTime(ep.startMs)}
+          </time>
+          <span className={`${styles["muted"]} num`}>
+            {ep.endMs === null ? "ongoing" : formatDuration(episodeDurationMs(ep, nowMs))}
+          </span>
+          {ep.barkCount !== null && (
+            <span className="num">
+              {ep.barkCount} bark{ep.barkCount === 1 ? "" : "s"}
+            </span>
+          )}
+          {ep.confidence !== null && (
+            <span className={`${styles["muted"]} num`}>{percentText(ep.confidence)}</span>
+          )}
+        </span>
+        <span className={styles["rowLine"]}>
+          <span className={styles["muted"]}>{ATTRIBUTION_LABELS[ep.attribution]}</span>
+          <span className={styles["badge"]} data-review={ep.review}>
+            {REVIEW_LABELS[ep.review]}
+          </span>
         </span>
       </button>
       <Link
@@ -269,8 +291,10 @@ function BarkRow({
         params={{ cameraId: ep.cameraId }}
         search={{ t: barkPlayMs(ep) }}
         aria-label={`Play: ${label}`}
+        className={styles["play"]}
       >
-        Play
+        <Icon name="play" size={20} />
+        <span className={styles["playText"]}>Play</span>
       </Link>
     </li>
   );

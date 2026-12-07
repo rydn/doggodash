@@ -1,37 +1,57 @@
+/*
+ * Login and setup: a centred card, full width on phones (inputs are 16px there from global.css so
+ * iOS does not zoom), 44px fields and a 48px submit button, clear of the notch and home bar.
+ */
 .page {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--gap);
+  padding: max(var(--space-4), var(--safe-top)) max(var(--space-4), var(--safe-right))
+    max(var(--space-4), var(--safe-bottom)) max(var(--space-4), var(--safe-left));
 }
 
 .card {
   width: 100%;
-  max-width: 360px;
+  max-width: 400px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 28px;
+  padding: var(--space-5) var(--space-4);
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+}
+
+@media (min-width: 640px) {
+  .card {
+    max-width: 380px;
+    padding: 28px;
+  }
 }
 
 .card h1 {
   margin: 0 0 4px;
-  font-size: 1.4rem;
+  font-size: var(--text-2xl);
 }
 
 .card label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 0.85rem;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
+.card input {
+  width: 100%;
+  min-height: var(--tap);
+  color: var(--text);
+}
+
 .card button[type="submit"] {
+  min-height: 48px;
   margin-top: 6px;
   padding: 9px 12px;
 }

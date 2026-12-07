@@ -8,15 +8,21 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TimelinePage } from "../src/pages/timeline/index.js";
+import type { PlaybackPlayerProps } from "../src/pages/timeline/PlaybackPlayer.js";
+import { PLAYBACK_AUDIO_KEY } from "../src/pages/timeline/PlayerControls.js";
 import { formatClock, localDayBounds } from "../src/pages/timeline/timeline-math.js";
 import { markersFixture } from "./events-fixtures.js";
 import { cameraFixture, fetchStub } from "./fixtures.js";
 
+const player: { props: PlaybackPlayerProps | null } = { props: null };
 vi.mock("../src/pages/timeline/PlaybackPlayer.js", () => ({
-  PlaybackPlayer: () => <div data-testid="player" />,
+  PlaybackPlayer: (props: PlaybackPlayerProps) => {
+    player.props = props;
+    return <div data-testid="player" />;
+  },
 }));
 
 window.scrollTo = () => undefined;
@@ -24,6 +30,8 @@ window.scrollTo = () => undefined;
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  player.props = null;
+  localStorage.clear();
 });
 
 const DAY = localDayBounds("2026-12-03");
@@ -105,5 +113,23 @@ describe("TimelinePage markers", () => {
     expect((screen.getByRole("button", { name: "Next event" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
+  });
+
+  it("gives the player its overlay controls with the remembered audio setting", async () => {
+    localStorage.setItem(PLAYBACK_AUDIO_KEY, JSON.stringify({ muted: true, volume: 0.4 }));
+    vi.stubGlobal("fetch", fetchStub(base).fetch);
+    renderTimeline(local(12));
+    await screen.findByTestId("player");
+    expect(player.props).toMatchObject({ controls: true, muted: true, volume: 0.4, rate: 1 });
+    act(() => player.props?.onStep?.(10_000));
+    expect(player.props?.seek?.ms).toBe(local(12) + 10_000);
+    act(() => player.props?.onRateChange?.(2));
+    expect(player.props?.rate).toBe(2);
+    act(() => player.props?.onMutedChange?.(false));
+    expect(player.props?.muted).toBe(false);
+    expect(JSON.parse(localStorage.getItem(PLAYBACK_AUDIO_KEY) ?? "null")).toEqual({
+      muted: false,
+      volume: 0.4,
+    });
   });
 });

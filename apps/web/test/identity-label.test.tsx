@@ -249,4 +249,36 @@ describe("IdentityLabelPage", () => {
     });
     expect(screen.getByRole("button", { name: "2 Dog B" })).toBeTruthy();
   });
+
+  it("filters in a sheet, and ignores labelling keys while it is open", async () => {
+    const calls = renderPage(baseRoutes());
+    await screen.findByRole("button", { name: /^Crop 101,/ });
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    press("1", { code: "Digit1" });
+    expect(writes(calls)).toEqual([]);
+
+    fireEvent.change(within(sheet).getByLabelText("Lighting"), { target: { value: "ir" } });
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.searchParams.get("lighting") === "ir")).toBe(true),
+    );
+    fireEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Filters (1)" })).toBeTruthy();
+  });
+
+  it("sets the posture from the More sheet's segmented control", async () => {
+    const calls = renderPage(baseRoutes());
+    await screen.findByRole("button", { name: /^Crop 101,/ });
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const sheet = screen.getByRole("dialog", { name: "More actions" });
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Sitting" }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]?.body).toEqual({ identity: null, posture: "sitting" });
+    await waitFor(() =>
+      expect(
+        within(sheet).getByRole("radio", { name: "Sitting" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+  });
 });

@@ -1,5 +1,5 @@
-// Dogs page (/dogs): empty state, add/edit/archive/reorder dogs, gallery warnings and the
-// tuning sweep; and the phase 4 routes in the router.
+// Dogs hub (/dogs): the tagging call to action, empty state, add/edit/archive/reorder dogs (cards,
+// edit sheet), gallery warnings and the tuning sweep; and the routes in the router.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,9 @@ import { DogsPage } from "../src/pages/dogs/index.js";
 import { createAppRouter } from "../src/router.js";
 import { settingsFixture } from "./admin-fixtures.js";
 import { DOG_A, DOG_B, dogFixture, galleryFixture, tuningFixture } from "./crop-fixtures.js";
+import { trackFixture } from "./events-fixtures.js";
 import { fetchStub } from "./fixtures.js";
+import { type RouterHarness, routerHarness } from "./router-harness.js";
 
 afterEach(() => {
   cleanup();
@@ -25,19 +27,21 @@ function routes(overrides: Routes = {}): Routes {
     "PATCH /api/dogs/1": { body: DOG_A },
     "PATCH /api/dogs/2": { body: DOG_B },
     "PATCH /api/settings": { body: settingsFixture() },
+    "GET /api/analytics/tracks": {
+      body: { tracks: [trackFixture({ id: 1 }), trackFixture({ id: 2 })], nextCursor: null },
+    },
     ...overrides,
   };
 }
+
+let harness: RouterHarness | undefined;
 
 function renderPage(stubRoutes: Routes) {
   const stub = fetchStub(stubRoutes);
   vi.stubGlobal("fetch", stub.fetch);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <QueryClientProvider client={client}>
-      <DogsPage />
-    </QueryClientProvider>,
-  );
+  harness = routerHarness(<DogsPage />);
+  render(<QueryClientProvider client={client}>{harness.element}</QueryClientProvider>);
   return stub.calls;
 }
 
@@ -77,18 +81,39 @@ describe("DogsPage", () => {
     expect(await screen.findByText("A dog with that name already exists.")).toBeTruthy();
   });
 
-  it("lists the dogs with their keys, gallery counts and warnings", async () => {
+  it("links to the tagging queue with the queue count", async () => {
+    const calls = renderPage(routes());
+    const cta = await screen.findByRole("region", { name: "Tag dogs" });
+    const link = await within(cta).findByRole("link", { name: "Tag 2 dogs" });
+    expect(link.getAttribute("href")).toBe("/dogs/tag");
+    const count = calls.find((c) => c.url.startsWith("/api/analytics/tracks"));
+    expect(count?.url).toContain("identity=unknown");
+    // A router link: the shell (undo, toasts, SSE, cache) survives the navigation.
+    fireEvent.click(link);
+    await waitFor(() => expect(harness?.history.location.pathname).toBe("/dogs/tag"));
+  });
+
+  it("says all caught up when no dog track waits", async () => {
+    renderPage(routes({ "GET /api/analytics/tracks": { body: { tracks: [], nextCursor: null } } }));
+    const cta = await screen.findByRole("region", { name: "Tag dogs" });
+    expect(await within(cta).findByText(/All caught up/)).toBeTruthy();
+    expect(within(cta).getByRole("link", { name: "Open the queue" })).toBeTruthy();
+  });
+
+  it("lists the dogs as cards with their keys, gallery counts and warnings", async () => {
     renderPage(routes());
-    const table = await screen.findByRole("table");
-    const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows.map((r) => within(r).getAllByRole("cell")[0]?.textContent)).toEqual(["1", "2"]);
-    expect(within(rows[0] as HTMLElement).getByText("Dog A")).toBeTruthy();
+    const list = await screen.findByRole("list", { name: "Your dogs" });
+    const cards = within(list).getAllByRole("listitem");
+    expect(cards.map((c) => c.getAttribute("aria-label"))).toEqual(["Dog A", "Dog B"]);
     expect(
-      await within(rows[0] as HTMLElement).findByText(
+      cards.map((c) => within(c as HTMLElement).getByTitle("Labelling key").textContent),
+    ).toEqual(["Key 1", "Key 2"]);
+    expect(
+      await within(cards[0] as HTMLElement).findByText(
         "No night crops yet - night tracks stay unknown",
       ),
     ).toBeTruthy();
-    expect(within(rows[1] as HTMLElement).getByText("0.65")).toBeTruthy();
+    expect(within(cards[1] as HTMLElement).getByText("0.65")).toBeTruthy();
     const gallery = screen.getByRole("region", { name: "Gallery" });
     expect(within(gallery).getByText("dinov2-s-test")).toBeTruthy();
     expect(within(gallery).getByText("3 day, 1 IR crops")).toBeTruthy();
@@ -108,15 +133,19 @@ describe("DogsPage", () => {
       ["PATCH", "/api/dogs/1", { sortOrder: 1 }],
     ]);
 
-    const rowB = screen.getByText("Dog B").closest("tr") as HTMLElement;
-    fireEvent.click(within(rowB).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(rowB).getByLabelText("Name"), { target: { value: "Dog C" } });
-    fireEvent.click(within(rowB).getByRole("button", { name: "Save" }));
+    const cardB = screen.getByRole("listitem", { name: "Dog B" });
+    fireEvent.click(within(cardB).getByRole("button", { name: "Edit" }));
+    const sheetB = await screen.findByRole("dialog", { name: "Edit Dog B" });
+    fireEvent.change(within(sheetB).getByLabelText("Name"), { target: { value: "Dog C" } });
+    fireEvent.click(within(sheetB).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(writes(calls)).toHaveLength(3));
     expect(writes(calls)[2]).toEqual(["PATCH", "/api/dogs/2", { name: "Dog C" }]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    const rowA = screen.getByText("Dog A").closest("tr") as HTMLElement;
-    fireEvent.click(within(rowA).getByRole("button", { name: "Archive" }));
+    const cardA = screen.getByRole("listitem", { name: "Dog A" });
+    fireEvent.click(within(cardA).getByRole("button", { name: "Edit" }));
+    const sheetA = await screen.findByRole("dialog", { name: "Edit Dog A" });
+    fireEvent.click(within(sheetA).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(writes(calls)).toHaveLength(4));
     expect(writes(calls)[3]).toEqual(["PATCH", "/api/dogs/1", { archived: true }]);
   });
@@ -158,5 +187,13 @@ describe("router", () => {
     const router = createAppRouter(new QueryClient());
     const paths = Object.keys(router.routesByPath);
     expect(paths).toEqual(expect.arrayContaining(["/dogs", "/identity/label", "/identity/review"]));
+  });
+
+  it("registers the home, live, tagging and barks pages of the mobile shell", () => {
+    const router = createAppRouter(new QueryClient());
+    const paths = Object.keys(router.routesByPath);
+    expect(paths).toEqual(
+      expect.arrayContaining(["/", "/live", "/dogs/tag", "/barks", "/barks/review"]),
+    );
   });
 });

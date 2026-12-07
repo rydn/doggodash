@@ -7,9 +7,11 @@ import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { cameraQuery } from "../../api/queries.js";
+import { Button, IconButton, Sheet } from "../../components/ui/index.js";
 import { BARK_KIND_COLORS, BARK_KIND_LABELS } from "../audio-label/labels.js";
 import { CLASS_COLORS, CLASS_LABELS } from "../events/labels.js";
 import { PlaybackPlayer, type SeekRequest } from "./PlaybackPlayer.js";
+import { usePlaybackAudio } from "./PlayerControls.js";
 import type { PlaybackStatus } from "./playback-source.js";
 import {
   activityLanesQuery,
@@ -39,6 +41,11 @@ import {
 
 export const PLAYBACK_RATES = [0.5, 1, 2, 4, 8] as const;
 
+/** Phone layout (< 640 px); false where matchMedia is missing (tests). */
+function isPhone(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 639px)").matches;
+}
+
 export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | undefined }) {
   const camera = useQuery(cameraQuery(cameraId));
   const [day, setDay] = useState(() => localDayKey(t ?? Date.now()));
@@ -58,6 +65,9 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const [rate, setRate] = useState(1);
   const [markIn, setMarkIn] = useState<number | null>(null);
   const [markOut, setMarkOut] = useState<number | null>(null);
+  const audio = usePlaybackAudio();
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [clipOpen, setClipOpen] = useState(() => !isPhone());
 
   const view: Span = zoomed
     ? zoomView(bounds, playheadMs ?? bounds.startMs + HOUR_MS / 2, HOUR_MS)
@@ -110,28 +120,37 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
       </header>
 
       <div className={styles["toolbar"]}>
-        <label>
-          Day{" "}
-          <input
-            type="date"
-            value={day}
-            max={localDayKey(Date.now())}
-            onChange={(e) => changeDay(e.target.value)}
+        <div className={styles["dayPicker"]}>
+          <IconButton
+            icon="chevron-left"
+            label="Previous day"
+            onClick={() => changeDay(shiftDay(day, -1))}
           />
-        </label>
-        <button type="button" onClick={() => changeDay(shiftDay(day, -1))}>
-          Previous day
-        </button>
-        <button
-          type="button"
-          onClick={() => changeDay(shiftDay(day, 1))}
-          disabled={day >= localDayKey(Date.now())}
-        >
-          Next day
-        </button>
+          <label>
+            <span className="visually-hidden">Day</span>
+            <input
+              type="date"
+              value={day}
+              max={localDayKey(Date.now())}
+              onChange={(e) => changeDay(e.target.value)}
+            />
+          </label>
+          <IconButton
+            icon="chevron-right"
+            label="Next day"
+            onClick={() => changeDay(shiftDay(day, 1))}
+            disabled={day >= localDayKey(Date.now())}
+          />
+        </div>
         <button type="button" onClick={() => setZoomed((z) => !z)} aria-pressed={zoomed}>
           {zoomed ? "Show whole day" : "Zoom to 1 hour"}
         </button>
+        <IconButton
+          icon="list"
+          label="Show legend"
+          className={styles["phoneOnly"]}
+          onClick={() => setLegendOpen(true)}
+        />
         {days.data && days.data.length > 0 && (
           <span className={styles["muted"]}>
             {days.data.length} day{days.data.length === 1 ? "" : "s"} recorded, from{" "}
@@ -161,7 +180,12 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         dogs={dogs.data?.dogs}
         onActivity={(block) => goTo(markerSeekMs(block.startMs, bounds))}
       />
-      <Legend classes={markerClasses} barkKinds={barkKinds} dogLanes={dogLanes} />
+      <div className={styles["legendInline"]}>
+        <Legend classes={markerClasses} barkKinds={barkKinds} dogLanes={dogLanes} />
+      </div>
+      <Sheet open={legendOpen} onClose={() => setLegendOpen(false)} title="Legend">
+        <Legend classes={markerClasses} barkKinds={barkKinds} dogLanes={dogLanes} />
+      </Sheet>
       {markers.isError && (
         <p className={styles["muted"]}>Events could not be loaded: {errorMessage(markers.error)}</p>
       )}
@@ -189,6 +213,16 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           onEnded={(ms) => {
             if (ms < bounds.endMs) goTo(ms);
           }}
+          controls
+          muted={audio.muted}
+          volume={audio.volume}
+          onMutedChange={audio.setMuted}
+          onVolumeChange={audio.setVolume}
+          wallMs={playheadMs}
+          onTogglePause={() => setPaused((p) => !p)}
+          onStep={(d) => playheadMs !== null && goTo(playheadMs + d)}
+          onRateChange={setRate}
+          rates={PLAYBACK_RATES}
         />
         {seek === null && <p className={styles["overlay"]}>Pick a time on the timeline to play.</p>}
         {(status.kind === "nothing" || status.kind === "error") && (
@@ -199,42 +233,51 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
       </div>
 
       <div className={styles["toolbar"]}>
-        <span className={styles["clock"]} aria-live="polite">
+        <span className={`${styles["clock"]} ${styles["desktopOnly"]}`} aria-live="polite">
           {playheadMs === null ? "--:--:--" : formatClock(playheadMs)}
           {status.kind === "loading" && " (loading)"}
         </span>
         <button
           type="button"
+          className={styles["desktopOnly"]}
           disabled={playheadMs === null}
           onClick={() => playheadMs !== null && goTo(playheadMs - 10_000)}
         >
           -10 s
         </button>
-        <button type="button" disabled={seek === null} onClick={() => setPaused((p) => !p)}>
+        <button
+          type="button"
+          className={styles["desktopOnly"]}
+          disabled={seek === null}
+          onClick={() => setPaused((p) => !p)}
+        >
           {paused ? "Play" : "Pause"}
         </button>
         <button
           type="button"
+          className={styles["desktopOnly"]}
           disabled={playheadMs === null}
           onClick={() => playheadMs !== null && goTo(playheadMs + 10_000)}
         >
           +10 s
         </button>
-        <button
-          type="button"
+        <Button
+          icon="chevron-left"
+          aria-label="Previous event"
           disabled={prevEvent === null}
           onClick={() => prevEvent && goTo(prevEvent.seekMs)}
         >
-          Previous event
-        </button>
-        <button
-          type="button"
+          <span className={styles["desktopOnly"]}>Previous event</span>
+        </Button>
+        <Button
+          icon="chevron-right"
+          aria-label="Next event"
           disabled={nextEvent === null}
           onClick={() => nextEvent && goTo(nextEvent.seekMs)}
         >
-          Next event
-        </button>
-        <label>
+          <span className={styles["desktopOnly"]}>Next event</span>
+        </Button>
+        <label className={styles["desktopOnly"]}>
           Speed{" "}
           <select value={rate} onChange={(e) => setRate(Number(e.target.value))}>
             {PLAYBACK_RATES.map((r) => (
@@ -246,8 +289,15 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         </label>
       </div>
 
-      <section className={styles["clip"]} aria-label="Export clip">
-        <h2>Export clip</h2>
+      <details
+        className={styles["clip"]}
+        aria-label="Export clip"
+        open={clipOpen}
+        onToggle={(e) => setClipOpen(e.currentTarget.open)}
+      >
+        <summary>
+          <h2>Export clip</h2>
+        </summary>
         <div className={styles["toolbar"]}>
           <button
             type="button"
@@ -289,7 +339,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
           </p>
         )}
         {createClip.data && <ClipProgress cameraId={cameraId} clipId={createClip.data.clipId} />}
-      </section>
+      </details>
     </div>
   );
 }

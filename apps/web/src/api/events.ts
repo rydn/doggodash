@@ -8,7 +8,7 @@ import {
   type ServerEvent,
 } from "@doggodash/shared/api";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { queryKeys } from "./keys.js";
 
 /** ["audio", <these>, ...] queries do not depend on episodes or labels. */
@@ -114,11 +114,44 @@ export function applyServerEvent(client: QueryClient, event: ServerEvent): void 
   }
 }
 
+/**
+ * State of the app's event stream: "connecting" until the first open, "open" while connected,
+ * "closed" after an error (EventSource keeps retrying; a reconnect sets "open" again), when the
+ * stream is not running or EventSource does not exist. Pages poll as a fallback unless "open".
+ */
+export type SseStatus = "connecting" | "open" | "closed";
+
+const sseListeners = new Set<() => void>();
+let sseCurrent: SseStatus = "connecting";
+
+export const sseStatus = {
+  get: (): SseStatus => sseCurrent,
+  set(next: SseStatus): void {
+    if (next === sseCurrent) return;
+    sseCurrent = next;
+    for (const listener of sseListeners) listener();
+  },
+  subscribe(listener: () => void): () => void {
+    sseListeners.add(listener);
+    return () => sseListeners.delete(listener);
+  },
+};
+
+/** The event stream's connection state (re-renders on change). */
+export function useSseStatus(): SseStatus {
+  return useSyncExternalStore(sseStatus.subscribe, sseStatus.get, sseStatus.get);
+}
+
 /** Opens the event stream while mounted (EventSource reconnects by itself). */
 export function useServerEvents(enabled: boolean): void {
   const client = useQueryClient();
   useEffect(() => {
-    if (!enabled || typeof EventSource === "undefined") return;
+    if (!enabled) return;
+    if (typeof EventSource === "undefined") {
+      sseStatus.set("closed");
+      return;
+    }
+    sseStatus.set("connecting");
     const source = new EventSource(apiRoutes.events.stream.path);
     source.onmessage = (ev: MessageEvent<string>) => {
       const event = parseServerEvent(ev.data);
@@ -126,6 +159,7 @@ export function useServerEvents(enabled: boolean): void {
     };
     // After a reconnect anything may have changed while we were away.
     source.onopen = () => {
+      sseStatus.set("open");
       void client.invalidateQueries({ queryKey: queryKeys.cameras.all() });
       void client.invalidateQueries({ queryKey: queryKeys.analytics.all() });
       void client.invalidateQueries({ queryKey: queryKeys.audio.all() });
@@ -133,6 +167,10 @@ export function useServerEvents(enabled: boolean): void {
       void client.invalidateQueries({ queryKey: queryKeys.activity.all() });
       void client.invalidateQueries({ queryKey: queryKeys.stats.all() });
     };
-    return () => source.close();
+    source.onerror = () => sseStatus.set("closed");
+    return () => {
+      source.close();
+      sseStatus.set("closed");
+    };
   }, [client, enabled]);
 }

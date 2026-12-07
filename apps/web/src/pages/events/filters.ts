@@ -131,13 +131,18 @@ export function switchEventsTab(search: EventsSearch, tab: EventsTab): EventsSea
   return patchEventsSearch(search, { tab: tab === "barks" ? "barks" : undefined });
 }
 
-/** Whether the tab's list is filtered (drawers do not count). */
-export function isFiltered(search: EventsSearch, tab: EventsTab): boolean {
+/** How many of the tab's filters are set (drawers do not count); the filter button's badge. */
+export function filterCount(search: EventsSearch, tab: EventsTab): number {
   const keys: readonly (keyof EventsSearch)[] =
     tab === "barks"
       ? ["camera", "from", "to", "kind", "attribution", "review"]
       : ["camera", "class", "from", "to", "zone", "minDuration", "dog"];
-  return keys.some((k) => search[k] !== undefined);
+  return keys.filter((k) => search[k] !== undefined).length;
+}
+
+/** Whether the tab's list is filtered (drawers do not count). */
+export function isFiltered(search: EventsSearch, tab: EventsTab): boolean {
+  return filterCount(search, tab) > 0;
 }
 
 /** Clear the tab's filters (the tab itself stays). */

@@ -370,9 +370,10 @@ describe("EventsPage Barks tab", () => {
     const calls = stubApi(api);
     renderEvents({ camera: "fake-1" });
     await screen.findByRole("list", { name: "Events" }).catch(() => undefined);
-    fireEvent.click(screen.getByRole("tab", { name: "Barks" }));
+    // Tracks / Barks is a segmented control (radiogroup).
+    fireEvent.click(screen.getByRole("radio", { name: "Barks" }));
     expect(lastSearch).toEqual({ tab: "barks", camera: "fake-1" });
-    expect(screen.getByRole("tab", { name: "Barks" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("radio", { name: "Barks" }).getAttribute("aria-checked")).toBe("true");
 
     const list = await screen.findByRole("list", { name: "Barks" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
@@ -434,9 +435,10 @@ describe("BarkDrawer", () => {
   it("shows scores with thresholds, attribution and plays the clip window", async () => {
     stubApi(api);
     renderEvents({ tab: "barks", episode: 3 });
-    const drawer = await screen.findByRole("dialog", { name: "Bark details" });
+    // The drawer is a Sheet (bottom sheet on phones): a dialog named by its heading.
+    const drawer = await screen.findByRole("dialog", { name: "Bark · Front garden" });
     await within(drawer).findByRole("heading", { name: "Bark · Front garden" });
-    expect(document.activeElement?.textContent).toBe("Close");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
 
     // The camera overrides the bark threshold (0.5); the others are global.
     const bark = await within(drawer).findByRole("img", {
@@ -466,7 +468,7 @@ describe("BarkDrawer", () => {
     expect(player.getAttribute("data-paused")).toBe("true");
     expect(within(drawer).getByRole("button", { name: "Replay clip" })).toBeTruthy();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(drawer, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(lastSearch).toEqual({ tab: "barks" });
   });
@@ -474,7 +476,7 @@ describe("BarkDrawer", () => {
   it("reviews with the buttons and keys 1-7", async () => {
     const calls = stubApi(api);
     renderEvents({ tab: "barks", episode: 3 });
-    const drawer = await screen.findByRole("dialog", { name: "Bark details" });
+    const drawer = await screen.findByRole("dialog");
     const review = await within(drawer).findByRole("group", { name: "Review" });
     fireEvent.click(within(review).getByRole("button", { name: /Bark$/ }));
     await waitFor(() =>
@@ -518,7 +520,7 @@ describe("BarkDrawer", () => {
         : api(method, url),
     );
     renderEvents({ tab: "barks", episode: 3 });
-    const drawer = await screen.findByRole("dialog", { name: "Bark details" });
+    const drawer = await screen.findByRole("dialog");
     const review = await within(drawer).findByRole("group", { name: "Review" });
     expect(within(review).getByRole("button", { name: /Bark$/ }).getAttribute("aria-pressed")).toBe(
       "true",
@@ -549,7 +551,7 @@ describe("BarkDrawer", () => {
         : api(method, url),
     );
     renderEvents({ tab: "barks", episode: 3 });
-    const drawer = await screen.findByRole("dialog", { name: "Bark details" });
+    const drawer = await screen.findByRole("dialog");
     const review = await within(drawer).findByRole("group", { name: "Review" });
     for (const button of within(review).getAllByRole("button")) {
       expect((button as HTMLButtonElement).disabled).toBe(true);
@@ -561,7 +563,7 @@ describe("BarkDrawer", () => {
   it("saves the clip window through the clip export", async () => {
     const calls = stubApi(api);
     renderEvents({ tab: "barks", episode: 3 });
-    const drawer = await screen.findByRole("dialog", { name: "Bark details" });
+    const drawer = await screen.findByRole("dialog");
     fireEvent.click(await within(drawer).findByRole("button", { name: "Save clip" }));
     const link = await within(drawer).findByRole("link", { name: "Download clip" });
     expect(link.getAttribute("href")).toBe(

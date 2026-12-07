@@ -99,7 +99,7 @@ function StatsDetails({ status }: { status: StatsStatus }) {
         <dd>{status.timezone}</dd>
       </dl>
 
-      <div style={{ display: "flex", gap: "8px", alignItems: "center", marginTop: "12px" }}>
+      <div className={styles["actions"]}>
         {!confirmRebuild ? (
           <button
             type="button"

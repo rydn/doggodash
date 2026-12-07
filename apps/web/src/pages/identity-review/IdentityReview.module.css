@@ -3,6 +3,7 @@
   flex-direction: column;
   gap: var(--gap);
   max-width: 1200px;
+  min-width: 0;
 }
 
 .header {
@@ -13,23 +14,32 @@
 
 .header h1 {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: var(--text-xl);
 }
 
 .panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 16px;
+  min-width: 0;
+  padding: var(--space-3);
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  scroll-margin-top: calc(var(--appbar-h) + var(--safe-top) + var(--space-2));
+}
+
+@media (min-width: 640px) {
+  .panel {
+    padding: var(--space-3) var(--space-4);
+  }
 }
 
 .panel h2,
 .panel h3 {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: var(--text-lg);
 }
 
 .panel h3 {
@@ -37,10 +47,17 @@
 }
 
 .form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+
+@media (min-width: 640px) {
+  .form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+  }
 }
 
 .form label,
@@ -53,16 +70,27 @@
 }
 
 .check {
+  display: inline-flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+
+.check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
 }
 
 .form select,
 .form input[type="datetime-local"] {
-  padding: 6px 8px;
+  min-height: var(--tap);
+  padding: 6px 10px;
   color: var(--text);
-  font-size: 0.95rem;
+  font-size: 16px;
   background: var(--surface-1);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -81,18 +109,38 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
-  padding: 6px 8px;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  background: var(--surface-2);
 }
 
 .span[aria-current="true"] {
   border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .spanMain {
   flex: 1 1 220px;
+  min-width: 0;
+}
+
+.spanToggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+}
+
+/* Phones: the Review button takes the full card width. */
+.spanReview {
+  flex: 1 1 100%;
+}
+
+@media (min-width: 640px) {
+  .spanReview {
+    flex: 0 0 auto;
+  }
 }
 
 .warn {
@@ -146,10 +194,13 @@
 .row {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  background: var(--surface-2);
+  scroll-margin: calc(var(--appbar-h) + var(--space-2)) 0 calc(var(--tabbar-h) + var(--space-2));
 }
 
 .row[aria-current="true"] {
@@ -161,13 +212,25 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
+}
+
+.play {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
 }
 
 .crops {
   display: flex;
-  gap: 6px;
+  gap: var(--space-2);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+}
+
+.crops > * {
+  scroll-snap-align: start;
 }
 
 .crop,
@@ -181,18 +244,37 @@
   object-fit: contain;
 }
 
+/* Truth buttons: a two-column grid of large targets on phones, a wrapping row on wider screens. */
 .truth {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-2);
+}
+
+@media (min-width: 640px) {
+  .truth {
+    display: flex;
+    flex-wrap: wrap;
+  }
+}
+
+.truthButton {
+  min-height: var(--tap-lg);
+}
+
+@media (min-width: 640px) {
+  .truthButton {
+    min-height: var(--tap);
+  }
 }
 
 .truth button[aria-pressed="true"] {
   border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .truth kbd,
@@ -227,7 +309,8 @@
 }
 
 .stat strong {
-  font-size: 1.4rem;
+  font-size: var(--text-2xl);
+  font-variant-numeric: tabular-nums;
 }
 
 .stat span {
@@ -235,9 +318,18 @@
   color: var(--text-muted);
 }
 
+/* Evaluation tables scroll sideways inside the card on phones instead of widening the page. */
+.tableScroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
 .table {
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .table th,
@@ -256,6 +348,24 @@
   margin: 0;
   font-size: 0.8rem;
   color: var(--text-muted);
+}
+
+.toast {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.toast:empty {
+  display: none;
+}
+
+@media (max-width: 1023.98px) {
+  /* No keyboard on a phone: hide the key hints. */
+  .desktopOnly,
+  .truth kbd {
+    display: none;
+  }
 }
 
 .more {

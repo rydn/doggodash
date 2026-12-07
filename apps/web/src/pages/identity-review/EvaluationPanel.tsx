@@ -5,6 +5,7 @@ import type { Dog, EvaluationClass, IdentityEvaluation, IdentitySpan } from "@do
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { errorMessage } from "../../api/client.js";
+import { Button } from "../../components/ui/index.js";
 import styles from "./IdentityReview.module.css";
 import { type EvaluationSelection, evaluationQuery, useExportMutation } from "./queries.js";
 import { formatPct } from "./review-math.js";
@@ -102,13 +103,12 @@ export function EvaluationPanel({
         <EvaluationResult evaluation={evaluation.data} dogs={dogs} />
       )}
       <div className={styles["form"]}>
-        <button
-          type="button"
+        <Button
           disabled={!exportable || exportDataset.isPending}
           onClick={() => exportDataset.mutate(selectedSpans.map((s) => s.id))}
         >
           Export dataset
-        </button>
+        </Button>
         <span className={styles["muted"]}>
           {mode === "heldOut"
             ? "Held-out spans cannot be exported."
@@ -180,95 +180,103 @@ function EvaluationResult({
       </p>
 
       <h3>Per dog</h3>
-      <table className={styles["table"]}>
-        <thead>
-          <tr>
-            <th scope="col">Dog</th>
-            <th scope="col">Tracks</th>
-            <th scope="col">Recall</th>
-            <th scope="col">Precision</th>
-          </tr>
-        </thead>
-        <tbody>
-          {ev.perClass.map((c) => (
-            <tr key={c.class}>
-              <th scope="row">{className(c.class, dogs)}</th>
-              <td>{c.support}</td>
-              <td>{formatPct(c.recall)}</td>
-              <td>{formatPct(c.precision)}</td>
+      <div className={styles["tableScroll"]}>
+        <table className={styles["table"]}>
+          <thead>
+            <tr>
+              <th scope="col">Dog</th>
+              <th scope="col">Tracks</th>
+              <th scope="col">Recall</th>
+              <th scope="col">Precision</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {ev.perClass.map((c) => (
+              <tr key={c.class}>
+                <th scope="row">{className(c.class, dogs)}</th>
+                <td>{c.support}</td>
+                <td>{formatPct(c.recall)}</td>
+                <td>{formatPct(c.precision)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
 
       <h3>Confusion (truth down, predicted across)</h3>
-      <table className={styles["table"]}>
-        <thead>
-          <tr>
-            <th scope="col">Truth</th>
-            {ev.confusion.labels.map((l) => (
-              <th key={l} scope="col">
-                {className(l, dogs)}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {ev.confusion.matrix.map((row, i) => {
-            const label = ev.confusion.labels[i];
-            return (
-              <tr key={label ?? i}>
-                <th scope="row">{label === undefined ? "" : className(label, dogs)}</th>
-                {row.map((n, j) => (
-                  <td key={ev.confusion.labels[j] ?? j}>{n}</td>
-                ))}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <div className={styles["tableScroll"]}>
+        <table className={styles["table"]}>
+          <thead>
+            <tr>
+              <th scope="col">Truth</th>
+              {ev.confusion.labels.map((l) => (
+                <th key={l} scope="col">
+                  {className(l, dogs)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ev.confusion.matrix.map((row, i) => {
+              const label = ev.confusion.labels[i];
+              return (
+                <tr key={label ?? i}>
+                  <th scope="row">{label === undefined ? "" : className(label, dogs)}</th>
+                  {row.map((n, j) => (
+                    <td key={ev.confusion.labels[j] ?? j}>{n}</td>
+                  ))}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
 
       <h3>Day versus infrared</h3>
-      <table className={styles["table"]}>
-        <thead>
-          <tr>
-            <th scope="col">Lighting</th>
-            <th scope="col">Tracks</th>
-            <th scope="col">Accuracy</th>
-          </tr>
-        </thead>
-        <tbody>
-          {ev.byLighting.map((l) => (
-            <tr key={l.lighting}>
-              <th scope="row">
-                {l.lighting === "ir" ? "Infrared" : l.lighting === "day" ? "Day" : "No crops"}
-              </th>
-              <td>{l.n}</td>
-              <td>{formatPct(l.accuracy)}</td>
+      <div className={styles["tableScroll"]}>
+        <table className={styles["table"]}>
+          <thead>
+            <tr>
+              <th scope="col">Lighting</th>
+              <th scope="col">Tracks</th>
+              <th scope="col">Accuracy</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {ev.byLighting.map((l) => (
+              <tr key={l.lighting}>
+                <th scope="row">
+                  {l.lighting === "ir" ? "Infrared" : l.lighting === "day" ? "Day" : "No crops"}
+                </th>
+                <td>{l.n}</td>
+                <td>{formatPct(l.accuracy)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
 
       <h3>By number of crops</h3>
-      <table className={styles["table"]}>
-        <thead>
-          <tr>
-            <th scope="col">Crops</th>
-            <th scope="col">Tracks</th>
-            <th scope="col">Accuracy</th>
-          </tr>
-        </thead>
-        <tbody>
-          {ev.byEmbeddings.map((b) => (
-            <tr key={b.bucket}>
-              <th scope="row">{b.bucket}</th>
-              <td>{b.n}</td>
-              <td>{formatPct(b.accuracy)}</td>
+      <div className={styles["tableScroll"]}>
+        <table className={styles["table"]}>
+          <thead>
+            <tr>
+              <th scope="col">Crops</th>
+              <th scope="col">Tracks</th>
+              <th scope="col">Accuracy</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {ev.byEmbeddings.map((b) => (
+              <tr key={b.bucket}>
+                <th scope="row">{b.bucket}</th>
+                <td>{b.n}</td>
+                <td>{formatPct(b.accuracy)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }

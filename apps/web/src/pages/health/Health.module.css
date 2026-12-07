@@ -1,3 +1,7 @@
+/*
+ * Health page: stream strips, state pills, process output, notifications and the statistics
+ * card's actions. Shared frame, cards and tables come from storage/Storage.module.css.
+ */
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -35,12 +39,14 @@
 }
 
 .kind {
+  flex: none;
   width: 3em;
   font-size: 0.8rem;
   color: var(--text-muted);
 }
 
 .state {
+  display: inline-block;
   padding: 1px 8px;
   border-radius: 999px;
   font-size: 0.8rem;
@@ -85,6 +91,42 @@
 .notifications li {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+/* The "Recent output" disclosure under a process: a 44px summary to tap. */
+.logRow summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  cursor: pointer;
+}
+
+/* Statistics card actions (rebuild, confirm, cancel): wrap on phones, buttons full width. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.actions > span {
+  flex: 1 1 100%;
+}
+
+.actions button {
+  flex: 1 1 auto;
+}
+
+@media (min-width: 640px) {
+  .actions > span {
+    flex: 0 1 auto;
+  }
+
+  .actions button {
+    flex: none;
+  }
 }
 
 .scroll {

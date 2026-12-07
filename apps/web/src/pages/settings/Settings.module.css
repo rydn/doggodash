@@ -1,30 +1,80 @@
+/*
+ * Settings: one column of section cards on phones (stacked label over a full-width 44px control),
+ * label/control rows from 640px, and a Save bar that sticks above the tab bar (at the window
+ * bottom from 1024px, where the tab bar is gone).
+ */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+}
+
+.form h3 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-md);
+}
+
 .fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-  margin-bottom: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
 }
 
 .fields label {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   font-size: 0.9rem;
 }
 
+.fields input:not([type="checkbox"]):not([type="radio"]),
+.fields select {
+  width: 100%;
+  min-height: var(--tap);
+}
+
+@media (min-width: 640px) {
+  .fields label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(140px, 220px);
+    align-items: center;
+    gap: var(--space-4);
+  }
+}
+
+/* Checkbox rows: the whole label is a 44px target. */
 .checks {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
+  margin-bottom: var(--space-2);
+}
+
+/* Low specificity (:where) so the inline class checkboxes below keep their own layout. */
+.form :where(label:has(> input[type="checkbox"])),
+.checks label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+}
+
+.checks input[type="checkbox"],
+.form input[type="checkbox"],
+.form input[type="radio"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 8px;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 .classes {
@@ -42,6 +92,50 @@
 .classes label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2);
+  min-height: var(--tap);
   margin-right: 16px;
+}
+
+/* Sticky Save bar: above the bottom tabs on phones and tablets, at the window bottom >= 1024. */
+.saveBar {
+  position: sticky;
+  bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 calc(-1 * var(--space-1));
+  padding: var(--space-3);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+}
+
+.saveBar p {
+  margin: 0;
+}
+
+.saveActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.saveActions > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.saveActions button {
+  flex: none;
+  min-width: 88px;
+}
+
+@media (min-width: 1024px) {
+  .saveBar {
+    bottom: 0;
+  }
 }

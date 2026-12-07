@@ -1,7 +1,8 @@
 // Analytics card of the health page: the vision daemon's state, execution provider, models and
 // outbox, and per camera what the daemon reports (state, frame rates, inference time, today's
-// coverage, and the audio listener's level, gate and inference time). Polled every 10 s (the daemon's health interval); the SSE analytics.status event
-// invalidates it sooner.
+// coverage, and the audio listener's level, gate and inference time). Polled every 10 s (the
+// daemon's health interval); the SSE analytics.status event invalidates it sooner. On phones the
+// per-camera table becomes one card per camera (data-label cells, Storage.module.css).
 import {
   type AnalyticsCameraState,
   type AnalyticsCameraStatus,
@@ -367,8 +368,8 @@ function AnalyticsDetails({
                 const h = c.health;
                 return (
                   <tr key={c.cameraId}>
-                    <td>{nameOf(c.cameraId)}</td>
-                    <td>
+                    <td className={common["rowTitle"]}>{nameOf(c.cameraId)}</td>
+                    <td data-label="State">
                       <span className={styles["state"]} data-tone={state.tone}>
                         {state.text}
                       </span>
@@ -376,15 +377,21 @@ function AnalyticsDetails({
                         <div className={common["muted"]}>{formatAge(c.sinceMs, nowMs)}</div>
                       )}
                     </td>
-                    <td>{h ? `${h.fpsIn.toFixed(1)} / ${h.fpsInferred.toFixed(1)} fps` : "-"}</td>
-                    <td>{h ? `${h.framesDropped} / ${h.decodeRestarts}` : "-"}</td>
-                    <td>{h ? `${formatMs(h.inferMsP50)} / ${formatMs(h.inferMsP95)}` : "-"}</td>
-                    <td>{formatAge(h?.lastFrameMs ?? null, nowMs)}</td>
-                    <td>{formatCoverage(c.coverageToday)}</td>
-                    <td>
+                    <td data-label="Frames in / analysed">
+                      {h ? `${h.fpsIn.toFixed(1)} / ${h.fpsInferred.toFixed(1)} fps` : "-"}
+                    </td>
+                    <td data-label="Dropped / decoder restarts">
+                      {h ? `${h.framesDropped} / ${h.decodeRestarts}` : "-"}
+                    </td>
+                    <td data-label="Inference p50 / p95">
+                      {h ? `${formatMs(h.inferMsP50)} / ${formatMs(h.inferMsP95)}` : "-"}
+                    </td>
+                    <td data-label="Last frame">{formatAge(h?.lastFrameMs ?? null, nowMs)}</td>
+                    <td data-label="Analysed today">{formatCoverage(c.coverageToday)}</td>
+                    <td data-label="Small-dog pass">
                       <MainCell main={h?.main} />
                     </td>
-                    <td>
+                    <td data-label="Audio">
                       <AudioCell audio={c.audio} />
                     </td>
                   </tr>

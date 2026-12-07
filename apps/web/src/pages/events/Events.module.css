@@ -1,86 +1,172 @@
+/* Events page: mobile first (docs/ui-design.md section 7). Phones get a filter sheet and
+   feed-style cards (thumbnail left); from 640px the filters sit inline and cards form a grid. */
+
 .page {
   display: flex;
   flex-direction: column;
   gap: var(--gap);
+  min-width: 0;
   max-width: 1200px;
 }
 
 .header {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
 }
 
 .header h1 {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: var(--text-xl);
+}
+
+.kinds {
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+
+/* ---- filters ---- */
+
+.filterBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.filterBar > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.filterToggle {
+  flex: none;
+}
+
+.countBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
 }
 
 .filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px 16px;
-  padding: 12px 16px;
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  display: none;
 }
 
-.filters label {
+.filters,
+.sheetFilters {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-4);
+}
+
+.sheetFilters {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 0.8rem;
+  align-items: stretch;
+}
+
+.filters label,
+.sheetFilters label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
 .filters select,
-.filters input {
-  color: var(--text);
-  font-size: 0.95rem;
-}
-
-.filters select {
+.filters input,
+.sheetFilters select,
+.sheetFilters input {
+  min-height: var(--tap);
   padding: 6px 8px;
+  color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-1);
 }
 
+.grow {
+  flex: 1;
+}
+
+@media (min-width: 640px) {
+  .filterToggle {
+    display: none;
+  }
+
+  .filters {
+    display: flex;
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+  }
+
+  .filters select,
+  .filters input {
+    font-size: var(--text-md);
+  }
+}
+
+/* ---- track cards: a feed row on phones, a grid of tiles from 640px ---- */
+
 .grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
 }
 
 .card[aria-current="true"] {
   border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.cardBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
 }
 
 .thumbButton {
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 100%;
+  min-height: 0;
   padding: 0;
   overflow: hidden;
   aspect-ratio: 4 / 3;
   background: var(--surface-2);
   border: none;
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: var(--radius);
 }
 
 .thumb {
@@ -91,65 +177,131 @@
 }
 
 .noThumb {
-  font-size: 0.8rem;
+  padding: var(--space-1);
+  font-size: var(--text-xs);
   color: var(--text-muted);
+  text-align: center;
 }
 
 .meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  font-size: 0.85rem;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.camera {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-weight: 600;
+  font-weight: var(--weight-bold);
 }
 
 .dot {
   display: inline-block;
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
 }
 
+/* Play: a 44px icon target on phones, icon + text on tiles. */
+.play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+
+.play:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+
+.playText {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (min-width: 640px) {
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--space-3);
+  }
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+
+  .play {
+    align-self: flex-start;
+    padding: 0 var(--space-3);
+  }
+
+  .playText {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+  }
+}
+
 .more {
   display: flex;
-  justify-content: center;
-  padding: 8px;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-2);
+}
+
+.more button {
+  min-width: 160px;
+}
+
+/* ---- detail sheet (EventDrawer, BarkDrawer) ---- */
+
+/* Phones: a full-height bottom sheet; from 1024px the Sheet is a side drawer. */
+@media (max-width: 1023.98px) {
+  .drawerSheet {
+    height: calc(100% - var(--safe-top) - var(--space-5));
+  }
 }
 
 .drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  width: min(420px, 100%);
-  padding: 16px;
-  overflow-y: auto;
-  background: var(--surface-1);
-  border-left: 1px solid var(--border);
-  box-shadow: -8px 0 24px rgb(0 0 0 / 35%);
+  gap: var(--space-3);
 }
 
-.drawerHeader {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.drawerHeader h2 {
-  flex: 1;
-  margin: 0;
-  font-size: 1.05rem;
+.drawer h3 {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-md);
 }
 
 .bigThumb {
@@ -166,15 +318,35 @@
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.linkButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+
+.linkButton:hover {
+  border-color: var(--accent);
+  text-decoration: none;
 }
 
 .facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 16px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
   margin: 0;
-  font-size: 0.9rem;
+  font-size: var(--text-sm);
 }
 
 .facts dt {
@@ -183,17 +355,17 @@
 
 .facts dd {
   margin: 0;
-}
-
-.drawer h3 {
-  margin: 4px 0 0;
-  font-size: 0.95rem;
+  overflow-wrap: anywhere;
 }
 
 .zones {
   margin: 0;
   padding-left: 18px;
-  font-size: 0.9rem;
+  font-size: var(--text-sm);
+}
+
+.zones li + li {
+  margin-top: var(--space-1);
 }
 
 .muted {
@@ -202,24 +374,6 @@
 
 .error {
   color: var(--danger);
-}
-
-.tabs {
-  display: flex;
-  gap: 4px;
-  margin-left: 8px;
-}
-
-.tabs button {
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: none;
-}
-
-.tabs button[aria-selected="true"] {
-  border-color: var(--border);
-  background: var(--surface-1);
-  font-weight: 600;
 }
 
 /* Barks tab */
@@ -235,7 +389,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 10px;
+  padding: 2px 14px;
   border: 1px solid var(--warn);
   border-radius: 999px;
   background: none;
@@ -275,28 +429,29 @@
 
 .row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px 16px;
-  padding: 8px 12px;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   background: var(--surface-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: 0.9rem;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  font-size: var(--text-sm);
 }
 
 .row[aria-current="true"] {
   border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .rowMain {
   display: flex;
   flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
   min-width: 0;
-  padding: 0;
+  padding: var(--space-1) 0;
   border: none;
   background: none;
   color: inherit;
@@ -304,10 +459,27 @@
   text-align: left;
 }
 
+.rowLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+
+@media (min-width: 640px) {
+  .rowMain {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--space-4);
+  }
+}
+
 .badge {
   padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 0.8rem;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
   background: var(--surface-2);
 }
 
@@ -362,13 +534,20 @@
   padding: 0;
   border: none;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: var(--space-2);
+}
+
+.reviews button {
+  min-height: var(--tap);
+  justify-content: flex-start;
+  text-align: left;
 }
 
 .reviews button[aria-pressed="true"] {
   border-color: var(--accent);
-  font-weight: 600;
+  background: var(--accent-soft);
+  font-weight: var(--weight-bold);
 }
 
 .reviews kbd {
@@ -402,6 +581,7 @@
 }
 
 .correction select {
+  min-height: var(--tap);
   padding: 6px 8px;
   color: var(--text);
   font-size: 0.95rem;

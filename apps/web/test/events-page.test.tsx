@@ -162,6 +162,35 @@ describe("EventsPage", () => {
     );
   });
 
+  it("filters by class with the quick chips and from the phone filter sheet", async () => {
+    const calls = stubApi(api);
+    renderEvents();
+    await screen.findByRole("list", { name: "Events" });
+    const chips = screen.getByRole("group", { name: "Quick class filter" });
+    fireEvent.click(within(chips).getByRole("button", { name: "Person" }));
+    await waitFor(() => expect(trackCalls(calls).at(-1)?.searchParams.get("class")).toBe("person"));
+    expect(within(chips).getByRole("button", { name: "Person" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    // Phones: the fields live in a sheet behind "Filters", whose badge counts active filters.
+    const toggle = screen.getByRole("button", { name: /^Filters/ });
+    expect(toggle.textContent).toBe("Filters1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(toggle);
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    fireEvent.change(within(sheet).getByLabelText("Length"), { target: { value: "30" } });
+    await waitFor(() =>
+      expect(trackCalls(calls).at(-1)?.searchParams.get("minDurationMs")).toBe("30000"),
+    );
+    fireEvent.click(within(sheet).getByRole("button", { name: "Clear filters" }));
+    await waitFor(() =>
+      expect([...(trackCalls(calls).at(-1)?.searchParams.keys() ?? [])]).toEqual(["limit"]),
+    );
+    fireEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("explains an impossible date range without asking the server", async () => {
     const calls = stubApi(api);
     renderEvents({ from: "2026-12-03", to: "2026-12-01" });
@@ -173,15 +202,16 @@ describe("EventsPage", () => {
     stubApi(api);
     renderEvents();
     fireEvent.click(await screen.findByRole("button", { name: /^Details: Dog/ }));
-    const drawer = await screen.findByRole("dialog", { name: "Event details" });
+    // The drawer is a Sheet (bottom sheet on phones): a dialog named by its heading.
+    const drawer = await screen.findByRole("dialog", { name: "Dog · Front garden" });
     await within(drawer).findByRole("heading", { name: "Dog · Front garden" });
     const play = within(drawer).getByRole("link", { name: /^Play from/ });
     expect(play.getAttribute("href")).toContain(`t=${EVENT_T0 - 5000}`);
     expect(within(drawer).getByText(/Lawn: .* to still inside/)).toBeTruthy();
     expect(within(drawer).getByText("Left the view")).toBeTruthy();
-    expect(document.activeElement?.textContent).toBe("Close");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement ?? drawer, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

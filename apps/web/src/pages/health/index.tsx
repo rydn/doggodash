@@ -1,6 +1,7 @@
 // System health: supervised processes (state, restarts, recent log lines), the analytics daemon,
 // a 24 h minute strip of stream health per camera and stream, and the notifications list
-// (refreshed by the SSE notification.created event).
+// (refreshed by the SSE notification.created event). Phones: the process and per-camera tables
+// turn into one card per row (data-label cells, Storage.module.css) and the cards stack.
 import {
   apiRoutes,
   type ProcessStatus,
@@ -121,7 +122,7 @@ export function HealthPage() {
         )}
         {status.data && (
           <>
-            <table className={common["table"]}>
+            <table className={common["table"]} aria-label="Processes">
               <thead>
                 <tr>
                   <th>Process</th>
@@ -217,20 +218,20 @@ function ProcessRow({ process: p }: { process: ProcessStatus }) {
   return (
     <Fragment>
       <tr>
-        <td>{p.name}</td>
-        <td>
+        <td className={common["rowTitle"]}>{p.name}</td>
+        <td data-label="State">
           <span className={styles["state"]} data-tone={PROCESS_TONE[p.state]}>
             {p.state}
           </span>
         </td>
-        <td>{p.pid ?? "-"}</td>
-        <td>{p.uptimeMs === undefined ? "-" : formatDuration(p.uptimeMs)}</td>
-        <td>{p.restarts24h}</td>
-        <td>{exit}</td>
+        <td data-label="PID">{p.pid ?? "-"}</td>
+        <td data-label="Uptime">{p.uptimeMs === undefined ? "-" : formatDuration(p.uptimeMs)}</td>
+        <td data-label="Restarts (24 h)">{p.restarts24h}</td>
+        <td data-label="Last exit">{exit}</td>
       </tr>
       {p.recentLog.length > 0 && (
-        <tr>
-          <td colSpan={6}>
+        <tr className={styles["logRow"]}>
+          <td colSpan={6} className={common["full"]}>
             <details>
               <summary>Recent output ({p.recentLog.length} lines)</summary>
               <pre className={styles["log"]}>{p.recentLog.join("\n")}</pre>

@@ -1,6 +1,7 @@
 // Storage: volume gauge with the free-space threshold, per-camera usage and rate, daily stacked
 // bars for the last 30 days, projected days left and the last retention run. Refreshed by the
-// SSE storage.updated event (keys under ["storage"]).
+// SSE storage.updated event (keys under ["storage"]). Phones: summary tiles two to a row and the
+// per-camera table as one card per camera (Storage.module.css).
 import { apiRoutes, type Storage, type StorageDailyEntry } from "@doggodash/shared/api";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { apiRequest, errorMessage } from "../../api/client.js";
@@ -126,21 +127,27 @@ export function StoragePage() {
             </p>
           </>
         )}
-        <dl className={styles["facts"]}>
-          <dt>Retention</dt>
-          <dd>{s.retentionDays} days</dd>
-          <dt>Projected days left</dt>
-          <dd>
-            {s.projectedDaysLeft === null
-              ? "not enough data yet"
-              : `${Math.floor(s.projectedDaysLeft)} days`}
-          </dd>
-          <dt>Last retention run</dt>
-          <dd>
-            {s.lastRetentionRun
-              ? `${formatDateTime(s.lastRetentionRun.atMs)}: deleted ${s.lastRetentionRun.deletedSegments} segments, freed ${formatBytes(s.lastRetentionRun.freedBytes)}`
-              : "never"}
-          </dd>
+        <dl className={styles["tiles"]}>
+          <div className={styles["tile"]}>
+            <dt>Retention</dt>
+            <dd>{s.retentionDays} days</dd>
+          </div>
+          <div className={styles["tile"]}>
+            <dt>Projected days left</dt>
+            <dd>
+              {s.projectedDaysLeft === null
+                ? "not enough data yet"
+                : `${Math.floor(s.projectedDaysLeft)} days`}
+            </dd>
+          </div>
+          <div className={`${styles["tile"]} ${styles["tileWide"]}`}>
+            <dt>Last retention run</dt>
+            <dd>
+              {s.lastRetentionRun
+                ? `${formatDateTime(s.lastRetentionRun.atMs)}: deleted ${s.lastRetentionRun.deletedSegments} segments, freed ${formatBytes(s.lastRetentionRun.freedBytes)}`
+                : "never"}
+            </dd>
+          </div>
         </dl>
       </section>
 
@@ -158,10 +165,10 @@ export function StoragePage() {
           <tbody>
             {s.cameras.map((c) => (
               <tr key={c.cameraId}>
-                <td>{nameOf(c.cameraId)}</td>
-                <td>{formatBytes(c.bytes)}</td>
-                <td>{c.gbPerDay7d.toFixed(1)}</td>
-                <td>{formatDateTime(c.oldestMs)}</td>
+                <td className={styles["rowTitle"]}>{nameOf(c.cameraId)}</td>
+                <td data-label="Footage">{formatBytes(c.bytes)}</td>
+                <td data-label="GB/day (7 d)">{c.gbPerDay7d.toFixed(1)}</td>
+                <td data-label="Oldest">{formatDateTime(c.oldestMs)}</td>
               </tr>
             ))}
           </tbody>

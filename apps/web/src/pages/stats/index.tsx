@@ -1,7 +1,9 @@
 // Statistics (/stats): four tabs kept in the URL (?tab=activity|barks|places; overview is the
-// default). This module and everything it imports (ECharts, uPlot) load lazily from router.tsx,
-// so the live view's bundle does not grow.
-import { type ReactNode, useId } from "react";
+// default), switched with a scrollable SegmentedControl so they fit a phone. This module and
+// everything it imports (ECharts, uPlot) load lazily from router.tsx, so the live view's bundle
+// does not grow.
+import type { ReactNode } from "react";
+import { SegmentedControl } from "../../components/ui/index.js";
 import { ActivityTab } from "./Activity.js";
 import { BarksTab } from "./Barks.js";
 import { OverviewTab } from "./Overview.js";
@@ -26,9 +28,10 @@ const TAB_COMPONENTS: Readonly<Record<StatsTab, (props: StatsTabZoneProps) => Re
   places: PlacesTab,
 };
 
+const TAB_OPTIONS = STATS_TABS.map((t) => ({ value: t, label: STATS_TAB_LABELS[t] }));
+
 export function StatsPage({ search, onSearchChange }: StatsTabProps) {
   const tab = statsTab(search);
-  const tabsId = useId();
   const Tab = TAB_COMPONENTS[tab];
   // The range tabs wait for the stats zone so their first requests use the right day bounds.
   const zone = useStatsTimeZone();
@@ -36,25 +39,15 @@ export function StatsPage({ search, onSearchChange }: StatsTabProps) {
     <div className={styles["page"]}>
       <header className={styles["header"]}>
         <h1>Statistics</h1>
-        <div className={styles["tabs"]} role="tablist" aria-label="Statistics">
-          {STATS_TABS.map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              id={`${tabsId}-${t}`}
-              aria-selected={tab === t}
-              aria-controls={`${tabsId}-panel`}
-              onClick={() => {
-                if (t !== tab) onSearchChange(switchStatsTab(search, t));
-              }}
-            >
-              {STATS_TAB_LABELS[t]}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          className={styles["tabs"]}
+          label="Statistics view"
+          options={TAB_OPTIONS}
+          value={tab}
+          onChange={(t) => onSearchChange(switchStatsTab(search, t))}
+        />
       </header>
-      <div role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tab}`}>
+      <section aria-label={STATS_TAB_LABELS[tab]}>
         {zone === undefined && tab !== "overview" ? (
           <p className={styles["muted"]}>Loading…</p>
         ) : (
@@ -64,7 +57,7 @@ export function StatsPage({ search, onSearchChange }: StatsTabProps) {
             timeZone={zone ?? browserTimeZone()}
           />
         )}
-      </div>
+      </section>
     </div>
   );
 }

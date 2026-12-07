@@ -1,4 +1,7 @@
-/* Chart wrappers and CSP-safe tooltip content (tooltip.ts). */
+/*
+ * Chart wrappers and CSP-safe tooltip content (tooltip.ts). Charts always take their box's full
+ * width (390px phones included); heights come from the caller.
+ */
 .chart {
   position: relative;
   width: 100%;
@@ -13,6 +16,7 @@
 
 /* uPlot draws its own legend below the plot; keep it in the app's type and colours. */
 .uplot :global(.u-legend) {
+  max-width: 100%;
   font-size: 0.75rem;
   color: var(--text-muted);
 }
@@ -66,4 +70,18 @@
 .tooltipFooter {
   margin-top: 2px;
   color: var(--text-muted);
+}
+
+@media (max-width: 639.98px) {
+  /* Keep tooltips inside a phone screen with the page gutters. */
+  .tooltipBox {
+    max-width: min(280px, calc(100vw - 2 * var(--space-4)));
+  }
+
+  /* uPlot's legend is a table; let it wrap instead of widening the page. */
+  .uplot :global(.u-legend) :global(tr) {
+    display: inline-flex;
+    flex-wrap: wrap;
+    margin-right: var(--space-2);
+  }
 }

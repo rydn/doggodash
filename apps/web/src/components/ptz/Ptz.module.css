@@ -12,13 +12,15 @@
 .controls {
   display: flex;
   align-items: center;
-  gap: 16px;
+  justify-content: center;
+  gap: var(--space-5);
 }
 
+/* Large on phones (thumb-sized), the compact 160px pad in the desktop side column. */
 .pad {
   position: relative;
-  width: 160px;
-  height: 160px;
+  width: min(220px, 56vw);
+  height: min(220px, 56vw);
   flex: none;
   border-radius: 50%;
   background: radial-gradient(circle, var(--surface-2) 0%, var(--surface-1) 70%);
@@ -37,8 +39,8 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 56px;
-  height: 56px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 2px 8px rgb(0 0 0 / 40%);
@@ -48,14 +50,38 @@
 .zoom {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-3);
 }
 
 .zoom button {
-  width: 48px;
-  height: 48px;
-  font-size: 1.4rem;
+  width: var(--tap-lg);
+  height: var(--tap-lg);
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1.5rem;
   touch-action: none;
+}
+
+@media (min-width: 900px) {
+  .controls {
+    justify-content: flex-start;
+    gap: var(--space-4);
+  }
+
+  .pad {
+    width: 160px;
+    height: 160px;
+  }
+
+  .knob {
+    width: 56px;
+    height: 56px;
+  }
+
+  .zoom button {
+    width: 48px;
+    height: 48px;
+  }
 }
 
 .meta {
@@ -81,7 +107,11 @@
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-2);
+}
+
+.presets li button {
+  min-height: var(--tap);
 }
 
 .presets li {
@@ -107,4 +137,5 @@
 .save input {
   flex: 1;
   min-width: 0;
+  min-height: var(--tap);
 }

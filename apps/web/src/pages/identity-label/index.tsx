@@ -1,7 +1,9 @@
 // Crop labelling page (/identity/label): a grid of track crops labelled from the keyboard
 // (label-keys.ts): 1-9 a dog, 0 not our dog, u unsure, b bad crop, Shift+digit the whole track,
 // y/s/t/o posture, Backspace clear, z undo, Enter next page, ? help. Labels are optimistic and
-// roll back on error; held-out crops refuse every key.
+// roll back on error; held-out crops refuse every key. On phones the tiles are tap-to-select, the
+// identity buttons sit in a sticky bottom bar, and filters and the secondary actions (posture,
+// clear, paging) open in sheets.
 import {
   type Crop,
   type CropLabel,
@@ -9,6 +11,7 @@ import {
   type Dog,
   defaultIdentitySettings,
   type Lighting,
+  type Posture,
 } from "@doggodash/shared/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
@@ -16,6 +19,7 @@ import { ApiError, errorMessage } from "../../api/client.js";
 import { dogsById, dogsQuery, galleryQuery, keyedDogs } from "../../api/dogs.js";
 import { queryKeys } from "../../api/keys.js";
 import { camerasQuery } from "../../api/queries.js";
+import { Button, cx, IconButton, SegmentedControl, Sheet } from "../../components/ui/index.js";
 import { settingsQuery } from "../settings/index.js";
 import styles from "./IdentityLabel.module.css";
 import {
@@ -80,8 +84,29 @@ function isTyping(target: EventTarget | null): boolean {
     target.isContentEditable ||
     target.tagName === "INPUT" ||
     target.tagName === "SELECT" ||
-    target.tagName === "TEXTAREA"
+    target.tagName === "TEXTAREA" ||
+    // A segmented control's arrow keys move between its own segments.
+    target.closest('[role="radiogroup"]') !== null
   );
+}
+
+type PostureValue = Posture | "none";
+
+const POSTURE_OPTIONS: { value: PostureValue; label: string }[] = [
+  { value: "none", label: "None" },
+  ...POSTURE_BUTTONS.map((b) => ({ value: b.posture, label: b.text.replace(" posture", "") })),
+];
+
+/** How many filters differ from the defaults (the filter button's count). */
+function activeFilterCount(filters: CropFilters): number {
+  return [
+    filters.cameraId !== undefined,
+    filters.lighting !== undefined,
+    filters.fromDay !== undefined,
+    filters.toDay !== undefined,
+    filters.status !== DEFAULT_FILTERS.status,
+    filters.order !== DEFAULT_FILTERS.order,
+  ].filter(Boolean).length;
 }
 
 /** A short message for a failed label write. */
@@ -123,6 +148,8 @@ export function IdentityLabelPage() {
   const [showGuesses, setShowGuesses] = useState(true);
   const [wholeTrack, setWholeTrack] = useState(false);
   const [help, setHelp] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const gridRef = useRef<HTMLElement>(null);
   const tileRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -342,6 +369,8 @@ export function IdentityLabelPage() {
   const onKey = useRef<(e: KeyboardEvent) => void>(() => undefined);
   onKey.current = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+    // A sheet owns the keyboard while it is open.
+    if (filtersOpen || moreOpen) return;
     // Enter on a toolbar button presses that button.
     if (e.key === "Enter" && e.target instanceof HTMLButtonElement && !e.target.dataset["tile"]) {
       return;
@@ -378,95 +407,161 @@ export function IdentityLabelPage() {
     { cls: "not_ours", name: "Not our dog" },
   ];
 
+  const filterCount = activeFilterCount(filters);
+  const posture: PostureValue = focused?.label?.posture ?? "none";
+  const canLabel = focused !== undefined && !focused.heldOut;
+  const setPosture = (value: PostureValue) => {
+    if (value !== "none") run({ type: "posture", posture: value });
+    else if (focused?.label?.posture) run({ type: "posture", posture: focused.label.posture });
+  };
+  const firstPage = () => {
+    setCursor(undefined);
+    setSeq((s) => s + 1);
+  };
+  const secondary = (inSheet: boolean) => (
+    <>
+      <SegmentedControl
+        label="Posture"
+        options={POSTURE_OPTIONS.map((o) => ({ ...o, disabled: !canLabel }))}
+        value={posture}
+        onChange={setPosture}
+        block={inSheet}
+      />
+      <div className={styles["secondaryButtons"]}>
+        <Button onClick={() => run({ type: "clear" })} disabled={!focused?.label} block={inSheet}>
+          Clear label
+        </Button>
+        <Button onClick={() => nextPage(true)} disabled={!page.data?.nextCursor} block={inSheet}>
+          Skip page
+        </Button>
+        <Button onClick={firstPage} block={inSheet}>
+          First page
+        </Button>
+        {!inSheet && (
+          <Button variant="ghost" onClick={() => setHelp(true)}>
+            ? Keys
+          </Button>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <div className={styles["page"]}>
       <header className={styles["header"]}>
         <h1>Label crops</h1>
-        <span className={styles["muted"]}>Press ? for the keys.</span>
+        <span className={cx(styles["muted"], styles["desktopOnly"])}>Press ? for the keys.</span>
+        <div className={styles["headerTools"]}>
+          <label className={styles["check"]}>
+            <input
+              type="checkbox"
+              checked={showGuesses}
+              onChange={(e) => setShowGuesses(e.target.checked)}
+            />{" "}
+            Show guesses
+          </label>
+          <Button icon="filter" onClick={() => setFiltersOpen(true)}>
+            Filters{filterCount > 0 ? ` (${filterCount})` : ""}
+          </Button>
+        </div>
       </header>
 
-      <div className={styles["toolbar"]}>
-        <label>
-          Camera{" "}
-          <select
-            value={filters.cameraId ?? ""}
-            onChange={(e) => setFilter({ cameraId: e.target.value || undefined })}
-          >
-            <option value="">All cameras</option>
-            {(cameras.data ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Lighting{" "}
-          <select
-            value={filters.lighting ?? ""}
-            onChange={(e) => {
-              const v = e.target.value;
-              setFilter({ lighting: v === "day" || v === "ir" ? v : undefined });
-            }}
-          >
-            <option value="">Day and IR</option>
-            <option value="day">Day</option>
-            <option value="ir">IR (night)</option>
-          </select>
-        </label>
-        <label>
-          From{" "}
-          <input
-            type="date"
-            value={filters.fromDay ?? ""}
-            onChange={(e) => setFilter({ fromDay: e.target.value || undefined })}
-          />
-        </label>
-        <label>
-          To{" "}
-          <input
-            type="date"
-            value={filters.toDay ?? ""}
-            onChange={(e) => setFilter({ toDay: e.target.value || undefined })}
-          />
-        </label>
-        <label>
-          Show{" "}
-          <select
-            value={filters.status}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === "unlabelled" || v === "labelled" || v === "all") setFilter({ status: v });
-            }}
-          >
-            <option value="unlabelled">Unlabelled</option>
-            <option value="labelled">Labelled</option>
-            <option value="all">All (incl. held out)</option>
-          </select>
-        </label>
-        <label>
-          Order{" "}
-          <select
-            value={filters.order}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === "spread" || v === "uncertain" || v === "time") setFilter({ order: v });
-            }}
-          >
-            <option value="spread">Spread over tracks</option>
-            <option value="uncertain">Most uncertain first</option>
-            <option value="time">Newest first</option>
-          </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={showGuesses}
-            onChange={(e) => setShowGuesses(e.target.checked)}
-          />{" "}
-          Show guesses
-        </label>
-      </div>
+      <Sheet
+        open={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        title="Filters"
+        footer={
+          <div className={styles["sheetFooter"]}>
+            <Button
+              onClick={() => {
+                setFilters(DEFAULT_FILTERS);
+                setCursor(undefined);
+              }}
+              disabled={filterCount === 0}
+            >
+              Reset
+            </Button>
+            <Button variant="primary" onClick={() => setFiltersOpen(false)}>
+              Done
+            </Button>
+          </div>
+        }
+      >
+        <div className={styles["filters"]}>
+          <label>
+            Camera
+            <select
+              value={filters.cameraId ?? ""}
+              onChange={(e) => setFilter({ cameraId: e.target.value || undefined })}
+            >
+              <option value="">All cameras</option>
+              {(cameras.data ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Lighting
+            <select
+              value={filters.lighting ?? ""}
+              onChange={(e) => {
+                const v = e.target.value;
+                setFilter({ lighting: v === "day" || v === "ir" ? v : undefined });
+              }}
+            >
+              <option value="">Day and IR</option>
+              <option value="day">Day</option>
+              <option value="ir">IR (night)</option>
+            </select>
+          </label>
+          <label>
+            From
+            <input
+              type="date"
+              value={filters.fromDay ?? ""}
+              onChange={(e) => setFilter({ fromDay: e.target.value || undefined })}
+            />
+          </label>
+          <label>
+            To
+            <input
+              type="date"
+              value={filters.toDay ?? ""}
+              onChange={(e) => setFilter({ toDay: e.target.value || undefined })}
+            />
+          </label>
+          <label>
+            Show
+            <select
+              value={filters.status}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "unlabelled" || v === "labelled" || v === "all") setFilter({ status: v });
+              }}
+            >
+              <option value="unlabelled">Unlabelled</option>
+              <option value="labelled">Labelled</option>
+              <option value="all">All (incl. held out)</option>
+            </select>
+          </label>
+          <label>
+            Order
+            <select
+              value={filters.order}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "spread" || v === "uncertain" || v === "time") setFilter({ order: v });
+              }}
+            >
+              <option value="spread">Spread over tracks</option>
+              <option value="uncertain">Most uncertain first</option>
+              <option value="time">Newest first</option>
+            </select>
+          </label>
+        </div>
+      </Sheet>
 
       {dogs.isSuccess && keyed.length === 0 && (
         <p className={styles["muted"]}>
@@ -482,12 +577,12 @@ export function IdentityLabelPage() {
           return (
             <li key={String(row.cls)} style={dogStyle(row.color)}>
               <strong>{row.name}</strong>
-              <span>
+              <span className="num">
                 This session: {session.day} day, {session.ir} IR
               </span>
               {row.cls !== "not_ours" && (
                 <>
-                  <span>
+                  <span className="num">
                     Gallery day {total.day}/{minGallery}
                   </span>
                   <progress
@@ -495,7 +590,7 @@ export function IdentityLabelPage() {
                     max={1}
                     aria-label={`${row.name} day gallery`}
                   />
-                  <span>
+                  <span className="num">
                     Gallery IR {total.ir}/{minGallery}
                   </span>
                   <progress
@@ -509,10 +604,6 @@ export function IdentityLabelPage() {
           );
         })}
       </ul>
-
-      <p className={styles["toast"]} role="status" aria-live="polite">
-        {toast}
-      </p>
 
       {page.isError && (
         <p role="alert" className={styles["error"]}>
@@ -542,75 +633,71 @@ export function IdentityLabelPage() {
         ))}
       </section>
 
-      <div className={styles["actions"]}>
-        {keyed.map((dog, i) => (
-          <button
-            key={dog.id}
-            type="button"
-            style={dogStyle(dog.color)}
-            onClick={() => runIdentity({ identity: "dog", dogId: dog.id })}
-          >
-            {i + 1} {dog.name}
-          </button>
-        ))}
-        <button type="button" onClick={() => runIdentity({ identity: "not_ours", dogId: null })}>
-          0 Not our dog
-        </button>
-        <button type="button" onClick={() => runIdentity({ identity: "unsure", dogId: null })}>
-          u Unsure
-        </button>
-        <button type="button" onClick={() => runIdentity({ identity: "bad_crop", dogId: null })}>
-          b Bad crop
-        </button>
-        <button
-          type="button"
-          aria-pressed={wholeTrack}
-          onClick={() => setWholeTrack((w) => !w)}
-          title="The next dog / not-our-dog button labels every crop of the track (Shift+key)"
-        >
-          Whole track
-        </button>
-      </div>
-      <div className={styles["actions"]}>
-        {POSTURE_BUTTONS.map((b) => (
-          <button
-            key={b.key}
-            type="button"
-            onClick={() => run({ type: "posture", posture: b.posture })}
-          >
-            {b.key} {b.text}
-          </button>
-        ))}
-        <button type="button" onClick={() => run({ type: "clear" })}>
-          Clear label
-        </button>
-        <button type="button" onClick={() => run({ type: "undo" })} disabled={!undoStack.length}>
-          z Undo
-        </button>
-        <button type="button" onClick={() => nextPage(false)}>
-          Next page
-        </button>
-        <button type="button" onClick={() => nextPage(true)} disabled={!page.data?.nextCursor}>
-          Skip page
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setCursor(undefined);
-            setSeq((s) => s + 1);
-          }}
-        >
-          First page
-        </button>
-        <button type="button" onClick={() => setHelp(true)}>
-          ? Keys
-        </button>
-      </div>
-
-      {help && <HelpOverlay dogs={keyed} onClose={() => setHelp(false)} />}
       {dogList.length > 0 && keyed.length < dogList.filter((d) => !d.archived).length && (
         <p className={styles["muted"]}>Only the first nine dogs have a number key.</p>
       )}
+
+      <div className={styles["actionBar"]}>
+        <p className={styles["toast"]} role="status" aria-live="polite">
+          {toast}
+        </p>
+        <div className={styles["identityRow"]}>
+          {keyed.map((dog, i) => (
+            <Button
+              key={dog.id}
+              size="lg"
+              className={styles["dogButton"]}
+              style={dogStyle(dog.color)}
+              onClick={() => runIdentity({ identity: "dog", dogId: dog.id })}
+            >
+              <kbd className={styles["key"]}>{i + 1}</kbd> {dog.name}
+            </Button>
+          ))}
+          <Button size="lg" onClick={() => runIdentity({ identity: "not_ours", dogId: null })}>
+            <kbd className={styles["key"]}>0</kbd> Not our dog
+          </Button>
+          <Button size="lg" onClick={() => runIdentity({ identity: "unsure", dogId: null })}>
+            <kbd className={styles["key"]}>u</kbd> Unsure
+          </Button>
+          <Button size="lg" onClick={() => runIdentity({ identity: "bad_crop", dogId: null })}>
+            <kbd className={styles["key"]}>b</kbd> Bad crop
+          </Button>
+        </div>
+        <div className={styles["controlRow"]}>
+          <Button
+            variant="ghost"
+            aria-pressed={wholeTrack}
+            onClick={() => setWholeTrack((w) => !w)}
+            title="The next dog / not-our-dog button labels every crop of the track (Shift+key)"
+          >
+            Whole track
+          </Button>
+          <Button
+            variant="ghost"
+            icon="undo"
+            onClick={() => run({ type: "undo" })}
+            disabled={!undoStack.length}
+          >
+            <kbd className={styles["key"]}>z</kbd> Undo
+          </Button>
+          <Button variant="primary" onClick={() => nextPage(false)}>
+            Next page
+          </Button>
+          <IconButton
+            icon="more"
+            label="More actions"
+            className={styles["phoneOnly"]}
+            onClick={() => setMoreOpen(true)}
+          />
+          <div className={cx(styles["secondary"], styles["desktopOnly"])}>{secondary(false)}</div>
+        </div>
+      </div>
+
+      <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="More actions">
+        <div className={styles["sheetBody"]}>{secondary(true)}</div>
+      </Sheet>
+
+      {help && <HelpOverlay dogs={keyed} onClose={() => setHelp(false)} />}
     </div>
   );
 }

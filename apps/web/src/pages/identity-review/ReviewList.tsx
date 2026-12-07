@@ -1,11 +1,13 @@
 // The review list of one span: one row per dog-group track with its crops and truth buttons.
 // Keys: j/k rows, 1..9 dog, 0 not our dog, m mixed, x not a dog, u skip, Backspace clear. In a
-// held-out span the model's guess is never shown (blind review).
+// held-out span the model's guess is never shown (blind review). Each track is a card: a
+// horizontally scrolling crop strip and large truth buttons (a two-column grid on phones).
 import type { CameraSummary, Dog, ReviewItem, TrackCorrectionRequest } from "@doggodash/shared/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "../../api/client.js";
+import { Button, cx } from "../../components/ui/index.js";
 import { formatEventTime } from "../events/labels.js";
 import { formatDuration } from "../storage/format.js";
 import styles from "./IdentityReview.module.css";
@@ -59,6 +61,11 @@ export function ReviewList({
   const blind = first?.heldOut ?? false;
   const choices = keyDogs(dogs);
   const rowRefs = useRef(new Map<number, HTMLLIElement>());
+  const sectionRef = useRef<HTMLElement>(null);
+  // On a phone the list sits below the spans: bring it into view when a span is picked.
+  useEffect(() => {
+    sectionRef.current?.scrollIntoView?.({ block: "start" });
+  }, []);
 
   const write = (item: ReviewItem, correction: TrackCorrectionRequest | null) => {
     correct.mutate(
@@ -108,7 +115,7 @@ export function ReviewList({
   const cameraName = (id: string) => cameras.find((c) => c.id === id)?.name ?? id;
 
   return (
-    <section className={styles["panel"]} aria-label="Review tracks">
+    <section className={styles["panel"]} aria-label="Review tracks" ref={sectionRef}>
       <h2>Review tracks</h2>
       {blind && (
         <p className={styles["muted"]}>
@@ -120,11 +127,11 @@ export function ReviewList({
           {first.counts.labelled} of {first.counts.tracks} tracks labelled
         </p>
       )}
-      <p className={styles["help"]}>
+      <p className={cx(styles["help"], styles["desktopOnly"])}>
         <kbd>j</kbd>/<kbd>k</kbd> move, <kbd>1</kbd>-<kbd>9</kbd> dog, <kbd>0</kbd> not our dog,{" "}
         <kbd>m</kbd> mixed, <kbd>x</kbd> not a dog, <kbd>u</kbd> skip, <kbd>Backspace</kbd> clear
       </p>
-      <p className={styles["help"]} role="status" aria-live="polite">
+      <p className={styles["toast"]} role="status" aria-live="polite">
         {toast}
       </p>
       {review.isPending && <p className={styles["muted"]}>Loading tracks…</p>}
@@ -160,6 +167,7 @@ export function ReviewList({
                 to="/events"
                 search={{ track: item.trackId, ...(blind && { blind: true as const }) }}
                 aria-label={`Play clip of track ${item.trackId}`}
+                className={styles["play"]}
               >
                 Play clip
               </Link>
@@ -191,56 +199,57 @@ export function ReviewList({
             </div>
             <fieldset className={styles["truth"]} aria-label="Truth">
               {choices.slice(0, 9).map((d, n) => (
-                <button
+                <Button
                   key={d.id}
-                  type="button"
+                  className={styles["truthButton"]}
                   aria-pressed={sameTruth(item, { kind: "dog", dogId: d.id })}
                   onClick={() => write(item, { kind: "dog", dogId: d.id })}
                 >
                   <i className={styles["dot"]} style={{ background: d.color }} /> {d.name}{" "}
                   <kbd>{n + 1}</kbd>
-                </button>
+                </Button>
               ))}
-              <button
-                type="button"
+              <Button
+                className={styles["truthButton"]}
                 aria-pressed={sameTruth(item, { kind: "not_ours" })}
                 onClick={() => write(item, { kind: "not_ours" })}
               >
                 Not our dog <kbd>0</kbd>
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                className={styles["truthButton"]}
                 aria-pressed={sameTruth(item, { kind: "mixed" })}
                 onClick={() => write(item, { kind: "mixed" })}
               >
                 Mixed <kbd>m</kbd>
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                className={styles["truthButton"]}
                 aria-pressed={sameTruth(item, { kind: "not_a_dog" })}
                 onClick={() => write(item, { kind: "not_a_dog" })}
               >
                 Not a dog <kbd>x</kbd>
-              </button>
-              <button type="button" onClick={() => move(1)}>
+              </Button>
+              <Button variant="ghost" className={styles["truthButton"]} onClick={() => move(1)}>
                 Skip <kbd>u</kbd>
-              </button>
-              <button type="button" disabled={!item.truth} onClick={() => write(item, null)}>
+              </Button>
+              <Button
+                variant="ghost"
+                className={styles["truthButton"]}
+                disabled={!item.truth}
+                onClick={() => write(item, null)}
+              >
                 Clear
-              </button>
+              </Button>
             </fieldset>
           </li>
         ))}
       </ul>
       {review.hasNextPage && (
         <div className={styles["more"]}>
-          <button
-            type="button"
-            onClick={() => void review.fetchNextPage()}
-            disabled={review.isFetchingNextPage}
-          >
+          <Button onClick={() => void review.fetchNextPage()} disabled={review.isFetchingNextPage}>
             {review.isFetchingNextPage ? "Loading…" : "Load more"}
-          </button>
+          </Button>
         </div>
       )}
       {review.isFetchNextPageError && (

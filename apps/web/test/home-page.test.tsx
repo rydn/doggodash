@@ -1,0 +1,287 @@
+// Home dashboard (docs/ui-design.md 3): renders the now strip, cameras, today and the live
+// feed; SSE events refetch the feed; the filter lives in ?feed=; rows link to their event.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sseStatus, useServerEvents } from "../src/api/events.js";
+import { queryKeys } from "../src/api/keys.js";
+import type { LivePlayerProps } from "../src/components/live/LivePlayer.js";
+import { clearToasts } from "../src/components/ui/index.js";
+import { parseHomeSearch } from "../src/pages/home/home-search.js";
+import { HomePage } from "../src/pages/home/index.js";
+import { fetchStub } from "./fixtures.js";
+import {
+  HOME_NOW,
+  HOME_TRACKS,
+  HOUR,
+  homeEpisode,
+  homeRoutes,
+  homeTrack,
+  MIN,
+} from "./home-fixtures.js";
+import { spanFixture } from "./identity-fixtures.js";
+import { labelSpanFixture } from "./label-fixtures.js";
+
+// No WebSockets in unit tests: the live player is a marker.
+vi.mock("../src/components/live/LivePlayer.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/components/live/LivePlayer.js")>();
+  return {
+    ...actual,
+    LivePlayer: (props: LivePlayerProps) => (
+      <div data-testid="player" data-camera={props.cameraId} />
+    ),
+  };
+});
+
+window.scrollTo = () => undefined;
+
+class FakeEventSource {
+  static last: FakeEventSource | undefined;
+  onmessage: ((ev: MessageEvent<string>) => void) | null = null;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readonly url: string;
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.last = this;
+  }
+  close() {}
+  emit(data: unknown) {
+    this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(data) }));
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(HOME_NOW);
+});
+
+afterEach(() => {
+  cleanup();
+  clearToasts();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  sseStatus.set("connecting");
+});
+
+type Routes = ReturnType<typeof homeRoutes>;
+
+async function renderHome(routes: Routes = homeRoutes(), path = "/") {
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const stub = fetchStub(routes);
+  vi.stubGlobal("fetch", stub.fetch);
+  const rootRoute = createRootRoute({
+    component: function Root() {
+      useServerEvents(true);
+      return <Outlet />;
+    },
+  });
+  const home = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    validateSearch: parseHomeSearch,
+    component: function HomeRoute() {
+      const search = home.useSearch();
+      const navigate = home.useNavigate();
+      return (
+        <HomePage search={search} onSearchChange={(next) => void navigate({ search: next })} />
+      );
+    },
+  });
+  const stubPage = (p: string) =>
+    createRoute({ getParentRoute: () => rootRoute, path: p, component: () => <h1>{p}</h1> });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([
+      home,
+      ...[
+        "/events",
+        "/timeline/$cameraId",
+        "/camera/$cameraId",
+        "/health",
+        "/dogs/tag",
+        "/barks/review",
+        "/stats",
+        "/live",
+      ].map(stubPage),
+    ]),
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router as never} />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("region", { name: "Live activity" }, { timeout: 3000 });
+  return { calls: stub.calls, router, client };
+}
+
+const feed = () => screen.getByRole("region", { name: "Live activity" });
+const rowLink = (title: string) => within(feed()).getByText(title).closest("a");
+
+describe("HomePage", () => {
+  it("shows the now strip, the cameras, today and the feed", async () => {
+    await renderHome();
+    expect(await within(feed()).findByText("Dog A on Garden")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Good afternoon");
+    expect(screen.getByText(/cameras online/).textContent).toContain("1/2");
+    expect(screen.getAllByTestId("player").map((p) => p.dataset["camera"])).toEqual([
+      "garden",
+      "hall",
+    ]);
+    // Grouped by time; the hall's duplicate bark episode is not shown.
+    const groups = within(feed())
+      .getAllByRole("heading", { level: 3 })
+      .map((h) => h.textContent);
+    expect(groups).toEqual(["Now", "Last hour", "Earlier today"]);
+    expect(within(feed()).getAllByText("Bark on Garden")).toHaveLength(1);
+    expect(within(feed()).getByText("6 barks")).toBeTruthy();
+    expect(within(feed()).getByText("live")).toBeTruthy();
+    // Today at a glance.
+    const today = screen.getByRole("region", { name: "Today" });
+    expect(await within(today).findByText("Dog A")).toBeTruthy();
+    expect(within(today).getByText("Barking")).toBeTruthy();
+    expect(
+      await within(today).findByRole("img", { name: /Dog activity today by hour/ }),
+    ).toBeTruthy();
+  });
+
+  it("links every row to the event behind it", async () => {
+    await renderHome();
+    await within(feed()).findByText("Dog A on Garden");
+    expect(rowLink("Dog A on Garden")?.getAttribute("href")).toBe("/events?track=11");
+    expect(rowLink("Bark on Garden")?.getAttribute("href")).toBe("/events?tab=barks&episode=21");
+    expect(rowLink("Long barking on Garden")?.getAttribute("href")).toBe(
+      `/timeline/garden?t=${HOME_NOW - 30 * MIN}`,
+    );
+    expect(rowLink("Disk almost full")?.getAttribute("href")).toBe("/health");
+    expect(within(feed()).getByRole("link", { name: "See all events" }).getAttribute("href")).toBe(
+      "/events",
+    );
+    expect(screen.getByRole("link", { name: /Tag .*dog track/ }).getAttribute("href")).toBe(
+      "/dogs/tag",
+    );
+    expect(screen.getByRole("link", { name: /Review .*bark/ }).getAttribute("href")).toBe(
+      "/barks/review",
+    );
+  });
+
+  it("shows a held-out bark episode blind: no kind, colour, count or drawer link", async () => {
+    const howl = homeEpisode(21, 10 * MIN, { kind: "howl", barkCount: 6 });
+    const span = labelSpanFixture({
+      cameraId: "garden",
+      startMs: howl.startMs - HOUR,
+      endMs: howl.startMs + HOUR,
+      heldOut: true,
+    });
+    await renderHome(
+      homeRoutes({
+        "GET /api/audio/episodes": { body: { items: [howl], nextCursor: null } },
+        "GET /api/audio/label-spans": { body: [span] },
+      }),
+    );
+    const title = await within(feed()).findByText("Bark (blind review) on Garden");
+    // Let the spans settle: the title must never turn into the detected kind.
+    await waitFor(() => expect(within(feed()).queryByText(/Howl/)).toBeNull());
+    expect(within(feed()).queryByText("6 barks")).toBeNull();
+    const row = title.closest("li");
+    expect(row?.querySelector("a")).toBeNull();
+    expect(row?.querySelector("[style*='color']")).toBeNull();
+  });
+
+  it("keeps the kind, count and link of a bark outside held-out spans", async () => {
+    const howl = homeEpisode(21, 10 * MIN, { kind: "howl", barkCount: 6 });
+    await renderHome(
+      homeRoutes({ "GET /api/audio/episodes": { body: { items: [howl], nextCursor: null } } }),
+    );
+    expect(await within(feed()).findByText("Howl on Garden")).toBeTruthy();
+    expect(within(feed()).getByText("6 barks")).toBeTruthy();
+    expect(rowLink("Howl on Garden")?.getAttribute("href")).toBe("/events?tab=barks&episode=21");
+  });
+
+  it("keeps the filter in ?feed= and shows only that kind", async () => {
+    const { router } = await renderHome();
+    await within(feed()).findByText("Dog A on Garden");
+    fireEvent.click(within(feed()).getByRole("button", { name: "Barks" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ feed: "barks" }));
+    expect(within(feed()).queryByText("Dog A on Garden")).toBeNull();
+    expect(within(feed()).getByText("Bark on Garden")).toBeTruthy();
+    fireEvent.click(within(feed()).getByRole("button", { name: "People" }));
+    await waitFor(() => expect(within(feed()).getByText("Person on Garden")).toBeTruthy());
+    expect(within(feed()).queryByText("Bark on Garden")).toBeNull();
+  });
+
+  it("starts from the filter in the URL and says when nothing matches", async () => {
+    await renderHome(homeRoutes({ "GET /api/notifications": { body: [] } }), "/?feed=alerts");
+    expect(await within(feed()).findByText("No recent alerts")).toBeTruthy();
+  });
+
+  it("refetches the feed on an SSE track event and marks the new row", async () => {
+    const routes = homeRoutes();
+    const { calls } = await renderHome(routes);
+    await within(feed()).findByText("Dog A on Garden");
+    const trackCalls = () => calls.filter((c) => c.url.startsWith("/api/analytics/tracks")).length;
+    const before = trackCalls();
+    const fresh = homeTrack(40, 0, {
+      cameraId: "hall",
+      endMs: null,
+      identity: { status: "dog", dogId: 2, corrected: false },
+    });
+    routes["GET /api/analytics/tracks"] = {
+      body: { tracks: [fresh, ...HOME_TRACKS], nextCursor: null },
+    };
+    act(() => {
+      FakeEventSource.last?.onopen?.();
+      FakeEventSource.last?.emit({
+        type: "track.started",
+        cameraId: "hall",
+        trackId: 40,
+        class: "dog",
+        startMs: HOME_NOW,
+      });
+    });
+    expect(await within(feed()).findByText("Dog B on Hall")).toBeTruthy();
+    expect(trackCalls()).toBeGreaterThan(before);
+    expect(rowLink("Dog B on Hall")?.closest("li")?.className).toMatch(/rowNew/);
+  });
+
+  it("polls every minute only while SSE is down", async () => {
+    const { client } = await renderHome();
+    await within(feed()).findByText("Dog A on Garden");
+    const interval = () => {
+      const query = client
+        .getQueryCache()
+        .findAll({ queryKey: queryKeys.analytics.tracks() })
+        .find((q) => JSON.stringify(q.queryKey).includes('"feed"'));
+      return query?.observers[0]?.options.refetchInterval;
+    };
+    expect(interval()).toBe(60_000);
+    act(() => FakeEventSource.last?.onopen?.());
+    await waitFor(() => expect(interval()).toBe(false));
+    act(() => FakeEventSource.last?.onerror?.());
+    await waitFor(() => expect(interval()).toBe(60_000));
+    expect(screen.getByText("Offline, refreshing every minute")).toBeTruthy();
+  });
+
+  it("hides the identity guess of a held-out track", async () => {
+    const span = spanFixture({
+      id: 3,
+      cameraId: null,
+      startMs: HOME_NOW - HOUR,
+      endMs: HOME_NOW + HOUR,
+      heldOut: true,
+    });
+    await renderHome(homeRoutes({ "GET /api/identity/spans": { body: [span] } }));
+    expect(await within(feed()).findByText("Dog on Garden")).toBeTruthy();
+    expect(within(feed()).queryByText("Dog A on Garden")).toBeNull();
+    expect(feed().querySelector("[data-identity-chip]")).toBeNull();
+  });
+});

@@ -1,5 +1,7 @@
 // Settings: retention and free-space thresholds, notification toggles with a test button,
-// analytics (detection, event retention), change password and log out.
+// analytics (detection, event retention), change password and log out. Mobile first: one column
+// of section cards with 44px controls and a sticky Save bar above the tab bar; from 640px each
+// field is a label/control row.
 import {
   apiRoutes,
   PASSWORD_MAX_LENGTH,
@@ -129,88 +131,111 @@ function SettingsForm({ current }: { current: Settings }) {
   });
 
   return (
-    <form className={common["card"]} onSubmit={onSubmit} aria-label="Recording settings">
-      <h2>Recordings</h2>
-      <div className={styles["fields"]}>
-        <label>
-          Keep footage for (days)
-          <input type="number" min={1} max={365} step={1} required {...number("retentionDays")} />
-        </label>
-        <label>
-          Keep at least this much free (GiB)
-          <input type="number" min={0} step="any" required {...number("minFreeGib")} />
-        </label>
-        <label>
-          Keep at least this share free (%)
-          <input type="number" min={0} max={90} step="any" required {...number("minFreePercent")} />
-        </label>
-      </div>
-      <p className={common["muted"]}>
-        The oldest footage is deleted early when free space falls below the larger of the two
-        limits.
-      </p>
-
-      <h2>Notifications</h2>
-      <div className={styles["checks"]}>
-        {(Object.keys(NOTIFY_LABELS) as (keyof Settings["notify"])[]).map((key) => (
-          <label key={key}>
-            <input
-              type="checkbox"
-              checked={draft.notify[key]}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                setDraft((d) => ({ ...d, notify: { ...d.notify, [key]: checked } }));
-              }}
-            />{" "}
-            {NOTIFY_LABELS[key]}
+    <form className={styles["form"]} onSubmit={onSubmit} aria-label="Settings">
+      <section className={common["card"]} aria-label="Recordings">
+        <h2>Recordings</h2>
+        <div className={styles["fields"]}>
+          <label>
+            Keep footage for (days)
+            <input type="number" min={1} max={365} step={1} required {...number("retentionDays")} />
           </label>
-        ))}
-      </div>
+          <label>
+            Keep at least this much free (GiB)
+            <input type="number" min={0} step="any" required {...number("minFreeGib")} />
+          </label>
+          <label>
+            Keep at least this share free (%)
+            <input
+              type="number"
+              min={0}
+              max={90}
+              step="any"
+              required
+              {...number("minFreePercent")}
+            />
+          </label>
+        </div>
+        <p className={common["muted"]}>
+          The oldest footage is deleted early when free space falls below the larger of the two
+          limits.
+        </p>
+      </section>
 
-      <AnalyticsFields
-        value={draft.analytics}
-        onChange={(analytics) => setDraft((d) => ({ ...d, analytics }))}
-      />
-      <IdentityFields
-        value={draft.analytics.identity}
-        onChange={(identity) =>
-          setDraft((d) => ({ ...d, analytics: { ...d.analytics, identity } }))
-        }
-      />
-      <StatsFields value={draft.stats} onChange={(stats) => setDraft((d) => ({ ...d, stats }))} />
-      {problem && (
-        <p role="alert" className={common["error"]}>
-          {problem}
-        </p>
-      )}
+      <section className={common["card"]} aria-label="Notifications">
+        <h2>Notifications</h2>
+        <div className={styles["checks"]}>
+          {(Object.keys(NOTIFY_LABELS) as (keyof Settings["notify"])[]).map((key) => (
+            <label key={key}>
+              <input
+                type="checkbox"
+                checked={draft.notify[key]}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setDraft((d) => ({ ...d, notify: { ...d.notify, [key]: checked } }));
+                }}
+              />{" "}
+              {NOTIFY_LABELS[key]}
+            </label>
+          ))}
+        </div>
+        <div className={styles["actions"]}>
+          <button type="button" onClick={() => test.mutate()} disabled={test.isPending}>
+            Send test notification
+          </button>
+          {test.isSuccess && <span className={common["muted"]}>Test notification sent.</span>}
+        </div>
+        {test.isError && (
+          <p role="alert" className={common["error"]}>
+            Test notification failed: {errorMessage(test.error)}
+          </p>
+        )}
+      </section>
 
-      <div className={styles["actions"]}>
-        <button
-          type="submit"
-          className="primary"
-          disabled={!patch || problem !== null || save.isPending}
-        >
-          Save
-        </button>
-        <button type="button" disabled={!patch} onClick={() => setDraft(current)}>
-          Reset
-        </button>
-        <button type="button" onClick={() => test.mutate()} disabled={test.isPending}>
-          Send test notification
-        </button>
-        {save.isSuccess && !patch && <span className={common["muted"]}>Saved.</span>}
-        {test.isSuccess && <span className={common["muted"]}>Test notification sent.</span>}
+      <section className={common["card"]} aria-label="Analytics settings">
+        <AnalyticsFields
+          value={draft.analytics}
+          onChange={(analytics) => setDraft((d) => ({ ...d, analytics }))}
+        />
+      </section>
+      <section className={common["card"]} aria-label="Dog identity settings">
+        <IdentityFields
+          value={draft.analytics.identity}
+          onChange={(identity) =>
+            setDraft((d) => ({ ...d, analytics: { ...d.analytics, identity } }))
+          }
+        />
+      </section>
+      <section className={common["card"]} aria-label="Statistics settings">
+        <StatsFields value={draft.stats} onChange={(stats) => setDraft((d) => ({ ...d, stats }))} />
+      </section>
+
+      <div className={styles["saveBar"]}>
+        {problem && (
+          <p role="alert" className={common["error"]}>
+            {problem}
+          </p>
+        )}
+        {save.isError && (
+          <p role="alert" className={common["error"]}>
+            Could not save: {errorMessage(save.error)}
+          </p>
+        )}
+        <div className={styles["saveActions"]}>
+          <span className={common["muted"]}>
+            {patch ? "Unsaved changes" : save.isSuccess ? "Saved." : "No changes"}
+          </span>
+          <button type="button" disabled={!patch} onClick={() => setDraft(current)}>
+            Reset
+          </button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={!patch || problem !== null || save.isPending}
+          >
+            Save
+          </button>
+        </div>
       </div>
-      {save.isError && (
-        <p role="alert" className={common["error"]}>
-          Could not save: {errorMessage(save.error)}
-        </p>
-      )}
-      {test.isError && (
-        <p role="alert" className={common["error"]}>
-          Test notification failed: {errorMessage(test.error)}
-        </p>
-      )}
     </form>
   );
 }

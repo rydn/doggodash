@@ -15,13 +15,14 @@ import {
 } from "@doggodash/shared/api";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { cameraQuery, poseLogQuery, ptzStateQuery } from "../../api/queries.js";
 import { LivePlayer } from "../../components/live/LivePlayer.js";
 import { TalkButton } from "../../components/live/TalkButton.js";
 import { PtzPanel } from "../../components/ptz/PtzPanel.js";
 import { StatusBadge } from "../../components/StatusBadge.js";
+import { Icon, IconButton, useToast } from "../../components/ui/index.js";
 import {
   BARK_KIND_NAMES,
   ClassChecks,
@@ -34,13 +35,17 @@ import { ZoneEditor } from "./ZoneEditor.js";
 
 type Tab = "live" | "analytics";
 
+function canFullscreen(): boolean {
+  return typeof document !== "undefined" && document.fullscreenEnabled === true;
+}
+
 /**
  * One camera: main stream with audio, PTZ, presets, push-to-talk and the recent pose log; the
- * Analytics tab holds the zone editor and the camera's detection settings.
+ * Analytics tab holds the zone editor and the camera's detection settings. On phones the player
+ * runs full bleed with a row of 44px mute and full-screen buttons, and PTZ and talk follow it.
  */
 export function CameraPage({ cameraId }: { cameraId: string }) {
   const camera = useQuery(cameraQuery(cameraId));
-  const [muted, setMuted] = useState(true);
   const [tab, setTab] = useState<Tab>("live");
   const tabsId = useId();
 
@@ -61,7 +66,8 @@ export function CameraPage({ cameraId }: { cameraId: string }) {
           <h1>{cam.name}</h1>
           <StatusBadge camera={cam} />
           <span className={styles["spacer"]} />
-          <Link to="/timeline/$cameraId" params={{ cameraId }}>
+          <Link to="/timeline/$cameraId" params={{ cameraId }} className={styles["linkButton"]}>
+            <Icon name="clock" size={18} />
             Recordings
           </Link>
         </header>
@@ -89,18 +95,14 @@ export function CameraPage({ cameraId }: { cameraId: string }) {
               className={styles["panel"]}
             >
               {tab === "live" ? (
-                <>
-                  <LivePlayer cameraId={cameraId} kind="main" muted={muted} />
-                  <div className={styles["videoBar"]}>
-                    <button type="button" onClick={() => setMuted((m) => !m)} aria-pressed={!muted}>
-                      {muted ? "Unmute" : "Mute"}
-                    </button>
-                  </div>
-                </>
+                <LiveView cameraId={cameraId} />
               ) : (
                 <>
                   <section aria-label="Zones">
                     <h2 className={styles["sectionTitle"]}>Zones</h2>
+                    <p className={styles["smallScreenNote"]}>
+                      Edit zones on a larger screen for precise outlines.
+                    </p>
                     <ZoneEditor camera={cam} />
                   </section>
                   <DetectionForm cameraId={cameraId} />
@@ -123,6 +125,57 @@ export function CameraPage({ cameraId }: { cameraId: string }) {
         {cam.ptz.available && <PoseLog cameraId={cameraId} />}
       </aside>
     </div>
+  );
+}
+
+/** The main stream with its control row: mute (sound) and full screen. */
+function LiveView({ cameraId }: { cameraId: string }) {
+  const stage = useRef<HTMLDivElement>(null);
+  const [muted, setMuted] = useState(true);
+  const [hasAudio, setHasAudio] = useState(true);
+  const toast = useToast();
+
+  const fullscreen = () => {
+    const el = stage.current;
+    if (!el) return;
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void el.requestFullscreen().catch(() => undefined);
+  };
+
+  return (
+    <>
+      <div ref={stage} className={styles["stage"]}>
+        <LivePlayer
+          cameraId={cameraId}
+          kind="main"
+          muted={muted}
+          onAudioAvailable={setHasAudio}
+          onUnmuteRefused={() => {
+            setMuted(true);
+            toast.show({ message: "Tap again to play sound" });
+          }}
+        />
+      </div>
+      <div className={styles["videoBar"]}>
+        <IconButton
+          icon={muted ? "volume-off" : "volume"}
+          label={muted ? "Unmute" : "Mute"}
+          pressed={!muted}
+          variant="secondary"
+          disabled={!hasAudio}
+          {...(hasAudio ? {} : { title: "No audio from this camera" })}
+          onClick={() => setMuted((m) => !m)}
+        />
+        {canFullscreen() && (
+          <IconButton
+            icon="fullscreen"
+            label="Full screen"
+            variant="secondary"
+            onClick={fullscreen}
+          />
+        )}
+      </div>
+    </>
   );
 }
 

@@ -8,6 +8,7 @@ import { useCallback, useMemo } from "react";
 import { errorMessage } from "../../api/client.js";
 import { dogsQuery, keyedDogs } from "../../api/dogs.js";
 import { camerasQuery } from "../../api/queries.js";
+import { useChartHeight } from "../../components/charts/chart-height.js";
 import { useChartTokens } from "../../components/charts/chart-theme.js";
 import { EChart } from "../../components/charts/EChart.js";
 import { UPlotChart } from "../../components/charts/UPlotChart.js";
@@ -32,6 +33,8 @@ import { patchStatsSearch, type StatsTabZoneProps, statsRange } from "./stats-se
 import { localDayIn } from "./stats-time.js";
 
 export function ActivityTab({ search, onSearchChange, timeZone }: StatsTabZoneProps) {
+  const lineHeight = useChartHeight(280);
+  const polarHeight = useChartHeight(300);
   const tokens = useChartTokens();
   const dogs = useQuery(dogsQuery());
   const cameras = useQuery(camerasQuery());
@@ -180,7 +183,7 @@ export function ActivityTab({ search, onSearchChange, timeZone }: StatsTabZonePr
             <UPlotChart
               data={data}
               opts={opts}
-              height={280}
+              height={lineHeight}
               ariaLabel={`Visible, resting and active minutes from ${from} to ${to}`}
               onCursorClick={onCursorClick}
             />
@@ -206,7 +209,7 @@ export function ActivityTab({ search, onSearchChange, timeZone }: StatsTabZonePr
         <div className={styles["chartBox"]}>
           <EChart
             option={polar}
-            height={300}
+            height={polarHeight}
             ariaLabel={`Active time by hour of day from ${from} to ${to}`}
             onPointClick={onHourClick}
           />

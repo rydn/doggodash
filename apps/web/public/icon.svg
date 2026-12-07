@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>DoggoDash</title>
+  <rect width="512" height="512" rx="112" fill="#0f1115"/>
+  <g fill="#5b9dff">
+    <ellipse cx="144" cy="230" rx="38" ry="48"/>
+    <ellipse cx="212" cy="142" rx="38" ry="50"/>
+    <ellipse cx="300" cy="142" rx="38" ry="50"/>
+    <ellipse cx="368" cy="230" rx="38" ry="48"/>
+    <path d="M256 262c-58 0-118 70-118 120 0 34 25 52 56 52 24 0 40-14 62-14s38 14 62 14c31 0 56-18 56-52 0-50-60-120-118-120z"/>
+  </g>
+</svg>

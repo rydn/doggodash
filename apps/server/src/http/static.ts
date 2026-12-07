@@ -24,6 +24,13 @@ export async function registerStatic(
   const hasBuild = webRoot !== null && index !== null && existsSync(index);
   if (hasBuild) {
     await app.register(fastifyStatic, { root: webRoot, prefix: "/", wildcard: true, index: false });
+    // With index:false the wildcard answers "/" (the directory) with 403 before the fallback
+    // below runs, so the root page gets its own route.
+    app.get("/", (_request: FastifyRequest, reply: FastifyReply) =>
+      reply
+        .header("cache-control", "no-cache")
+        .sendFile("index.html", webRoot, { cacheControl: false }),
+    );
   } else {
     await app.register(fastifyStatic, { root: fallbackRoot, serve: false });
   }
@@ -35,7 +42,9 @@ export async function registerStatic(
       !isApiPath(request.url) &&
       (request.headers.accept ?? "").includes("text/html");
     if (wantsPage && webRoot) {
-      return reply.header("cache-control", "no-cache").sendFile("index.html", webRoot);
+      return reply
+        .header("cache-control", "no-cache")
+        .sendFile("index.html", webRoot, { cacheControl: false });
     }
     return sendError(reply, 404, "not_found", "not found");
   });

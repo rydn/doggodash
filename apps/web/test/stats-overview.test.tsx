@@ -344,13 +344,32 @@ describe("Activity tab without the stats zone", () => {
   });
 });
 
+describe("Places tab on a phone", () => {
+  it("keeps the range fields in a Filters sheet that edits the search", async () => {
+    const calls = stubApi(api());
+    renderStats({ tab: "places", from: "2026-11-24", to: "2026-11-24" });
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    fireEvent.change(within(sheet).getByLabelText("Period"), { target: { value: "night" } });
+    await waitFor(() =>
+      expect(calls.some((u) => u.searchParams.get("period") === "night")).toBe(true),
+    );
+    expect((within(sheet).getByLabelText("Period") as HTMLSelectElement).value).toBe("night");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+  });
+});
+
 describe("page frame", () => {
   it("switches tabs through the search", async () => {
     stubApi(api());
     renderStats();
     await screen.findByRole("article", { name: "Dog A" });
-    fireEvent.click(screen.getByRole("tab", { name: "Barks" }));
-    expect(screen.getByRole("tab", { name: "Barks" }).getAttribute("aria-selected")).toBe("true");
+    const views = screen.getByRole("radiogroup", { name: "Statistics view" });
+    fireEvent.click(within(views).getByRole("radio", { name: "Barks" }));
+    expect(within(views).getByRole("radio", { name: "Barks" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
   });
 
   it("registers the /stats route", () => {
