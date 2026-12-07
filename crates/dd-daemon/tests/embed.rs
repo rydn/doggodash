@@ -1,5 +1,6 @@
-//! Identity embeddings end to end without a server: lavfi scenes of coloured boxes, a
-//! `FakeDetector` finding them by colour, the fake embedder on the `dd-embed` thread.
+//! Identity embeddings, behaviour samples and poses end to end without a server: lavfi scenes of
+//! coloured boxes, a `FakeDetector` finding them by colour, the fake embedder (and fake pose) on
+//! the `dd-embed` thread.
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -7,20 +8,21 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dd_daemon::config::{EmbedderDaemonConfig, EmbedderKind};
+use dd_daemon::config::{EmbedderDaemonConfig, EmbedderKind, PoseKind};
 use dd_daemon::embed::{EmbedMonitor, EmbedPipeline, Loaded, load_embedder};
 use dd_daemon::health::HealthState;
 use dd_daemon::pipeline::{InputFactory, Outbox, Pipeline, PipelineOptions};
 use dd_daemon::protocol::{
-    ActiveEp, AudioSettings, CameraConfig, CameraPose, ConfigUpdate, CoremlState, DaemonMessage,
-    DetectionSettings, EmbedSettings, EmbedSource, EmbedState, EpStatus, Lighting, SpoolHealth,
-    TrackClass, TrackEmbedding,
+    ActiveEp, AudioSettings, BehaviourSettings, CameraConfig, CameraPose, ConfigUpdate,
+    CoremlState, DaemonMessage, DetectionSettings, EmbedPurpose, EmbedSettings, EmbedSource,
+    EmbedState, EpStatus, Lighting, POSE_KEYPOINTS, PoseState, SpoolHealth, TrackClass,
+    TrackEmbedding,
 };
 use dd_daemon::server::HubIn;
 use dd_ingest::{HwAccel, Input, ffmpeg_command, main_canvas_command};
 use dd_vision::classes::ObjectClass;
 use dd_vision::embed::{
-    EMBED_DIM, EmbedError, Embedder, EmbedderInfo, FakeEmbedder, decode_vector,
+    EMBED_DIM, EmbedError, Embedder, EmbedderInfo, FakeEmbedder, FakePose, decode_vector,
 };
 use dd_vision::fake::FakeDetector;
 use tokio::sync::mpsc;
@@ -53,15 +55,24 @@ fn settings(embed: EmbedSettings, tile_fps: f32) -> DetectionSettings {
         crop_fps: 5.0,
         audio: AudioSettings::default(),
         embed,
+        // Off unless a test samples behaviour (behaviour_samples_slow_dogs_with_poses).
+        behaviour: BehaviourSettings {
+            sample_hz: 0.0,
+            ..BehaviourSettings::default()
+        },
         spool_max_mb: 256,
         spool_max_age_days: 7,
     }
 }
 
 fn config(embed: EmbedSettings, main: bool) -> ConfigUpdate {
+    config_with(settings(embed, 1.0), main)
+}
+
+fn config_with(settings: DetectionSettings, main: bool) -> ConfigUpdate {
     ConfigUpdate {
         rev: 1,
-        settings: settings(embed, 1.0),
+        settings,
         zones: vec![],
         cameras: vec![CameraConfig {
             camera_id: "garden".into(),
@@ -147,6 +158,27 @@ fn run(
     crop_dir: &Path,
     secs: u64,
 ) -> Run {
+    run_loaded(
+        graph,
+        detector,
+        Loaded::new(embedder),
+        config(embed, main),
+        main,
+        crop_dir,
+        secs,
+    )
+}
+
+/// [`run`] with a whole `Loaded` (pose included) and runtime config.
+fn run_loaded(
+    graph: &str,
+    detector: FakeDetector,
+    loaded: Loaded,
+    runtime: ConfigUpdate,
+    main: bool,
+    crop_dir: &Path,
+    secs: u64,
+) -> Run {
     let (sub, main_input) = factories(graph);
     let (tx, mut rx) = mpsc::channel(8192);
     let outbox = Outbox::new(tx);
@@ -154,7 +186,7 @@ fn run(
     let monitor = EmbedMonitor::new(EmbedState::Ready, None);
     health.set_embed(Arc::clone(&monitor));
     let (thread, link) = EmbedPipeline::start(
-        Loaded::new(embedder),
+        loaded,
         crop_dir.to_owned(),
         outbox.clone(),
         Arc::clone(&monitor),
@@ -166,7 +198,7 @@ fn run(
     }
     let pipeline = Pipeline::start(
         Ok(Box::new(detector)),
-        config(embed, main),
+        runtime,
         options,
         outbox,
         health.clone(),
@@ -418,6 +450,8 @@ fn a_missing_or_invalid_model_reports_no_model_or_error() {
     let config = |kind| EmbedderDaemonConfig {
         embedder: kind,
         posture_head: None,
+        pose: None,
+        behaviour_head: None,
         crop_dir: dir.path().join("crops"),
         ep: dd_daemon::config::EmbedEp::Cpu,
         intra_threads: None,
@@ -466,4 +500,165 @@ fn a_missing_or_invalid_model_reports_no_model_or_error() {
     assert_eq!(info.sha256, "0".repeat(64));
     assert_eq!(info.dim, 384);
     assert_eq!(info.posture_head, None);
+}
+
+#[test]
+fn a_missing_or_wrong_pose_model_leaves_embeddings_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = |pose| EmbedderDaemonConfig {
+        embedder: EmbedderKind::Fake,
+        posture_head: None,
+        pose: Some(pose),
+        behaviour_head: None,
+        crop_dir: dir.path().join("crops"),
+        ep: dd_daemon::config::EmbedEp::Cpu,
+        intra_threads: None,
+    };
+    let missing = config(PoseKind::Rtmpose {
+        path: dir.path().join("rtmpose-m-ap10k.onnx"),
+        sha256: "0".repeat(64),
+    });
+    let loaded = load_embedder(&missing, dir.path()).expect("the embedder loads");
+    assert!(loaded.pose.is_none());
+    let (state, reason) = loaded.pose_status.clone().unwrap();
+    assert_eq!(state, PoseState::NoModel);
+    assert!(reason.unwrap().contains("not found"));
+    assert_eq!(loaded.pose_model_info(), None);
+
+    let bad_file = dir.path().join("bad.onnx");
+    std::fs::write(&bad_file, b"not a model").unwrap();
+    let wrong = config(PoseKind::Rtmpose {
+        path: bad_file,
+        sha256: "0".repeat(64),
+    });
+    let loaded = load_embedder(&wrong, dir.path()).expect("the embedder loads");
+    assert!(loaded.pose.is_none());
+    assert_eq!(
+        loaded.pose_status.as_ref().unwrap().0,
+        PoseState::WrongModel
+    );
+
+    // The health report says why, and the embed state stays ready.
+    let monitor = EmbedMonitor::new(EmbedState::Ready, None);
+    monitor.set_pose(loaded.pose_status.clone());
+    let h = monitor.health();
+    assert_eq!(h.state, EmbedState::Ready);
+    assert_eq!(h.pose.unwrap().state, PoseState::WrongModel);
+
+    let fake = load_embedder(&config(PoseKind::Fake), dir.path()).unwrap();
+    assert_eq!(fake.pose_status, Some((PoseState::Ready, None)));
+    let info = fake.pose_model_info().unwrap();
+    assert_eq!(info.name, "fake");
+    assert_eq!(info.sha256, "0".repeat(64));
+    assert_eq!((info.input.width, info.input.height), (256, 256));
+    // Without a pose block: no pose health at all.
+    let mut none = config(PoseKind::Fake);
+    none.pose = None;
+    assert!(
+        load_embedder(&none, dir.path())
+            .unwrap()
+            .pose_status
+            .is_none()
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+fn behaviour_samples_slow_dogs_with_poses() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: ffmpeg not found");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let crops = dir.path().join("crops");
+    // A resting cyan dog (x 900..1060, y 300..460 of 1280 x 720) and a magenta one running to
+    // and fro (peak 600 px/s, about 2.4 body lengths per second on average).
+    let graph = scene(
+        &[
+            ("cyan", 160, "900", 300),
+            ("magenta", 160, "350+300*sin(2*t)", 300),
+        ],
+        "",
+    );
+    let detector = FakeDetector::color_blobs(
+        &[(MAGENTA, ObjectClass::Dog), (CYAN, ObjectClass::Dog)],
+        0.9,
+        16,
+    );
+    let mut s = settings(EmbedSettings::default(), 1.0);
+    s.behaviour = BehaviourSettings {
+        sample_hz: 2.0,
+        max_per_second: 4.0,
+        max_speed: 0.5,
+    };
+    let loaded = Loaded::new(Box::new(FakeEmbedder::new())).with_pose(Box::new(FakePose::new()));
+    let r = run_loaded(
+        &graph,
+        detector,
+        loaded,
+        config_with(s, false),
+        false,
+        &crops,
+        7,
+    );
+
+    let (behaviour, identity): (Vec<_>, Vec<_>) = r
+        .embeddings
+        .iter()
+        .partition(|e| e.purpose == EmbedPurpose::Behaviour);
+    assert!(
+        behaviour.len() >= 5,
+        "{} behaviour samples",
+        behaviour.len()
+    );
+    for e in &behaviour {
+        // Only the resting dog is slow.
+        assert!(
+            e.bbox[0] > 0.68,
+            "a behaviour sample of the running dog: {e:?}"
+        );
+        assert_eq!(e.crop_path, None, "a behaviour sample has no JPEG");
+        let v = decode_vector(&e.vector).unwrap();
+        assert_eq!(v.len(), EMBED_DIM);
+        let pose = e.pose.as_ref().expect("a pose");
+        assert_eq!(pose.model, "fake");
+        assert_eq!(pose.keypoints.len(), POSE_KEYPOINTS);
+        for [x, y, score] in &pose.keypoints {
+            // Inside the padded square around the box, normalised to the frame.
+            assert!(
+                (0.66..=0.87).contains(x) && (0.36..=0.70).contains(y),
+                "{x} {y}"
+            );
+            assert!((0.0..=1.0).contains(score));
+        }
+    }
+    // At most 2 Hz per track.
+    for w in behaviour.windows(2) {
+        assert!(
+            w[1].ts_ms - w[0].ts_ms >= 500,
+            "{} -> {}",
+            w[0].ts_ms,
+            w[1].ts_ms
+        );
+    }
+    // Identity crops go on as before, for both dogs, with poses too.
+    assert!(
+        identity.iter().any(|e| e.bbox[0] < 0.6),
+        "the running dog was not embedded"
+    );
+    for e in &identity {
+        assert!(e.crop_path.is_some());
+        assert_eq!(
+            e.pose.as_ref().map(|p| p.keypoints.len()),
+            Some(POSE_KEYPOINTS)
+        );
+    }
+
+    let h = r.health.report(SPOOL, 1).embed.expect("embed health");
+    assert_eq!(h.embedded, r.embeddings.len() as u64);
+    assert_eq!((h.queued, h.behaviour_queued), (0, 0));
+    let pose = h.pose.expect("pose health");
+    assert_eq!(pose.state, PoseState::Ready);
+    assert_eq!(pose.errors, 0);
+    assert_eq!(pose.infer_ms.len(), r.embeddings.len());
 }

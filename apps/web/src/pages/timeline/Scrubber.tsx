@@ -5,10 +5,12 @@
 // With barks, a second lane shows bark episodes in kind colours and hatches the time that was not
 // listened to; clicking an episode calls onBark. With activity, one thin lane per dog (and an
 // Unknown lane) shows what the dog did, shaded by state, with a bridge between two dogs' lanes
-// while they played; clicking a block calls onActivity.
+// while they played; clicking a block calls onActivity. With behaviours, a last lane shows
+// eating, digging and toileting segments; clicking one calls onBehaviour.
 import type {
   ActivityLanes,
   AudioMarkers,
+  BehaviourSegment,
   Dog,
   Gap,
   Markers,
@@ -41,6 +43,13 @@ import {
   barkBlockAt,
   barkBlocks,
 } from "./timeline-bark-math.js";
+import {
+  BEHAVIOUR_COLORS,
+  type BehaviourBlock,
+  behaviourBlockAt,
+  behaviourBlockLabel,
+  behaviourBlocks,
+} from "./timeline-behaviour-math.js";
 import {
   analyticsOffSpans,
   formatClock,
@@ -87,6 +96,9 @@ export interface ScrubberProps {
   activity?: ActivityLanes | null | undefined;
   dogs?: readonly Dog[] | undefined;
   onActivity?: ((block: ActivityBlock) => void) | undefined;
+  /** Behaviour segments: undefined hides the behaviour lane, null shows it empty. */
+  behaviours?: readonly BehaviourSegment[] | null | undefined;
+  onBehaviour?: ((block: BehaviourBlock) => void) | undefined;
 }
 
 function cssVar(el: Element, name: string, fallback: string): string {
@@ -134,13 +146,15 @@ export function Scrubber({
   activity,
   dogs,
   onActivity,
+  behaviours,
+  onBehaviour,
 }: ScrubberProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
   const [hoverLabel, setHoverLabel] = useState<string | null>(null);
   const dragging = useRef(false);
-  const downLane = useRef<"marker" | "bark" | "activity" | null>(null);
+  const downLane = useRef<"marker" | "bark" | "activity" | "behaviour" | null>(null);
 
   const lane = markers !== undefined;
   const barkLane = barks !== undefined;
@@ -151,8 +165,11 @@ export function Scrubber({
     [activity, dogs],
   );
   const actTop = markerBottom;
-  const height =
+  const actBottom =
     lanes.length > 0 ? actTop + lanes.length * (ACT_LANE_HEIGHT + ACT_LANE_GAP) + 2 : markerBottom;
+  const behaviourLane = behaviours !== undefined;
+  const behTop = actBottom;
+  const height = behaviourLane ? behTop + LANE_HEIGHT + 4 : actBottom;
   const now = nowMs ?? Date.now();
   const blocks = useMemo(
     () => (markers ? markerBlocks(markers.tracks, view, width, now) : []),
@@ -169,6 +186,11 @@ export function Scrubber({
   const audioOff = useMemo(
     () => (barks ? audioOffSpans(barks.coverage, view, now) : []),
     [barks, view, now],
+  );
+
+  const behBlockList = useMemo(
+    () => (behaviours ? behaviourBlocks(behaviours, view, width) : []),
+    [behaviours, view, width],
   );
 
   const laneBlocks = useMemo(
@@ -291,6 +313,15 @@ export function Scrubber({
       ctx.textBaseline = "top";
     }
 
+    if (behaviourLane) {
+      ctx.fillStyle = colors.track;
+      ctx.fillRect(0, behTop, width, LANE_HEIGHT);
+      for (const block of behBlockList) {
+        ctx.fillStyle = BEHAVIOUR_COLORS[block.kind];
+        ctx.fillRect(block.x, behTop + 1, block.width, LANE_HEIGHT - 2);
+      }
+    }
+
     if (selection) {
       const x0 = timeToX(selection.startMs, view, width);
       const x1 = timeToX(selection.endMs, view, width);
@@ -315,7 +346,7 @@ export function Scrubber({
       if (t === null || t < view.startMs || t > view.endMs) continue;
       ctx.fillStyle = color;
       const bottom =
-        lanes.length > 0
+        behaviourLane || lanes.length > 0
           ? height - 2
           : barkLane
             ? barkTop + LANE_HEIGHT
@@ -344,6 +375,9 @@ export function Scrubber({
     laneBlocks,
     bridges,
     actTop,
+    behaviourLane,
+    behTop,
+    behBlockList,
   ]);
 
   const pointAt = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -359,10 +393,29 @@ export function Scrubber({
     lanes.length > 0
       ? laneAtY(pointAt(e).y, actTop - 1, ACT_LANE_HEIGHT, ACT_LANE_GAP, lanes.length)
       : -1;
+  const inBehaviourLane = (e: PointerEvent<HTMLCanvasElement>) =>
+    behaviourLane && pointAt(e).y >= behTop - 2 && pointAt(e).y < height;
   const laneOf = (e: PointerEvent<HTMLCanvasElement>) =>
-    activityLaneAt(e) >= 0 ? "activity" : inBarkLane(e) ? "bark" : inLane(e) ? "marker" : null;
+    inBehaviourLane(e)
+      ? "behaviour"
+      : activityLaneAt(e) >= 0
+        ? "activity"
+        : inBarkLane(e)
+          ? "bark"
+          : inLane(e)
+            ? "marker"
+            : null;
 
   const laneLabel = (e: PointerEvent<HTMLCanvasElement>): string | null => {
+    if (inBehaviourLane(e)) {
+      const block = behaviourBlockAt(behBlockList, pointAt(e).x);
+      if (!block) return "Behaviour";
+      return behaviourBlockLabel(
+        block,
+        formatClock(block.startMs),
+        (id) => dogs?.find((d) => d.id === id)?.name,
+      );
+    }
     const actIndex = activityLaneAt(e);
     if (actIndex >= 0) {
       const l = lanes[actIndex];
@@ -435,7 +488,12 @@ export function Scrubber({
             downLane.current === "bark" && upLane === "bark" ? barkBlockAt(barkBlockList, x) : null;
           const actIndex = downLane.current === "activity" ? activityLaneAt(e) : -1;
           const actBlock = actIndex >= 0 ? activityBlockAt(laneBlocks[actIndex] ?? [], x) : null;
-          if (actBlock && onActivity) onActivity(actBlock);
+          const behBlock =
+            downLane.current === "behaviour" && upLane === "behaviour"
+              ? behaviourBlockAt(behBlockList, x)
+              : null;
+          if (behBlock && onBehaviour) onBehaviour(behBlock);
+          else if (actBlock && onActivity) onActivity(actBlock);
           else if (block && onMarker) onMarker(block);
           else if (bark && onBark) onBark(bark);
           else onSeek(timeAt(e));

@@ -14,6 +14,7 @@ import {
 } from "./api/analytics.js";
 import { defaultStatsSettings } from "./api/stats.js";
 import type { Settings } from "./api/system.js";
+import { defaultVlmSettings } from "./api/vlm.js";
 
 /** Default location of the local (gitignored) server config, relative to the repo root. */
 export const DEFAULT_SERVER_CONFIG_PATH = fileURLToPath(
@@ -54,6 +55,32 @@ export const YAMNET_SHA256 = "22e2ca3fc62e6de923f748e2a5828e3d5bd0efc9082a191d77
  * the default analytics.embed_model_sha256.
  */
 export const DINOV2_S_SHA256 = "94cdb0269ffe47a00758ce59b8f1b2bf59116f0aa64fedbbac1ded6e497b48b8";
+
+/**
+ * sha256 of models/rtmpose-m-ap10k.onnx, RTMPose-m AP-10K exported by tools/export-rtmpose
+ * (models/MODELS.md); the default analytics.pose_model_sha256. deploy/lib/common.sh reads it.
+ */
+export const RTMPOSE_M_AP10K_SHA256 =
+  "8494d535dcd788c5586459d226306a24524ac0b75e3b09865aa6d1148013209a";
+
+/**
+ * sha256 of models/vlm/Qwen3VL-2B-Instruct-Q4_K_M.gguf (Qwen/Qwen3-VL-2B-Instruct-GGUF, fetched by
+ * tools/fetch-vlm; models/MODELS.md); the default vlm.model_sha256. deploy/lib/common.sh reads it.
+ */
+export const QWEN3_VL_2B_Q4_K_M_SHA256 =
+  "089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae";
+
+/**
+ * sha256 of models/vlm/mmproj-Qwen3VL-2B-Instruct-F16.gguf, the F16 projector of the model above
+ * (models/MODELS.md); the default vlm.mmproj_sha256. deploy/lib/common.sh reads it.
+ */
+export const QWEN3_VL_2B_MMPROJ_F16_SHA256 =
+  "c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5";
+
+/** Default file names under <data_dir>/models (tools/export-rtmpose and tools/fetch-vlm). */
+export const RTMPOSE_MODEL_FILE = "rtmpose-m-ap10k.onnx";
+export const VLM_MODEL_FILE = "vlm/qwen3-vl-2b-instruct-q4_k_m.gguf";
+export const VLM_MMPROJ_FILE = "vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf";
 
 const AUDIO_SAMPLE_RATES = [8000, 16000, 22050, 24000, 32000, 44100, 48000];
 /** ffmpeg decodes at 10 fps; the daemon analyses every frame, or every 2nd, 4th or 5th. */
@@ -265,6 +292,48 @@ export const serverConfigSchema = z
         /** Optional posture head trained with tools/posture-head (JSON); set with its sha256. */
         posture_head: pathValue.nullable().default(null),
         posture_head_sha256: sha256.nullable().default(null),
+        /**
+         * Pose keypoints (phase 6): rtmpose runs RTMPose-m AP-10K on every embedded crop (a missing
+         * file: pose state no_model; another hash: wrong_model); fake derives keypoints from the box
+         * (tests); off: no poses. Embeddings continue in every case.
+         */
+        pose: z.enum(["rtmpose", "fake", "off"]).default("rtmpose"),
+        /** Defaults to <data_dir>/models/rtmpose-m-ap10k.onnx. */
+        pose_model: pathValue.optional(),
+        /** The daemon refuses a pose model with another hash (pose state wrong_model). */
+        pose_model_sha256: sha256.default(RTMPOSE_M_AP10K_SHA256),
+        /** Optional behaviour head trained with tools/behaviour-head (JSON); set with its sha256. */
+        behaviour_head: pathValue.nullable().default(null),
+        behaviour_head_sha256: sha256.nullable().default(null),
+      })
+      .prefault({}),
+    /**
+     * The local VLM server (phase 6): llama.cpp llama-server, always bound to 127.0.0.1 on a free
+     * port with a per-start key; it never downloads anything. Whether it runs at all is the vlm
+     * runtime setting (off by default).
+     */
+    vlm: z
+      .strictObject({
+        /** Defaults to <data_dir>/bin/llama-server. */
+        server_binary: executable.optional(),
+        /** GGUF model and its multimodal projector; default under <data_dir>/models/vlm/. */
+        model: pathValue.optional(),
+        mmproj: pathValue.optional(),
+        /**
+         * The files' hashes (models/MODELS.md); default the pinned Qwen3-VL-2B files that
+         * deploy/install.sh installs. null: state no_model until set.
+         */
+        model_sha256: sha256.nullable().default(QWEN3_VL_2B_Q4_K_M_SHA256),
+        mmproj_sha256: sha256.nullable().default(QWEN3_VL_2B_MMPROJ_F16_SHA256),
+        /** Shown with every caption. */
+        model_name: z
+          .string()
+          .regex(/^[A-Za-z0-9._-]{1,100}$/, "must be 1-100 letters, digits, . _ or -")
+          .default("qwen3-vl-2b-instruct-q4_k_m"),
+        threads: z.number().int().min(1).max(32).default(4),
+        /** Layers offloaded to Metal (0: CPU only). */
+        gpu_layers: z.number().int().min(0).max(999).default(99),
+        ctx_size: z.number().int().min(1024).max(32768).default(4096),
       })
       .prefault({}),
     health: z
@@ -351,6 +420,16 @@ export const serverConfigSchema = z
         message: "posture_head and posture_head_sha256 must be set together",
       });
     }
+    if (
+      (config.analytics.behaviour_head === null) !==
+      (config.analytics.behaviour_head_sha256 === null)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["analytics", "behaviour_head"],
+        message: "behaviour_head and behaviour_head_sha256 must be set together",
+      });
+    }
     if (config.analytics.active_fps < config.analytics.idle_fps) {
       ctx.addIssue({
         code: "custom",
@@ -364,7 +443,8 @@ type RawServerConfig = z.output<typeof serverConfigSchema>;
 
 /**
  * Validated server config with every path absolute (~ expanded) and go2rtc.binary,
- * analytics.binary, analytics.model, analytics.audio_model and analytics.embed_model filled in.
+ * analytics.binary, analytics.model, analytics.audio_model, analytics.embed_model,
+ * analytics.pose_model and vlm.server_binary / model / mmproj filled in.
  */
 export type ServerConfig = RawServerConfig & {
   go2rtc: RawServerConfig["go2rtc"] & { binary: string };
@@ -373,7 +453,9 @@ export type ServerConfig = RawServerConfig & {
     model: string;
     audio_model: string;
     embed_model: string;
+    pose_model: string;
   };
+  vlm: RawServerConfig["vlm"] & { server_binary: string; model: string; mmproj: string };
 };
 
 export class ServerConfigError extends Error {
@@ -477,6 +559,27 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
           : path(config.analytics.embed_model),
       posture_head:
         config.analytics.posture_head === null ? null : path(config.analytics.posture_head),
+      pose_model:
+        config.analytics.pose_model === undefined
+          ? join(dataDir, "models", RTMPOSE_MODEL_FILE)
+          : path(config.analytics.pose_model),
+      behaviour_head:
+        config.analytics.behaviour_head === null ? null : path(config.analytics.behaviour_head),
+    },
+    vlm: {
+      ...config.vlm,
+      server_binary:
+        config.vlm.server_binary === undefined
+          ? join(dataDir, "bin", "llama-server")
+          : exe(config.vlm.server_binary),
+      model:
+        config.vlm.model === undefined
+          ? join(dataDir, "models", VLM_MODEL_FILE)
+          : path(config.vlm.model),
+      mmproj:
+        config.vlm.mmproj === undefined
+          ? join(dataDir, "models", VLM_MMPROJ_FILE)
+          : path(config.vlm.mmproj),
     },
   };
 }
@@ -519,6 +622,9 @@ export interface ServerDataPaths {
   thumbnailsDir: string;
   /** Identity crops written by the daemon, <camera>/<YYYY-MM-DD>/<embedding uuid>.jpg. */
   cropsDir: string;
+  /** Scratch files, e.g. vlm/ (frames sent to the VLM, deleted after each call). */
+  tmpDir: string;
+  vlmTmpDir: string;
 }
 
 /**
@@ -540,6 +646,8 @@ export function serverDataPaths(config: ServerConfig): ServerDataPaths {
     coremlCacheDir: join(dataDir, "analytics", "coreml-cache"),
     thumbnailsDir: join(dataDir, "thumbnails"),
     cropsDir: join(dataDir, "analytics", "crops"),
+    tmpDir: join(dataDir, "tmp"),
+    vlmTmpDir: join(dataDir, "tmp", "vlm"),
   };
 }
 
@@ -559,5 +667,8 @@ export function settingsFromServerConfig(config: ServerConfig): Settings {
     },
     analytics: defaultAnalyticsSettings(config.recordings.event_retention_days),
     stats: defaultStatsSettings(),
+    // null: follow retentionDays (pre-phase-6 behaviour); see resolveRetentionSettings.
+    retention: null,
+    vlm: defaultVlmSettings(),
   };
 }

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   activitySegments,
+  behaviourSamples,
+  POSE_BYTES,
   trackEmbeddings,
   trackIdentities,
   trackSamples,
@@ -69,7 +71,13 @@ function embedding(
   uuid: string,
   tsMs: number,
   vector: Float32Array,
-  overrides: { cropPath?: string | null; embeddingId?: string; model?: string } = {},
+  overrides: {
+    cropPath?: string | null;
+    embeddingId?: string;
+    model?: string;
+    purpose?: "identity" | "behaviour";
+    pose?: { model: string; keypoints: [number, number, number][] } | null;
+  } = {},
 ): DaemonMessage {
   const embeddingId = overrides.embeddingId ?? randomUUID();
   return {
@@ -90,8 +98,13 @@ function embedding(
       overrides.cropPath === undefined
         ? `fake-1/2025-11-24/${embeddingId}.jpg`
         : overrides.cropPath,
+    purpose: overrides.purpose ?? "identity",
+    pose: overrides.pose ?? null,
   };
 }
+
+const keypoints = (): [number, number, number][] =>
+  Array.from({ length: 17 }, (_, k) => [0.3 + k * 0.001, 0.45, 0.8] as [number, number, number]);
 
 describe("identity ingest", () => {
   let h: Harness;
@@ -247,5 +260,70 @@ describe("identity ingest", () => {
     const id = trackId(dog);
     expect(events).toContainEqual({ type: "track.ended", cameraId: "fake-1", trackId: id });
     expect(identity(id)).toMatchObject({ autoStatus: "unknown" });
+  });
+
+  it("routes behaviour samples to behaviour_samples, never to identity (phase 6)", () => {
+    const uuid = randomUUID();
+    const r = rng(9);
+    ingest.ingest(
+      envelopes(start(uuid, T0 + 100_000), update(uuid, [sample(T0 + 100_500, 0.3, 0.2)])),
+      BOOT,
+    );
+    const id = trackId(uuid);
+    const before = identity(id);
+    const behaviour = embedding(uuid, T0 + 101_000, near(0, r), {
+      purpose: "behaviour",
+      cropPath: null,
+      pose: { model: "fake", keypoints: keypoints() },
+    });
+    const out = ingest.ingest(envelopes(behaviour), BOOT);
+    expect(out.embeddedTracks).toEqual([]);
+    expect(
+      h.db.db.select().from(trackEmbeddings).where(eq(trackEmbeddings.trackId, id)).all(),
+    ).toHaveLength(0);
+    const rows = h.db.db
+      .select()
+      .from(behaviourSamples)
+      .where(eq(behaviourSamples.trackId, id))
+      .all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      cameraId: "fake-1",
+      model: "fake",
+      dim: 384,
+      poseModel: "fake",
+      speed: 0.2,
+    });
+    expect(rows[0]?.vector.byteLength).toBe(384 * 2);
+    expect(rows[0]?.pose?.byteLength).toBe(POSE_BYTES);
+    // A replay is ignored; identity did not vote on it.
+    ingest.ingest(envelopes(behaviour), BOOT);
+    expect(
+      h.db.db.select().from(behaviourSamples).where(eq(behaviourSamples.trackId, id)).all(),
+    ).toHaveLength(1);
+    expect(identity(id)).toEqual(before);
+  });
+
+  it("stores the pose of an identity embedding next to its vector", () => {
+    const uuid = randomUUID();
+    ingest.ingest(envelopes(start(uuid, T0 + 100_000)), BOOT);
+    const id = trackId(uuid);
+    ingest.ingest(
+      envelopes(
+        embedding(uuid, T0 + 101_000, near(0, rng(4)), {
+          pose: { model: "fake", keypoints: keypoints() },
+        }),
+        embedding(uuid, T0 + 102_000, near(0, rng(5))),
+      ),
+      BOOT,
+    );
+    const rows = h.db.db
+      .select({ pose: trackEmbeddings.pose, poseModel: trackEmbeddings.poseModel })
+      .from(trackEmbeddings)
+      .where(eq(trackEmbeddings.trackId, id))
+      .all();
+    expect(rows.map((r) => r.poseModel)).toEqual(["fake", null]);
+    expect(rows[0]?.pose?.byteLength).toBe(POSE_BYTES);
+    expect(rows[1]?.pose).toBeNull();
   });
 });

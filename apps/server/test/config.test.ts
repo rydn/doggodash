@@ -1,7 +1,9 @@
 import { settings as settingsTable } from "@doggodash/db";
 import {
   defaultAnalyticsSettings,
+  defaultBehaviourSettings,
   defaultStatsSettings,
+  defaultVlmSettings,
   parseCameraConfig,
 } from "@doggodash/shared";
 import { describe, expect, it } from "vitest";
@@ -26,8 +28,11 @@ describe("SettingsStore", () => {
         longBark: true,
         unknownAnimal: true,
       },
-      analytics: defaultAnalyticsSettings(),
+      // Phase 6: behaviour settings, retention null (follow retentionDays), VLM off.
+      analytics: { ...defaultAnalyticsSettings(), behaviour: defaultBehaviourSettings() },
       stats: defaultStatsSettings(),
+      retention: null,
+      vlm: defaultVlmSettings(),
     });
   });
 

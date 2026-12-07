@@ -100,6 +100,8 @@ export interface IdentityService extends IdentityIngestHook {
   status(): IdentityStatus;
   /** The daemon's hello embedModel (null: no embedder). A new model rebuilds the gallery. */
   setModel(info: EmbedModelInfo | null): void;
+  /** The daemon's hello poseModel (phase 6): stored pose model keys carry its sha. */
+  setPoseModel(info: Pick<EmbedModelInfo, "name" | "sha256"> | null): void;
   /** After the ingest frame committed: retries tracks whose in-frame work failed. */
   afterCommit(frame: FrameTracks): void;
   gallery(): GalleryView;
@@ -130,6 +132,7 @@ export function createIdentity(deps: IdentityDeps, options: IdentityOptions = {}
   const defer = options.defer ?? ((fn: () => void) => void setImmediate(fn));
 
   let model: EmbedModelInfo | null = null;
+  let poseModel: Pick<EmbedModelInfo, "name" | "sha256"> | null = null;
   /** The model key the gallery uses: the daemon's, else the last one known. */
   let galleryModelKey: string | null = null;
   let state: GalleryState | null = null;
@@ -439,8 +442,13 @@ export function createIdentity(deps: IdentityDeps, options: IdentityOptions = {}
       service.rebuild("model");
     },
 
+    setPoseModel(info) {
+      poseModel = info;
+    },
+
     modelKey(name) {
-      return model && model.name === name ? modelKey(model) : name;
+      if (model && model.name === name) return modelKey(model);
+      return poseModel && poseModel.name === name ? modelKey(poseModel) : name;
     },
 
     inFrame(conn, frame) {

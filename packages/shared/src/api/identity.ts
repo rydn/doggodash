@@ -318,6 +318,20 @@ export function mergeIdentitySettings(
 // ---------------------------------------------------------------------------------------------
 // Status (analytics status `embed`)
 
+/** The daemon's pose model (phase 6): ready, no_model (file missing), wrong_model (sha256
+ * mismatch, pose disabled) or error. Embeddings continue in every state. */
+export const POSE_STATES = ["ready", "no_model", "wrong_model", "error"] as const;
+
+export const poseStatusSchema = z.object({
+  state: z.enum(POSE_STATES),
+  reason: z.string().nullable(),
+  /** "rtmpose-m-ap10k:<sha12>" or "fake"; null without a loaded model. */
+  model: z.string().nullable(),
+  inferP50Ms: z.number().min(0).nullable(),
+  inferP95Ms: z.number().min(0).nullable(),
+  errors: countSchema,
+});
+
 export const embedStatusSchema = z.object({
   state: embedStateSchema,
   /** Why the state is not "ready" (never paths with secrets). */
@@ -331,6 +345,11 @@ export const embedStatusSchema = z.object({
   embedded: countSchema,
   dropped: countSchema,
   cropWriteErrors: countSchema,
+  /** The pose model (phase 6); null or absent without one (or from servers before phase 6). */
+  pose: poseStatusSchema.nullish(),
+  /** Behaviour samples waiting for, and dropped by, the embed thread (phase 6; absent: 0). */
+  behaviourQueued: countSchema.optional(),
+  behaviourDropped: countSchema.optional(),
 });
 
 // ---------------------------------------------------------------------------------------------

@@ -1,12 +1,23 @@
 // Storage: volume gauge with the free-space threshold, per-camera usage and rate, daily stacked
-// bars for the last 30 days, projected days left and the last retention run. Refreshed by the
+// bars for the last 30 days, projected days left and the last retention run, and the retention
+// tiers report (footage per camera by tier, an estimate of how long each camera keeps footage,
+// the tier the free-space guard last reached, the summariser backlog). Refreshed by the
 // SSE storage.updated event (keys under ["storage"]). Phones: summary tiles two to a row and the
 // per-camera table as one card per camera (Storage.module.css).
-import { apiRoutes, type Storage, type StorageDailyEntry } from "@doggodash/shared/api";
+import {
+  apiRoutes,
+  RETENTION_TIERS,
+  type RetentionTier,
+  retentionTierRank,
+  type Storage,
+  type StorageDailyEntry,
+  type StorageTiers,
+} from "@doggodash/shared/api";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { apiRequest, errorMessage } from "../../api/client.js";
 import { queryKeys } from "../../api/keys.js";
 import { camerasQuery } from "../../api/queries.js";
+import { describeProfile } from "../settings/RetentionFields.js";
 import { formatBytes, formatDateTime } from "./format.js";
 import styles from "./Storage.module.css";
 
@@ -24,6 +35,53 @@ export const storageDailyQuery = (days: number) =>
     queryKey: [...queryKeys.storage.all(), "daily", days] as const,
     queryFn: ({ signal }) => apiRequest(apiRoutes.storage.daily, { query: { days }, signal }),
   });
+
+export const storageTiersQuery = () =>
+  queryOptions({
+    queryKey: [...queryKeys.storage.all(), "tiers"] as const,
+    queryFn: ({ signal }) => apiRequest(apiRoutes.storage.tiers, { query: {}, signal }),
+    refetchInterval: 5 * 60_000,
+  });
+
+export const TIER_LABELS: Record<RetentionTier, string> = {
+  quiet: "Quiet",
+  motion: "Motion",
+  active: "Active objects",
+  dog: "Dog events",
+  pinned: "Pinned",
+};
+
+/** What each tier holds, for the legend. */
+const TIER_HELP: Record<RetentionTier, string> = {
+  quiet: "nothing moved",
+  motion: "movement, or not analysed yet",
+  active: "a person or animal moved",
+  dog: "dog events and barking",
+  pinned: "saved and labelled moments",
+};
+
+const TIER_COLORS: Record<RetentionTier, string> = {
+  quiet: "var(--text-muted)",
+  motion: "var(--accent)",
+  active: "var(--ok)",
+  dog: "var(--warn)",
+  pinned: "var(--danger)",
+};
+
+type TierCamera = StorageTiers["cameras"][number];
+
+/** Bytes per tier in RETENTION_TIERS order (missing tiers are 0). */
+export function tierBytes(camera: TierCamera): number[] {
+  const byTier = new Map(camera.tiers.map((t) => [t.tier, t.bytes]));
+  return RETENTION_TIERS.map((tier) => byTier.get(tier) ?? 0);
+}
+
+/** "about 23 days", rounded down; null projection: not enough data. */
+export function formatProjection(days: number | null): string {
+  if (days === null) return "not enough data yet";
+  const whole = Math.floor(days);
+  return `about ${whole} ${whole === 1 ? "day" : "days"}`;
+}
 
 export interface DayStack {
   day: string;
@@ -72,6 +130,7 @@ export function StoragePage() {
   const summary = useQuery(storageSummaryQuery());
   const daily = useQuery(storageDailyQuery(DAILY_DAYS));
   const cameras = useQuery(camerasQuery());
+  const tiers = useQuery(storageTiersQuery());
   const nameOf = (id: string) => cameras.data?.find((c) => c.id === id)?.name ?? id;
 
   if (summary.isPending) return <p className={styles["muted"]}>Loading storage…</p>;
@@ -144,10 +203,18 @@ export function StoragePage() {
             <dt>Last retention run</dt>
             <dd>
               {s.lastRetentionRun
-                ? `${formatDateTime(s.lastRetentionRun.atMs)}: deleted ${s.lastRetentionRun.deletedSegments} segments, freed ${formatBytes(s.lastRetentionRun.freedBytes)}`
+                ? `${formatDateTime(s.lastRetentionRun.atMs)}: deleted ${s.lastRetentionRun.deletedSegments} segments, freed ${formatBytes(s.lastRetentionRun.freedBytes)}${s.lastRetentionRun.guardTier ? `; low disk space reached ${TIER_LABELS[s.lastRetentionRun.guardTier].toLowerCase()} footage` : ""}`
                 : "never"}
             </dd>
           </div>
+          {s.summariserBacklog != null && (
+            <div className={styles["tile"]}>
+              <dt>Waiting to be sorted</dt>
+              <dd>
+                {s.summariserBacklog} {s.summariserBacklog === 1 ? "segment" : "segments"}
+              </dd>
+            </div>
+          )}
         </dl>
       </section>
 
@@ -175,6 +242,15 @@ export function StoragePage() {
         </table>
       </section>
 
+      <section className={styles["card"]} aria-label="Footage by tier">
+        <h2>Footage by tier</h2>
+        {tiers.isPending && <p className={styles["muted"]}>Loading tiers…</p>}
+        {tiers.isError && (
+          <p className={styles["error"]}>Could not load the tiers: {errorMessage(tiers.error)}</p>
+        )}
+        {tiers.data && <TiersReport report={tiers.data} nameOf={nameOf} />}
+      </section>
+
       <section className={styles["card"]} aria-label="Daily usage">
         <h2>Daily usage, last {DAILY_DAYS} days (UTC)</h2>
         {daily.isError && <p className={styles["error"]}>{errorMessage(daily.error)}</p>}
@@ -187,6 +263,94 @@ export function StoragePage() {
         )}
       </section>
     </div>
+  );
+}
+
+function TiersReport({ report, nameOf }: { report: StorageTiers; nameOf(id: string): string }) {
+  const guard = report.guard;
+  const unsummarised = report.cameras.reduce((sum, c) => sum + c.unsummarised.segments, 0);
+  return (
+    <>
+      <p className={styles["muted"]}>
+        Each recording is sorted by what happened in it. Higher tiers are kept longer, and when the
+        disk runs low the lowest tier is deleted first.
+      </p>
+      <ul className={styles["tierLegend"]}>
+        {RETENTION_TIERS.map((tier) => (
+          <li key={tier}>
+            <i style={{ background: TIER_COLORS[tier] }} /> <strong>{TIER_LABELS[tier]}</strong>:{" "}
+            {TIER_HELP[tier]}
+          </li>
+        ))}
+      </ul>
+      {report.cameras.length === 0 ? (
+        <p className={styles["muted"]}>No footage yet.</p>
+      ) : (
+        <table className={styles["table"]}>
+          <thead>
+            <tr>
+              <th>Camera</th>
+              {RETENTION_TIERS.map((tier) => (
+                <th key={tier}>{TIER_LABELS[tier]}</th>
+              ))}
+              <th>Kept for (estimate)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.cameras.map((c) => {
+              const bytes = tierBytes(c);
+              const total = bytes.reduce((a, b) => a + b, 0);
+              return (
+                <tr key={c.cameraId}>
+                  <td className={styles["rowTitle"]}>
+                    <span>{nameOf(c.cameraId)}</span>
+                    <small className={styles["tierRule"]}>{describeProfile(c.profile)}</small>
+                    <div className={styles["tierBar"]} aria-hidden="true">
+                      {total > 0 &&
+                        bytes.map((b, i) => {
+                          const tier = RETENTION_TIERS[i] as RetentionTier;
+                          return b > 0 ? (
+                            <span
+                              key={tier}
+                              style={{
+                                width: `${(b / total) * 100}%`,
+                                background: TIER_COLORS[tier],
+                              }}
+                            />
+                          ) : null;
+                        })}
+                    </div>
+                  </td>
+                  {RETENTION_TIERS.map((tier, i) => (
+                    <td key={tier} data-label={TIER_LABELS[tier]}>
+                      {formatBytes(bytes[i] ?? 0)}
+                    </td>
+                  ))}
+                  <td data-label="Kept for (estimate)">{formatProjection(c.projectedDays)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <p className={styles["muted"]}>
+        "Kept for" is an estimate from the last 7 days of recording and each camera's retention
+        rules; it shrinks when cameras record more or the disk is shared.
+        {unsummarised > 0 &&
+          ` ${unsummarised} recent ${unsummarised === 1 ? "segment is" : "segments are"} not sorted yet and count as motion.`}
+      </p>
+      <p
+        className={
+          guard.reachedTier && retentionTierRank(guard.reachedTier) >= retentionTierRank("dog")
+            ? styles["error"]
+            : styles["muted"]
+        }
+      >
+        {guard.reachedTier
+          ? `Low disk space last deleted ${TIER_LABELS[guard.reachedTier].toLowerCase()} footage${guard.atMs !== null ? ` (${formatDateTime(guard.atMs)})` : ""}.`
+          : "Low disk space has not deleted any footage since the server started."}
+      </p>
+    </>
   );
 }
 

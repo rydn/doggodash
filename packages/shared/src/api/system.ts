@@ -12,6 +12,8 @@ import {
   streamKindSchema,
 } from "./common.js";
 import { defaultStatsSettings, statsSettingsPatchSchema, statsSettingsSchema } from "./stats.js";
+import { retentionSettingsSchema } from "./storage.js";
+import { defaultVlmSettings, vlmSettingsSchema } from "./vlm.js";
 
 export const STREAM_HEALTH_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -87,6 +89,14 @@ export const settingsSchema = z.object({
   analytics: analyticsSettingsSchema,
   /** Statistics (phase 5); stored settings without it get the defaults. */
   stats: statsSettingsSchema.default(defaultStatsSettings),
+  /**
+   * Per-camera retention profiles (phase 6). null (the default) follows retentionDays: everything
+   * is kept retentionDays, exactly as before phase 6 (resolveRetentionSettings). Changed through
+   * PATCH /api/storage/retention only.
+   */
+  retention: retentionSettingsSchema.nullable().default(null),
+  /** The local VLM (phase 6), off by default. Changed through PATCH /api/vlm/settings only. */
+  vlm: vlmSettingsSchema.default(defaultVlmSettings),
 });
 
 export const settingsPatchSchema = z
@@ -124,6 +134,8 @@ export const notificationKindSchema = z.enum([
   "stats_anomaly",
   "long_bark",
   "unknown_animal",
+  // Phase 6: the VLM server failed 3 starts in a row.
+  "vlm_failed",
 ]);
 
 /** Bodies never contain hosts, URLs or credentials. */

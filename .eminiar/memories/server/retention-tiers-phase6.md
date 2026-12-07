@@ -1,0 +1,10 @@
+---
+name: server/retention-tiers-phase6
+kind: decision
+tags: [retention, phase6]
+related: [file:apps/server/src/retention/tiers.ts, file:apps/server/src/retention/summarise.ts, file:apps/server/src/retention/pass.ts, file:apps/server/src/retention/index.ts, file:apps/server/src/analytics/motion.ts]
+created: 2026-12-07T18:47:19.774Z
+updated: 2026-12-07T18:47:19.774Z
+---
+
+Phase 6 smarter retention, server side (swarm run 20261207-ec5d04 task #210, 2026-12-07). apps/server/src/retention/tiers.ts: ranks 0 quiet, 1 motion (or unknown: no segment_activity row, or analysed < 80 %), 2 active (moving track of activeClasses, or bark_ms > 0), 3 dog (eventAware/bark policies), 4 pinned (retain_until, audio label span, behaviour label span via new behaviourLabelPolicy). Age deletion (pass.ts with `tiers`): per-camera continuousDays cutoff, then existing anyPolicy protection, then the mode keeps rows younger than modeDays whose activity rank (JS activityRank over segment_activity) >= retentionModeRank(mode). With the defaults (retention null or mode all, modeDays = continuousDays = retentionDays) the deleted set equals the pre-phase-6 pass exactly (test/retention/tiers.test.ts compares both passes over a fixture). Guard: same safety rules (floor, open files, hysteresis, progress accounting), order (rank, end_ms, id) computed once per guard run by one SQL CASE (RANK_SQL) over recording_segments LEFT JOIN segment_activity with the policies as EXISTS subqueries; without `tiers` it is the old (end_ms, id) keyset order. Guard reaching rank >= 3 always sends disk_low. Clip exports pin their segments (ClipExporter.inUse via RetentionDeps.clipsInUse) in both age deletion and guard. Summariser (summarise.ts, every 60 s on the retention chain, batch 500 oldest first): closed segments ended > 2 min ago, no open track within 24 h lookback; moving share from track_samples stationary=0 in the window, else track moving/stationary totals, else counts as moving. Motion: ingest "motion" -> motion_spans merged with adjacent buckets up to 1 h per span; pruned with trackRetentionDays. Settings.retention stored via SettingsStore.setRoot("retention").

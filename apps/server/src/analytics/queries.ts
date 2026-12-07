@@ -44,7 +44,9 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { trackBehaviourSegments } from "../behaviour/queries.js";
 import { MAX_SEGMENT_MS, segmentsInRange } from "../playback/timeline.js";
+import { captionSummariesOf } from "../vlm/queries.js";
 import { TRACK_LOOKBACK_MS } from "./retention-policy.js";
 
 const summaryColumns = {
@@ -101,8 +103,20 @@ export type TrackListQuery = Omit<TracksQuery, "cursor"> & {
   after: { startMs: number; id: number } | null;
 };
 
+export interface TrackListOptions {
+  /**
+   * Embed each track's caption (null without one or in held-out time) in one batched query, so
+   * the home feed never asks per row. False (the VLM is off) skips all caption work: caption null.
+   */
+  captions: boolean;
+}
+
 /** Newest first, keyset paged on (start_ms, id); from/to select tracks STARTING in [from, to). */
-export function listTracks(db: Db, q: TrackListQuery): TrackList {
+export function listTracks(
+  db: Db,
+  q: TrackListQuery,
+  opts: TrackListOptions = { captions: false },
+): TrackList {
   const t = tracks;
   const where: (SQL | undefined)[] = [
     q.cameraId === undefined ? undefined : eq(t.cameraId, q.cameraId),
@@ -139,8 +153,15 @@ export function listTracks(db: Db, q: TrackListQuery): TrackList {
     .all();
   const page = rows.slice(0, q.limit);
   const last = page.at(-1);
+  const captions = opts.captions
+    ? captionSummariesOf(
+        db,
+        "track",
+        page.map((r) => r.id),
+      )
+    : null;
   return {
-    tracks: page.map(toSummary),
+    tracks: page.map((row) => ({ ...toSummary(row), caption: captions?.get(row.id) ?? null })),
     nextCursor: rows.length > q.limit && last ? encodeTrackCursor(last) : null,
   };
 }
@@ -224,6 +245,8 @@ export function trackDetail(db: Db, trackId: number): TrackDetail | null {
     samples,
     zones: visits,
     segments,
+    // Phase 6: none inside a held-out identity span (the evaluation runs there).
+    behaviours: trackBehaviourSegments(db, trackId),
   };
 }
 

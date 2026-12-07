@@ -46,6 +46,7 @@ fn config(paused: bool, pose: CameraPose) -> ConfigUpdate {
             crop_fps: 5.0,
             audio: dd_daemon::protocol::AudioSettings::default(),
             embed: dd_daemon::protocol::EmbedSettings::default(),
+            behaviour: dd_daemon::protocol::BehaviourSettings::default(),
             spool_max_mb: 256,
             spool_max_age_days: 7,
         },
@@ -959,4 +960,86 @@ fn a_dog_under_a_disabled_cat_box_is_still_found_by_tiles() {
     };
     assert_eq!(start.class, TrackClass::Dog);
     pipeline.shutdown();
+}
+
+/// Runs `source` on the PTZ camera with a detector that sees nothing, waits `analyse`, then
+/// reports a PTZ move (which flushes the open motion bucket); returns what was sent.
+fn motion_run(source: &str, analyse: Duration) -> Vec<DaemonMessage> {
+    let (tx, mut rx) = mpsc::channel(1024);
+    let source = source.to_owned();
+    let input: InputFactory = Arc::new(move |_: &CameraConfig| {
+        Ok(ffmpeg_command(
+            "ffmpeg",
+            &Input::lavfi(&source),
+            HwAccel::None,
+        ))
+    });
+    let pose = CameraPose {
+        moving: false,
+        preset_id: Some(1),
+        pose_epoch: 1,
+    };
+    let pipeline = Pipeline::start(
+        Ok(Box::new(FakeDetector::from_fn(|_| Vec::new()))),
+        config(false, pose),
+        PipelineOptions::new(input),
+        Outbox::new(tx),
+        cpu_health(),
+    )
+    .unwrap();
+    let handle = pipeline.handle();
+    let mut seen = until(&mut rx, Duration::from_secs(20), |m| {
+        state_is(m, CameraState::Analysing)
+    });
+    std::thread::sleep(analyse);
+    handle.send(Command::Pose(Pose {
+        camera_id: "ptz".into(),
+        moving: true,
+        preset_id: None,
+        pose_epoch: 2,
+    }));
+    seen.extend(until(&mut rx, Duration::from_secs(5), |m| {
+        state_is(m, CameraState::PtzMoving)
+    }));
+    pipeline.shutdown();
+    while let Ok(m) = rx.try_recv() {
+        if let HubIn::Event(m) = m {
+            seen.push(m);
+        }
+    }
+    seen
+}
+
+fn motions(seen: &[DaemonMessage]) -> Vec<&dd_daemon::protocol::Motion> {
+    seen.iter()
+        .filter_map(|m| match m {
+            DaemonMessage::Motion(m) => Some(m),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn moving_scenes_send_motion_buckets_and_still_scenes_none() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: ffmpeg not found");
+        return;
+    }
+    // testsrc2 moves every frame; the PTZ move flushes the open bucket at once.
+    let seen = motion_run("testsrc2=size=640x360:rate=20", Duration::from_millis(2500));
+    let moving = motions(&seen);
+    assert!(!moving.is_empty(), "{seen:?}");
+    for m in &moving {
+        assert_eq!(m.camera_id, "ptz");
+        assert_eq!(m.start_ms % 10_000, 0);
+        assert_eq!(m.end_ms, m.start_ms + 10_000);
+        assert!(m.active_ms > 0 && u64::from(m.active_ms) <= m.end_ms - m.start_ms);
+        assert!(m.peak > 0.005 && m.peak <= 1.0, "{m:?}");
+    }
+    // A flat grey scene never has motion.
+    let seen = motion_run(
+        "color=c=gray:size=640x360:rate=20",
+        Duration::from_millis(2500),
+    );
+    assert!(motions(&seen).is_empty(), "{seen:?}");
 }

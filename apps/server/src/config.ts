@@ -66,7 +66,14 @@ const LEAVES = {
   "analytics.identity": settingsSchema.shape.analytics.shape.identity,
   // One row for the whole stats object (phase 5), merged like audio.
   stats: settingsSchema.shape.stats,
+  // Phase 6: the VLM settings, one row, written only through PATCH /api/vlm/settings (setRoot).
+  vlm: settingsSchema.shape.vlm,
+  // Phase 6: the retention profiles, one row, written only through PATCH /api/storage/retention.
+  retention: settingsSchema.shape.retention,
 } as const;
+
+/** Root settings that settingsPatchSchema leaves out: each has its own route and is replaced whole. */
+export type RootLeaf = "vlm" | "retention";
 
 type LeafKey = keyof typeof LEAVES;
 
@@ -162,6 +169,20 @@ export class SettingsStore {
           .run();
       }
     });
+    const next = this.get();
+    for (const listener of this.#listeners) listener(next);
+    return next;
+  }
+
+  /** Replace a root setting that has its own route (validated; stored as one row). */
+  setRoot<K extends RootLeaf>(key: K, value: Settings[K]): Settings {
+    const now = this.#clock.now();
+    const json = JSON.stringify(LEAVES[key].parse(value));
+    this.#handle.db
+      .insert(settingsTable)
+      .values({ key, value: json, updatedMs: now })
+      .onConflictDoUpdate({ target: settingsTable.key, set: { value: json, updatedMs: now } })
+      .run();
     const next = this.get();
     for (const listener of this.#listeners) listener(next);
     return next;

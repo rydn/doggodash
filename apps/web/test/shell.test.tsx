@@ -45,6 +45,7 @@ describe("nav items", () => {
       "Stats",
       "Label crops",
       "Review & evaluate",
+      "Behaviour",
       "Label an hour",
       "Storage",
       "Health",
@@ -61,6 +62,8 @@ describe("nav items", () => {
       "/dogs",
       "/identity/label",
       "/identity/review",
+      "/behaviour",
+      "/behaviour/review",
     ]);
   });
 
@@ -69,6 +72,7 @@ describe("nav items", () => {
     expect(activeItem("/dogs/tag")?.label).toBe("Tag dogs");
     expect(activeItem("/dogs")?.label).toBe("Dogs");
     expect(activeItem("/barks/review")?.label).toBe("Review barks");
+    expect(activeItem("/behaviour/review")?.label).toBe("Review behaviour");
     expect(activeItem("/livestream")).toBeUndefined();
     expect(pageTitle("/camera/fake-1")).toBe("Camera");
     expect(pageTitle("/timeline/fake-1")).toBe("Timeline");

@@ -102,6 +102,24 @@ analytics:
   # An optional posture head trained with tools/posture-head; set both or neither.
   posture_head: null
   posture_head_sha256: null
+# Auto captions (phase 6): a local vision-language model run by llama.cpp's llama-server, which
+# the server starts on 127.0.0.1 only (a free port, a new key per start, --offline) when there is
+# a job and stops after the idle time in Settings. Off until turned on in Settings; captions are
+# notes on events and never hide or filter anything. Fetch the files with tools/fetch-vlm and
+# install them with deploy/install.sh (models/MODELS.md). Without the files, or with files whose
+# hashes differ from the ones below, the VLM status is no_model.
+vlm:
+  # server_binary: ~/Library/Application Support/DoggoDash/bin/llama-server # default: <data_dir>/bin/llama-server
+  # model: ~/Library/Application Support/DoggoDash/models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf
+  # mmproj: ~/Library/Application Support/DoggoDash/models/vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf
+  # sha256 of the model and its projector (models/MODELS.md). Quote them. The defaults are the
+  # files deploy/install.sh installs (Qwen3-VL-2B-Instruct Q4_K_M and its F16 projector).
+  model_sha256: "089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae"
+  mmproj_sha256: "c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5"
+  model_name: qwen3-vl-2b-instruct-q4_k_m # shown with every caption
+  threads: 4
+  gpu_layers: 99 # layers on Metal; 0 runs on the CPU only
+  ctx_size: 4096
 health:
   offline_after_s: 60
   online_after_s: 30

@@ -1,7 +1,8 @@
 //! Crop embeddings for dog identity (phase 4): a letterboxed 224 x 224 crop of a track's box
 //! goes through `DINOv2-S` ([`Dinov2Embedder`], ort) or the model-free [`FakeEmbedder`] and comes
 //! out as an L2-normalised [`EMBED_DIM`] vector. Also here: the day / IR [`lighting`] of a frame,
-//! the crop JPEG, the optional posture head and the wire format of a vector.
+//! the crop JPEG, the optional posture head, the pose keypoints ([`pose`]) and the wire format
+//! of a vector.
 //!
 //! The embedder is owned by one thread (the daemon's `dd-embed`) and fed one crop at a time.
 
@@ -12,16 +13,22 @@ use serde::{Deserialize, Serialize};
 use crate::detector::EpActive;
 use crate::session::LoadError;
 
+pub mod behaviour;
 pub mod crop;
 pub mod dinov2;
 pub mod fake;
 pub mod lighting;
+pub mod pose;
 pub mod posture;
 
 pub use crop::{CropGeom, JPEG_QUALITY, PAD_RGB, encode_jpeg, letterbox};
 pub use dinov2::{Dinov2Config, Dinov2Embedder};
 pub use fake::FakeEmbedder;
 pub use lighting::{IR_CHROMA_MAX, Lighting, lighting, mean_chroma};
+pub use pose::{
+    FakePose, Keypoints, POSE_INPUT_LEN, POSE_KEYPOINTS, POSE_SIZE, PoseCrop, PoseEstimator,
+    PoseInfo, RtmPose, RtmPoseConfig, decode_simcc, pose_crop,
+};
 pub use posture::{POSTURE_CLASSES, PostureConfig, PostureError, PostureHead, PostureHeadInfo};
 
 /// Side of the square crop every embedder takes.

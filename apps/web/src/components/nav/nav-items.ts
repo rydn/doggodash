@@ -14,6 +14,8 @@ export type NavPath =
   | "/dogs"
   | "/identity/label"
   | "/identity/review"
+  | "/behaviour"
+  | "/behaviour/review"
   | "/barks"
   | "/barks/review"
   | "/audio/label"
@@ -47,6 +49,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { to: "/dogs", label: "Dogs", icon: "paw", group: "Dogs", tab: true, badge: "dogs" },
   { to: "/identity/label", label: "Label crops", icon: "camera", group: "Dogs", more: true },
   { to: "/identity/review", label: "Review & evaluate", icon: "check", group: "Dogs", more: true },
+  { to: "/behaviour", label: "Behaviour", icon: "paw", group: "Dogs", more: true },
+  { to: "/behaviour/review", label: "Review behaviour", icon: "check", group: "Dogs" },
   { to: "/barks", label: "Barks", icon: "wave", group: "Barks", tab: true, badge: "barks" },
   { to: "/barks/review", label: "Review barks", icon: "check", group: "Barks" },
   { to: "/audio/label", label: "Label an hour", icon: "clock", group: "Barks", more: true },

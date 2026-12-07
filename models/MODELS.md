@@ -13,6 +13,10 @@ model-licence policy).
 | RF-DETR S | `models/rfdetr-s.onnx` | Apache-2.0 | [Roboflow/rf-detr-small](https://huggingface.co/Roboflow/rf-detr-small) @ `3bdc4650` | `f6d71e0c…a9db4f` | 115.5 MB | 2026-11-27 |
 | YAMNet | `models/yamnet.onnx` | Apache-2.0 | [tensorflow/models](https://github.com/tensorflow/models/tree/c14bf9ad91962cf189f9f58db2132c06247fcd53/research/audioset/yamnet) @ `c14bf9ad` + `yamnet.h5` | `22e2ca3f…cfd0` | 14.9 MB | 2026-12-04 |
 | DINOv2-S | `models/dinov2-s.onnx` | Apache-2.0 | [facebook/dinov2-small](https://huggingface.co/facebook/dinov2-small/tree/ed25f3a31f01632728cabb09d1542f84ab7b0056) @ `ed25f3a3` | `94cdb026…48b8` | 86.6 MB | 2026-12-04 |
+| RTMPose-m AP-10K | `models/rtmpose-m-ap10k.onnx` | Apache-2.0 (trained on AP-10K, CC-BY-4.0) | [OpenMMLab ONNX SDK zip](https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.zip) `2d754453…87f0` | `8494d535…209a` | 54.5 MB | 2026-12-07 |
+| Qwen3-VL-2B-Instruct Q4_K_M + mmproj F16 | `models/vlm/*.gguf` | Apache-2.0 | [Qwen/Qwen3-VL-2B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/tree/52d6c8ffea26cc873ac5ad116f8631268d7eb503) @ `52d6c8ff` | `089d75c5…c2ae`, `c3d5afbe…aea5` | 1107.4 + 819.4 MB | 2026-12-07 |
+| SmolVLM2-2.2B-Instruct Q4_K_M + mmproj f16 (alternative) | `models/vlm/*.gguf` | Apache-2.0 | [ggml-org/SmolVLM2-2.2B-Instruct-GGUF](https://huggingface.co/ggml-org/SmolVLM2-2.2B-Instruct-GGUF/tree/1bc3c9f74ceafd4c8d4411cc9cf188bba3798f91) @ `1bc3c9f7` | `0cf76814…4f58`, `db9a3a16…14ac4` | 1112.6 + 872.3 MB | 2026-12-07 |
+| llama.cpp `llama-server` (runtime, not a model) | `models/vlm/llama-b13040-bin-macos-arm64.tar.gz` | MIT | [ggml-org/llama.cpp release b13040](https://github.com/ggml-org/llama.cpp/releases/tag/b13040) | `49ea891c…b01e` | 17.2 MB | 2026-12-07 |
 
 The RF-DETR sha256s are of the files the exporter wrote on the date shown (torch 2.15.0,
 transformers 5.25.1, see `tools/export-rfdetr/uv.lock`); YAMNet's is from tensorflow 2.15.1 and
@@ -157,6 +161,126 @@ has no such op (rfdetr's own export mode does the same).
   way.
 - **Posture head (optional):** `tools/posture-head` trains a softmax head over these embeddings
   from the user's own posture labels (`models/posture-head.json`, gitignored, not listed here).
+
+## RTMPose-m AP-10K (dog pose keypoints, phase 6)
+
+### RTMPose-m AP-10K
+
+- **File:** `models/rtmpose-m-ap10k.onnx`
+- **Source:** OpenMMLab's own ONNX export of RTMPose-m trained on AP-10K (the "onnx" link of the
+  RTMPose-m AP-10K row in mmpose `projects/rtmpose/README.md` at tag `v1.3.2`, commit
+  `5408bc76f5b848cf925a0d1857899011d8c5b497`):
+  https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.zip
+  (50709303 bytes, sha256 `2d75445331cf2f21d6e164430f96ffa765cd874872965ae1736932dda03987f0`;
+  member `20230831/rtmpose_onnx/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206/end2end.onnx`,
+  54478120 bytes, sha256 `1cfd1c86e0d9e5d5f95178bcd95ee9a4e8386a624cd3c57519f27ff58cac7f28`,
+  exported by mmdeploy 1.2.0 from mmpose 1.1.0, opset 11). It was exported from the checkpoint
+  https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.pth
+  (54721413 bytes, sha256 `896e3665d849ef7eb9b6ec0995955796cc9810f024fa0aa0bdc18acb0d68bf52`),
+  config `rtmpose-m_8xb64-210e_ap10k-256x256.py`; the tool does not download it (fallback only,
+  see `tools/export-rtmpose/README.md`). The exporter checks both sha256s; no remote code runs.
+- **Licence:**
+  - Code and weights: Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0 (open-mmlab/mmpose
+    is Apache-2.0 and publishes the model zoo weights under the repository licence).
+  - Fine-tuning data: AP-10K (https://github.com/AlexTheBad/AP-10K, commit
+    `181b1a04755e4dc6fe5616ef7a88496f47bfe228`), CC-BY-4.0 ("The dataset follows CC-BY-4.0
+    license", README and repo licence). Attribution: Yu et al., "AP-10K: A Benchmark for Animal
+    Pose Estimation in the Wild", NeurIPS 2021 Datasets and Benchmarks.
+  - Pre-training data (`pt-aic-coco`): COCO keypoints (annotations CC-BY-4.0; images under their
+    Flickr terms) and AI Challenger keypoints (distributed for research; its terms were not
+    re-checked here). Neither dataset is used or redistributed by DoggoDash, only the weights
+    OpenMMLab trained on them. The weights themselves carry no
+    non-commercial term; DoggoDash is personal, non-commercial use either way (memory
+    `architecture/rust-daemon-and-models`), so this is acceptable. Recheck before any
+    commercial use.
+- **Export command:** `uv run --project tools/export-rtmpose python tools/export-rtmpose/export.py`
+  (it also writes the Rust parity fixture `crates/dd-vision/tests/fixtures/rtmpose_reference.json`).
+  The graph is OpenMMLab's, unchanged; the tool pins the batch axis to 1 and the keypoint axis to
+  17, re-infers shapes, adds a doc string and metadata (source, licence, keypoint order) and
+  writes it with deterministic serialisation.
+- **Input:** `input`, shape `[1, 3, 256, 256]`, dtype `float32`, layout NCHW, colour order RGB,
+  normalisation `(v - mean) / std` on 0..255 with mean `[123.675, 116.28, 103.53]` and std
+  `[58.395, 57.12, 57.375]` (ImageNet mean/std x 255). Resize policy (mmpose top-down): the
+  detection box padded x1.25 and expanded to aspect 1:1 around its centre, affine-warped to
+  256 x 256.
+- **Outputs:** `simcc_x` and `simcc_y`: `[1, 17, 512]` float32, SimCC logits per keypoint along x
+  and y, split ratio 2.0 (512 bins over 256 px). Decode (mmpose `get_simcc_maximum`, no softmax):
+  `x = argmax(simcc_x[k]) / 2`, `y = argmax(simcc_y[k]) / 2` in model-input pixels, score
+  `min(max simcc_x[k], max simcc_y[k])`; a score <= 0 is an invalid keypoint. Keypoint order
+  (AP-10K): 0 left eye, 1 right eye, 2 nose, 3 neck, 4 tail root, 5 left shoulder, 6 left elbow,
+  7 left front paw, 8 right shoulder, 9 right elbow, 10 right front paw, 11 left hip, 12 left knee,
+  13 left back paw, 14 right hip, 15 right knee, 16 right back paw.
+- **Opset:** 11 (as published).
+- **Checks:** the pinned model vs OpenMMLab's original on four synthetic images (integer recipes
+  in `export.py`, no photos): max abs 3.7e-6, identical argmax (ONNX Runtime picks other kernels
+  for static shapes, so the outputs are not bit-identical). Accuracy as published: AP 72.2 on the
+  AP-10K validation set.
+- **sha256:** `8494d535dcd788c5586459d226306a24524ac0b75e3b09865aa6d1148013209a`
+- **Size:** 54.5 MB (54477934 bytes). Two runs (onnx 1.23.2, onnxruntime 1.32.0,
+  `tools/export-rtmpose/uv.lock`) wrote byte-identical models and fixtures.
+- **Date added:** 2026-12-07
+- **At run time:** the same sha256 is `RTMPOSE_M_AP10K_SHA256` in
+  `packages/shared/src/server-config.ts` (read by `rtmpose_sha256` in `deploy/lib/common.sh`)
+  and the pose model hash in `config/server.example.yaml`; update all three together after a
+  re-export.
+
+## VLM captions (phase 6)
+
+The caption model runs in llama.cpp's `llama-server`, a supervised native process (Node never
+runs a model). Fetch everything with
+`uv run --project tools/fetch-vlm python tools/fetch-vlm/fetch.py` (default Qwen3-VL-2B plus the
+llama.cpp archive; `--model smolvlm2-2.2b` for the alternative). It downloads only the URLs
+below, by exact commit or release tag, checks size and sha256 before a file is renamed into
+`models/vlm/` (gitignored; the tool also writes `models/vlm/.gitignore` with `*`), and checks the
+llama.cpp archive unpacks safely and contains `llama-server`. Each sha256 below was verified by a
+complete download on the date shown. Qwen2.5-VL-3B stays rejected (Qwen research licence).
+Qwen3-VL-4B-Instruct (Apache-2.0) is allowed when RAM permits but is not pinned yet.
+
+### Qwen3-VL-2B-Instruct (default)
+
+- **Files:** `models/vlm/Qwen3VL-2B-Instruct-Q4_K_M.gguf` (language model) and
+  `models/vlm/mmproj-Qwen3VL-2B-Instruct-F16.gguf` (vision projector)
+- **Source:** Qwen's official GGUF repo
+  https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF, commit
+  `52d6c8ffea26cc873ac5ad116f8631268d7eb503` (2025-11-01), converted from
+  https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct, commit
+  `89644892e4d85e24eaac8bacfd4f463576704203`.
+- **Licence:** Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0 (`license: apache-2.0` in
+  the model cards of both repos at those commits).
+- **sha256:** model `089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae`;
+  mmproj `c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5`
+- **Size:** 1107.4 MB (1107409952 bytes) + 819.4 MB (819394848 bytes)
+- **Date added:** 2026-12-07
+
+### SmolVLM2-2.2B-Instruct (alternative, benchmarked in T12)
+
+- **Files:** `models/vlm/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf` and
+  `models/vlm/mmproj-SmolVLM2-2.2B-Instruct-f16.gguf`
+- **Source:** ggml-org's GGUF conversion https://huggingface.co/ggml-org/SmolVLM2-2.2B-Instruct-GGUF,
+  commit `1bc3c9f74ceafd4c8d4411cc9cf188bba3798f91` (2025-04-30), of
+  https://huggingface.co/HuggingFaceTB/SmolVLM2-2.2B-Instruct (commit
+  `be92141c8d0ceb98596a923c308ac2bbb4a7c466`).
+- **Licence:** Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0 ("We release the SmolVLM2
+  checkpoints under the Apache 2.0 license", HuggingFaceTB model card; `license: apache-2.0` on
+  the GGUF repo).
+- **sha256:** model `0cf76814555b8665149075b74ab6b5c1d428ea1d3d01c1918c12012e8d7c9f58`;
+  mmproj `db9a3a1648cab1ebc3af4a2b0c8145dd8faebf6f7dd7b16e7dc1842229f14ac4`
+- **Size:** 1112.6 MB (1112602656 bytes) + 872.3 MB (872303680 bytes)
+- **Date added:** 2026-12-07
+
+### llama.cpp `llama-server` (runtime)
+
+- **File:** `models/vlm/llama-b13040-bin-macos-arm64.tar.gz`, installed by
+  `deploy/install.sh --vlm-server FILE`
+- **Source:** https://github.com/ggml-org/llama.cpp/releases/tag/b13040 (commit
+  `0c602eb629d974b6aa6642bb83a98a49a2a172c3`, 2026-12-06), asset
+  `llama-b13040-bin-macos-arm64.tar.gz` (macOS arm64, Metal). The sha256 equals GitHub's asset
+  digest. `LLAMA_CPP_TAG` and `LLAMA_CPP_ARCHIVE_SHA256` in `deploy/lib/common.sh` hold the same
+  pin (the fetch-vlm tests check that they agree).
+- **Licence:** MIT (`LICENSE` in the archive and the repository).
+- **sha256:** `49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e`
+- **Size:** 17.2 MB (17195285 bytes)
+- **Date added:** 2026-12-07
 
 ## At run time: location and hash checks
 

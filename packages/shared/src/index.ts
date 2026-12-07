@@ -27,6 +27,10 @@ export {
   NTFY_TOKEN_ENV,
   type ParseServerConfigOptions,
   parseServerConfig,
+  QWEN3_VL_2B_MMPROJ_F16_SHA256,
+  QWEN3_VL_2B_Q4_K_M_SHA256,
+  RTMPOSE_M_AP10K_SHA256,
+  RTMPOSE_MODEL_FILE,
   resolveServerConfigPath,
   SERVER_CONFIG_ENV,
   type ServerConfig,
@@ -35,4 +39,6 @@ export {
   serverConfigSchema,
   serverDataPaths,
   settingsFromServerConfig,
+  VLM_MMPROJ_FILE,
+  VLM_MODEL_FILE,
 } from "./server-config.js";

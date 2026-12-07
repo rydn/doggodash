@@ -3,6 +3,7 @@
 // only. This module imports nothing from analytics.ts (analytics.ts imports the settings and
 // status parts from here).
 import { z } from "zod";
+import { captionSummarySchema } from "./captions.js";
 import {
   cameraIdSchema,
   cameraParamsSchema,
@@ -284,6 +285,8 @@ export const barkEpisodeSummarySchema = z.object({
   clipStartMs: msSchema.nullable(),
   clipEndMs: msSchema.nullable(),
   endReason: barkEndReasonSchema.nullable(),
+  /** The VLM's caption (phase 6); null or absent without one. Never hides or filters an episode. */
+  caption: captionSummarySchema.nullish(),
 });
 
 export const audioLabelSchema = z.object({

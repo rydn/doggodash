@@ -1,8 +1,10 @@
-// One row of the live feed: thumbnail (or kind icon), title, identity chip and a meta line. The
-// whole row is one link to the event behind it (docs/ui-design.md 3.1).
+// One row of the live feed: thumbnail (or kind icon), title, identity chip, the VLM's one-line
+// caption (phase 6, a note only) and a meta line. The whole row is one link to the event behind
+// it (docs/ui-design.md 3.1).
 import type { DetectionClass } from "@doggodash/shared/api";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { FeedCaption } from "../../components/captions/CaptionBlock.js";
 import { cx, Icon, type IconName, RelativeTime } from "../../components/ui/index.js";
 import { BARK_KIND_COLORS } from "../audio-label/labels.js";
 import { CLASS_COLORS, trackDurationMs } from "../events/labels.js";
@@ -29,6 +31,17 @@ export interface FeedRowProps {
   blind?: boolean;
   /** Appeared since the last render: animate in with an accent edge. */
   isNew?: boolean;
+  /**
+   * The caption must stay hidden (held-out span, or spans not loaded yet); default true. Live
+   * items never show one (the caption is written after the event ends).
+   */
+  captionBlind?: boolean;
+}
+
+function RowCaption({ item, blind }: { item: FeedItem; blind: boolean }) {
+  if (item.kind === "alert" || item.live) return null;
+  const known = item.kind === "track" ? item.track.caption : item.episode.caption;
+  return <FeedCaption blind={blind} known={known} />;
 }
 
 function RowLink({
@@ -146,7 +159,14 @@ function Meta({ item, blind }: { item: FeedItem; blind: boolean }) {
   return <span className={styles["meta"]}>{parts}</span>;
 }
 
-export function FeedRow({ item, title, chip, blind = false, isNew = false }: FeedRowProps) {
+export function FeedRow({
+  item,
+  title,
+  chip,
+  blind = false,
+  isNew = false,
+  captionBlind = true,
+}: FeedRowProps) {
   return (
     <li className={cx(styles["row"], isNew && styles["rowNew"])} data-feed-key={item.key}>
       <RowLink item={item} blind={blind}>
@@ -159,6 +179,7 @@ export function FeedRow({ item, title, chip, blind = false, isNew = false }: Fee
               {chip.text}
             </span>
           )}
+          <RowCaption item={item} blind={captionBlind || blind} />
           <Meta item={item} blind={blind} />
         </span>
       </RowLink>

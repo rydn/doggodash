@@ -781,6 +781,14 @@ const dogIff = (status: SQLWrapper, dogId: SQLWrapper) =>
 const oneOfOrNull = (column: SQLWrapper, values: readonly string[]) =>
   sql`${column} IS NULL OR ${oneOf(column, values)}`;
 
+/** Animal keypoints of a pose (AP-10K order); a pose BLOB is POSE_KEYPOINTS x 3 f32 LE. */
+export const POSE_KEYPOINTS = 17;
+export const POSE_BYTES = POSE_KEYPOINTS * 3 * 4;
+
+/** A pose BLOB of POSE_BYTES with its model, or neither. */
+const poseCheck = (pose: SQLWrapper, model: SQLWrapper) =>
+  sql`(${pose} IS NULL AND ${model} IS NULL) OR (${pose} IS NOT NULL AND ${model} IS NOT NULL AND length(${pose}) = ${sql.raw(String(POSE_BYTES))} AND length(${model}) BETWEEN 1 AND 100)`;
+
 export const dogs = sqliteTable(
   "dogs",
   {
@@ -843,6 +851,10 @@ export const trackEmbeddings = sqliteTable(
     /** Relative to the crops dir: <camera>/<YYYY-MM-DD>/<uuid>.jpg; NULL once pruned or unwritten. */
     cropPath: text("crop_path"),
     createdMs: integer("created_ms").notNull(),
+    /** Phase 6: POSE_KEYPOINTS x (x, y, score) f32 LE, x/y normalised to the frame; or NULL. */
+    pose: blob("pose", { mode: "buffer" }),
+    /** "rtmpose-m-ap10k:<sha12>" or "fake"; set exactly when pose is. */
+    poseModel: text("pose_model"),
   },
   (t) => [
     index("track_embeddings_track_ts").on(t.trackId, t.tsMs),
@@ -862,6 +874,7 @@ export const trackEmbeddings = sqliteTable(
       sql`${t.dim} BETWEEN 1 AND ${sql.raw(String(EMBED_DIM_MAX))} AND length(${t.vector}) = ${t.dim} * 4`,
     ),
     check("track_embeddings_posture_json", jsonObjectOrNull(t.posture)),
+    check("track_embeddings_pose", poseCheck(t.pose, t.poseModel)),
   ],
 );
 
@@ -997,6 +1010,10 @@ export const activitySegments = sqliteTable(
     /** Body lengths per second. */
     meanSpeed: real("mean_speed").notNull(),
     samples: integer("samples").notNull(),
+    /** Phase 6: share of the segment's posed samples with the nose below the withers; NULL unknown. */
+    headDownRatio: real("head_down_ratio"),
+    /** Phase 6: share of the segment's samples that had a usable pose; NULL before phase 6. */
+    poseCoverage: real("pose_coverage"),
   },
   (t) => [
     uniqueIndex("activity_segments_track_start").on(t.trackId, t.startMs),
@@ -1006,6 +1023,10 @@ export const activitySegments = sqliteTable(
     check("activity_segments_posture", oneOfOrNull(t.posture, POSTURES)),
     check("activity_segments_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
     check("activity_segments_counts", sql`${t.meanSpeed} >= 0 AND ${t.samples} >= 0`),
+    check(
+      "activity_segments_pose_ratios",
+      sql`(${t.headDownRatio} IS NULL OR ${unit(t.headDownRatio)}) AND (${t.poseCoverage} IS NULL OR ${unit(t.poseCoverage)})`,
+    ),
   ],
 );
 
@@ -1345,5 +1366,339 @@ export const rollupDirty = sqliteTable(
       "rollup_dirty_reasons",
       sql`length(${t.reasons}) <= ${sql.raw(String(ROLLUP_REASONS_MAX))}`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6 (migration 0005_phase6, docs/phase6-design.md): smarter retention facts, motion from the
+// daemon, behaviour samples / windows / segments / labels, and VLM jobs and captions. Nothing here
+// hides a bark: captions and behaviours are annotations only.
+
+/** Retention modes and tiers; mirrored in @doggodash/shared api/storage.ts. */
+export const RETENTION_MODES = ["all", "motion", "active_objects"] as const;
+export const BEHAVIOURS = ["eating", "digging", "toileting"] as const;
+/** The head's classes: BEHAVIOURS plus "other". */
+export const BEHAVIOUR_CLASSES = [...BEHAVIOURS, "other"] as const;
+export const BEHAVIOUR_LABELS = [...BEHAVIOUR_CLASSES, "not_visible"] as const;
+export const BEHAVIOUR_LABEL_SOURCES = ["user"] as const;
+export const VLM_SUBJECT_KINDS = ["track", "bark"] as const;
+export const VLM_JOB_STATES = ["queued", "running", "done", "failed", "skipped"] as const;
+
+/** A behaviour label covers at most 10 minutes. */
+const BEHAVIOUR_LABEL_MAX_MS = 600_000;
+/** Behaviour sample vectors are f16 (2 bytes per value). */
+const F16_BYTES = 2;
+const REASON_MAX = 200;
+const CAPTION_MAX = 400;
+const MODEL_NAME_MAX = 100;
+
+/** A lowercase sha256 hex digest. */
+const isSha256 = (column: SQLWrapper) =>
+  sql`length(${column}) = 64 AND ${column} NOT GLOB '*[^0-9a-f]*'`;
+
+/**
+ * Raw facts about one closed recording segment, written once by the retention summariser
+ * (apps/server retention/summarise.ts). The retention policy combines them with the current
+ * settings at pass time, so changing a mode, days or activeClasses stays retroactive. A segment
+ * without a row is "unknown" and ranks as motion (safe).
+ */
+export const segmentActivity = sqliteTable(
+  "segment_activity",
+  {
+    segmentId: integer("segment_id")
+      .primaryKey()
+      .references(() => recordingSegments.id, { onDelete: "cascade" }),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    /** Overlap with analytics_coverage state 'analysing'. */
+    analysedMs: integer("analysed_ms").notNull(),
+    /** Overlap with motion_spans activity. */
+    motionMs: integer("motion_ms").notNull(),
+    /** Highest changed-pixel fraction of an overlapping motion span (0..1). */
+    motionPeak: real("motion_peak").notNull().default(0),
+    /** JSON {"<class>": {seenMs, movingMs}} of the tracks that overlapped the segment. */
+    classes: text("classes").notNull().default("{}"),
+    /** Overlap with bark episodes. */
+    barkMs: integer("bark_ms").notNull().default(0),
+    computedMs: integer("computed_ms").notNull(),
+    /** Summariser version; rows of an older version are recomputed lazily. */
+    version: integer("version").notNull(),
+  },
+  (t) => [
+    index("segment_activity_camera_start").on(t.cameraId, t.startMs),
+    check("segment_activity_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+    check(
+      "segment_activity_ms",
+      sql`${t.analysedMs} BETWEEN 0 AND ${t.endMs} - ${t.startMs} AND ${t.motionMs} BETWEEN 0 AND ${t.endMs} - ${t.startMs} AND ${t.barkMs} BETWEEN 0 AND ${t.endMs} - ${t.startMs}`,
+    ),
+    check("segment_activity_motion_peak", unit(t.motionPeak)),
+    check(
+      "segment_activity_classes_json",
+      sql`json_valid(${t.classes}) AND json_type(${t.classes}) = 'object'`,
+    ),
+    check("segment_activity_version", sql`${t.version} >= 1`),
+  ],
+);
+
+/** Motion the daemon saw (spooled `motion` messages; adjacent 10 s buckets merged by Node). */
+export const motionSpans = sqliteTable(
+  "motion_spans",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    /** Time with motion inside the span. */
+    activeMs: integer("active_ms").notNull(),
+    /** Highest changed-pixel fraction (0..1). */
+    peak: real("peak").notNull(),
+  },
+  (t) => [
+    index("motion_spans_camera_start").on(t.cameraId, t.startMs),
+    index("motion_spans_start").on(t.startMs),
+    check("motion_spans_end_after_start", sql`${t.endMs} > ${t.startMs}`),
+    check("motion_spans_active", sql`${t.activeMs} BETWEEN 0 AND ${t.endMs} - ${t.startMs}`),
+    check("motion_spans_peak", unit(t.peak)),
+  ],
+);
+
+/**
+ * Behaviour samples of slow dog tracks (track.embedding with purpose "behaviour"). Not identity
+ * embeddings: the gallery and matching never read them. Pruned after the behaviour
+ * sampleRetentionDays, except inside a behaviour label (training data).
+ */
+export const behaviourSamples = sqliteTable(
+  "behaviour_samples",
+  {
+    id: integer("id").primaryKey(),
+    /** The daemon's embeddingId (duplicates from a replay are ignored). */
+    uuid: text("uuid").notNull().unique(),
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    tsMs: integer("ts_ms").notNull(),
+    /** The crop's box, normalised to the frame. */
+    x: real("x").notNull(),
+    y: real("y").notNull(),
+    w: real("w").notNull(),
+    h: real("h").notNull(),
+    /** Body lengths per second; NULL when the daemon had none. */
+    speed: real("speed"),
+    stationary: bool("stationary").notNull(),
+    /** JSON Posture {lying, sitting, standing, other}, or NULL. */
+    posture: text("posture"),
+    /** "dinov2-s:<sha12>" or "fake". */
+    model: text("model").notNull(),
+    dim: integer("dim").notNull(),
+    /** dim x f16 little-endian, L2-normalised. */
+    vector: blob("vector", { mode: "buffer" }).notNull(),
+    pose: blob("pose", { mode: "buffer" }),
+    poseModel: text("pose_model"),
+    createdMs: integer("created_ms").notNull(),
+  },
+  (t) => [
+    index("behaviour_samples_track_ts").on(t.trackId, t.tsMs),
+    index("behaviour_samples_ts").on(t.tsMs),
+    check(
+      "behaviour_samples_box",
+      sql`${unit(t.x)} AND ${unit(t.y)} AND ${unit(t.w)} AND ${unit(t.h)}`,
+    ),
+    check("behaviour_samples_speed", sql`${t.speed} IS NULL OR ${t.speed} >= 0`),
+    check("behaviour_samples_stationary_bool", sql`${t.stationary} IN (0, 1)`),
+    check("behaviour_samples_posture_json", jsonObjectOrNull(t.posture)),
+    check(
+      "behaviour_samples_vector",
+      sql`${t.dim} BETWEEN 1 AND ${sql.raw(String(EMBED_DIM_MAX))} AND length(${t.vector}) = ${t.dim} * ${sql.raw(String(F16_BYTES))}`,
+    ),
+    check("behaviour_samples_pose", poseCheck(t.pose, t.poseModel)),
+    check(
+      "behaviour_samples_model",
+      sql`length(${t.model}) BETWEEN 1 AND ${sql.raw(String(MODEL_NAME_MAX))}`,
+    ),
+  ],
+);
+
+/** The behaviour head's scores of one window of a track (replaced on re-score). */
+export const behaviourWindows = sqliteTable(
+  "behaviour_windows",
+  {
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    /** sha256 of the head that scored the window; a new head re-scores. */
+    headSha: text("head_sha").notNull(),
+    /** JSON {"<class>": probability} over BEHAVIOUR_CLASSES. */
+    scores: text("scores").notNull(),
+    scoredMs: integer("scored_ms").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.trackId, t.startMs] }),
+    index("behaviour_windows_start").on(t.startMs),
+    index("behaviour_windows_head").on(t.headSha),
+    check("behaviour_windows_end_after_start", sql`${t.endMs} > ${t.startMs}`),
+    check("behaviour_windows_head_sha", isSha256(t.headSha)),
+    check(
+      "behaviour_windows_scores_json",
+      sql`json_valid(${t.scores}) AND json_type(${t.scores}) = 'object'`,
+    ),
+  ],
+);
+
+/** What a dog track was doing (hysteresis over its windows; re-derived per track). */
+export const behaviourSegments = sqliteTable(
+  "behaviour_segments",
+  {
+    id: integer("id").primaryKey(),
+    trackId: integer("track_id")
+      .notNull()
+      .references(() => tracks.id, { onDelete: "cascade" }),
+    /** The track's effective dog (denormalised; NULL unless one of the user's dogs). */
+    dogId: integer("dog_id").references(() => dogs.id, { onDelete: "restrict" }),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    kind: text("kind", { enum: BEHAVIOURS }).notNull(),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    /** Mean probability of the kind over the segment's windows. */
+    confidence: real("confidence").notNull(),
+    headSha: text("head_sha").notNull(),
+  },
+  (t) => [
+    uniqueIndex("behaviour_segments_track_kind_start").on(t.trackId, t.kind, t.startMs),
+    index("behaviour_segments_dog_start").on(t.dogId, t.startMs),
+    index("behaviour_segments_camera_start").on(t.cameraId, t.startMs),
+    index("behaviour_segments_start").on(t.startMs),
+    check("behaviour_segments_kind", oneOf(t.kind, BEHAVIOURS)),
+    check("behaviour_segments_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+    check("behaviour_segments_confidence", unit(t.confidence)),
+    check("behaviour_segments_head_sha", isSha256(t.headSha)),
+  ],
+);
+
+/** The user's behaviour truth. Never pruned; a label pins its footage and its samples. */
+export const behaviourLabels = sqliteTable(
+  "behaviour_labels",
+  {
+    id: integer("id").primaryKey(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    /** The track labelled; NULL for a label of the whole frame or once the track was pruned. */
+    trackId: integer("track_id").references(() => tracks.id, { onDelete: "set null" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    label: text("label", { enum: BEHAVIOUR_LABELS }).notNull(),
+    source: text("source", { enum: BEHAVIOUR_LABEL_SOURCES }).notNull().default("user"),
+    createdMs: integer("created_ms").notNull(),
+    updatedMs: integer("updated_ms").notNull(),
+  },
+  (t) => [
+    index("behaviour_labels_camera_start").on(t.cameraId, t.startMs),
+    index("behaviour_labels_start").on(t.startMs),
+    index("behaviour_labels_track").on(t.trackId).where(sql`${t.trackId} IS NOT NULL`),
+    check("behaviour_labels_label", oneOf(t.label, BEHAVIOUR_LABELS)),
+    check("behaviour_labels_source", oneOf(t.source, BEHAVIOUR_LABEL_SOURCES)),
+    check(
+      "behaviour_labels_times",
+      sql`${t.endMs} > ${t.startMs} AND ${t.endMs} - ${t.startMs} <= ${sql.raw(String(BEHAVIOUR_LABEL_MAX_MS))}`,
+    ),
+  ],
+);
+
+/** VLM caption jobs: one per subject (a dog track or a bark episode; no FK, prune by time). */
+export const vlmJobs = sqliteTable(
+  "vlm_jobs",
+  {
+    id: integer("id").primaryKey(),
+    subjectKind: text("subject_kind", { enum: VLM_SUBJECT_KINDS }).notNull(),
+    /** tracks.id or bark_episodes.id. */
+    subjectId: integer("subject_id").notNull(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    state: text("state", { enum: VLM_JOB_STATES }).notNull().default("queued"),
+    /** Why it failed or was skipped (e.g. backlog, footage_gone, timeout); fixed text. */
+    reason: text("reason"),
+    attempts: integer("attempts").notNull().default(0),
+    enqueuedMs: integer("enqueued_ms").notNull(),
+    startedMs: integer("started_ms"),
+    finishedMs: integer("finished_ms"),
+  },
+  (t) => [
+    uniqueIndex("vlm_jobs_subject").on(t.subjectKind, t.subjectId),
+    index("vlm_jobs_state_enqueued").on(t.state, t.enqueuedMs),
+    index("vlm_jobs_enqueued").on(t.enqueuedMs),
+    check("vlm_jobs_subject_kind", oneOf(t.subjectKind, VLM_SUBJECT_KINDS)),
+    check("vlm_jobs_subject_id", sql`${t.subjectId} >= 1`),
+    check("vlm_jobs_state", oneOf(t.state, VLM_JOB_STATES)),
+    check("vlm_jobs_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+    check("vlm_jobs_attempts", sql`${t.attempts} >= 0`),
+    check(
+      "vlm_jobs_reason",
+      sql`${t.reason} IS NULL OR length(${t.reason}) <= ${sql.raw(String(REASON_MAX))}`,
+    ),
+    check(
+      "vlm_jobs_finished",
+      sql`(${t.state} IN ('done', 'failed', 'skipped')) = (${t.finishedMs} IS NOT NULL)`,
+    ),
+  ],
+);
+
+/** A VLM caption of one subject. An annotation: stats, segments and lists never filter on it. */
+export const captions = sqliteTable(
+  "captions",
+  {
+    id: integer("id").primaryKey(),
+    subjectKind: text("subject_kind", { enum: VLM_SUBJECT_KINDS }).notNull(),
+    subjectId: integer("subject_id").notNull(),
+    cameraId: text("camera_id")
+      .notNull()
+      .references(() => cameras.id, { onDelete: "restrict" }),
+    startMs: integer("start_ms").notNull(),
+    endMs: integer("end_ms").notNull(),
+    /** Says "the dog(s)", never a name. */
+    text: text("text").notNull(),
+    /** JSON {eating, digging, toileting, drinking, playing, sleeping: 0..1}. */
+    behaviours: text("behaviours").notNull(),
+    dogsVisible: integer("dogs_visible").notNull(),
+    model: text("model").notNull(),
+    modelSha256: text("model_sha256").notNull(),
+    promptVersion: integer("prompt_version").notNull(),
+    latencyMs: integer("latency_ms").notNull(),
+    createdMs: integer("created_ms").notNull(),
+  },
+  (t) => [
+    uniqueIndex("captions_subject").on(t.subjectKind, t.subjectId),
+    index("captions_camera_start").on(t.cameraId, t.startMs),
+    index("captions_start").on(t.startMs),
+    check("captions_subject_kind", oneOf(t.subjectKind, VLM_SUBJECT_KINDS)),
+    check("captions_subject_id", sql`${t.subjectId} >= 1`),
+    check("captions_end_after_start", sql`${t.endMs} >= ${t.startMs}`),
+    check("captions_text", sql`length(${t.text}) BETWEEN 1 AND ${sql.raw(String(CAPTION_MAX))}`),
+    check(
+      "captions_behaviours_json",
+      sql`json_valid(${t.behaviours}) AND json_type(${t.behaviours}) = 'object'`,
+    ),
+    check("captions_dogs_visible", sql`${t.dogsVisible} BETWEEN 0 AND 3`),
+    check(
+      "captions_model",
+      sql`length(${t.model}) BETWEEN 1 AND ${sql.raw(String(MODEL_NAME_MAX))}`,
+    ),
+    check("captions_model_sha256", isSha256(t.modelSha256)),
+    check("captions_prompt_version", sql`${t.promptVersion} >= 1`),
+    check("captions_latency", sql`${t.latencyMs} >= 0`),
   ],
 );

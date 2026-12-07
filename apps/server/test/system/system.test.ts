@@ -2,7 +2,9 @@ import { auditLog, cameraStreams, cameras, settings } from "@doggodash/db";
 import {
   type CameraSummary,
   defaultAnalyticsSettings,
+  defaultBehaviourSettings,
   defaultStatsSettings,
+  defaultVlmSettings,
   type ProcessStatus,
   type RecorderState,
 } from "@doggodash/shared";
@@ -312,8 +314,11 @@ describe("system area", () => {
         longBark: true,
         unknownAnimal: true,
       },
-      analytics: defaultAnalyticsSettings(),
+      // Phase 6: behaviour settings, retention null (follow retentionDays), VLM off.
+      analytics: { ...defaultAnalyticsSettings(), behaviour: defaultBehaviourSettings() },
       stats: defaultStatsSettings(),
+      retention: null,
+      vlm: defaultVlmSettings(),
     });
 
     const res = await patch("/api/settings", {
@@ -333,8 +338,11 @@ describe("system area", () => {
         longBark: true,
         unknownAnimal: true,
       },
-      analytics: defaultAnalyticsSettings(),
+      // Phase 6: behaviour settings, retention null (follow retentionDays), VLM off.
+      analytics: { ...defaultAnalyticsSettings(), behaviour: defaultBehaviourSettings() },
       stats: defaultStatsSettings(),
+      retention: null,
+      vlm: defaultVlmSettings(),
     };
     expect(res.json()).toEqual(expected);
     expect((await get("/api/settings")).json()).toEqual(expected);

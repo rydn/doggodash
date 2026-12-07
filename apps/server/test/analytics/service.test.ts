@@ -5,13 +5,20 @@ import {
   analyticsCoverage,
   audioCoverage,
   barkEpisodes,
+  behaviourSegments,
+  behaviourWindows,
   cameraPoseLog,
   cameraPresets,
   detectionSettings,
   tracks,
   zones,
 } from "@doggodash/db";
-import { analyticsStatusSchema, type RecorderState, type ServerEvent } from "@doggodash/shared";
+import {
+  analyticsStatusSchema,
+  type RecorderState,
+  RTMPOSE_M_AP10K_SHA256,
+  type ServerEvent,
+} from "@doggodash/shared";
 import { configUpdateSchema, PROTOCOL_VERSION } from "@doggodash/shared/daemon";
 import { asc, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +35,7 @@ import type { PoseChange } from "../../src/ptz/index.js";
 import { STOPPED_RECORDER } from "../../src/recorder/index.js";
 import type { Services } from "../../src/services.js";
 import { readPidFile } from "../../src/supervisor/pidfiles.js";
+import { insertSamples } from "../behaviour/fixture.js";
 import { tempDir, testServices } from "../helpers.js";
 import {
   audioHealth,
@@ -35,6 +43,7 @@ import {
   audioState,
   barkEnd,
   barkStart,
+  behaviourHeadInfo,
   cameraState,
   embedHealth,
   embedModelInfo,
@@ -42,10 +51,12 @@ import {
   type FakeDaemonOptions,
   fakeDaemonSpawn,
   health,
+  poseModelInfo,
   trackEnd,
   trackStart,
   waitFor,
 } from "./fake-daemon.js";
+import { insertTrack } from "./tracks-fixture.js";
 
 const BOTH = [
   { cameraId: "fake-1", state: "analysing" as const },
@@ -906,6 +917,12 @@ describe("analytics embeddings", () => {
     expect(h.readConfig().embedder).toEqual({
       embedder: { kind: "fake" },
       postureHead: null,
+      pose: {
+        kind: "rtmpose",
+        path: join(h.services.paths.dataDir, "models", "rtmpose-m-ap10k.onnx"),
+        sha256: RTMPOSE_M_AP10K_SHA256,
+      },
+      behaviourHead: null,
       cropDir: cropsDir,
       ep: "cpu",
       intraThreads: 1,
@@ -945,6 +962,9 @@ describe("analytics embeddings", () => {
       embedded: 10,
       dropped: 3,
       cropWriteErrors: 0,
+      pose: null,
+      behaviourQueued: 0,
+      behaviourDropped: 0,
     });
 
     // identity.enabled off turns the daemon's embeddings off.
@@ -963,5 +983,45 @@ describe("analytics embeddings", () => {
     expect(h.readConfig().embedder).toBeNull();
     expect(existsSync(h.services.paths.cropsDir)).toBe(false);
     expect(h.analytics.analyticsStatus().embed).toBeNull();
+  });
+});
+
+describe("analytics behaviour (phase 6)", () => {
+  it("scores behaviour windows through the daemon and reports the pose model", async () => {
+    const h = await harness({
+      yaml: "  embedder: fake\n",
+      daemon: {
+        embedModel: embedModelInfo(),
+        poseModel: poseModelInfo(),
+        behaviourHead: behaviourHeadInfo(),
+      },
+      analytics: { behaviour: { scoreTickMs: 60_000 } },
+    });
+    h.daemon.behaviourScorer = (_w, head) =>
+      head.classes.map((c) => (c === "digging" ? 0.9 : 0.1 / 3));
+    await running(h);
+    const db = h.services.db.db;
+    const { id } = insertTrack(db, { startMs: 1_000_000, endMs: 1_020_000 });
+    insertSamples(db, id, 1_001_000, 16, { pose: true });
+    h.analytics.behaviour.scoreNow();
+    await waitFor(
+      () => db.select().from(behaviourWindows).all().length > 0,
+      3000,
+      "scored windows",
+    );
+    expect(h.daemon.messages("behaviour.score")).toHaveLength(1);
+    await waitFor(() => db.select().from(behaviourSegments).all().length > 0, 3000, "segments");
+    expect(db.select().from(behaviourSegments).all()[0]).toMatchObject({
+      trackId: id,
+      kind: "digging",
+      headSha: "b".repeat(64),
+    });
+    expect(h.analytics.behaviour.status()).toMatchObject({ state: "ready" });
+    expect(analyticsStatusSchema.parse(h.analytics.analyticsStatus()).embed?.pose).toMatchObject({
+      state: "ready",
+      model: `fake-pose:${"f".repeat(12)}`,
+    });
+    // Pose model names map to their stored key (with the sha) for new rows.
+    expect(h.analytics.identity.modelKey("fake-pose")).toBe(`fake-pose:${"f".repeat(12)}`);
   });
 });

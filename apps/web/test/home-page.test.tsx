@@ -207,6 +207,31 @@ describe("HomePage", () => {
     expect(rowLink("Howl on Garden")?.getAttribute("href")).toBe("/events?tab=barks&episode=21");
   });
 
+  it("shows embedded captions and makes no caption request per row", async () => {
+    const caption = { id: 1, text: "The dog digs by the fence.", model: "m", createdMs: HOME_NOW };
+    const tracks = [
+      homeTrack(31, 10 * MIN, { caption }),
+      homeTrack(32, 20 * MIN, { caption: null }),
+      // An older server without the field: still no per-row request.
+      homeTrack(33, 30 * MIN),
+    ];
+    const episodes = [
+      homeEpisode(41, 15 * MIN, {
+        caption: { ...caption, id: 2, text: "A dog barks at the gate." },
+      }),
+      homeEpisode(42, 25 * MIN, { caption: null }),
+    ];
+    const { calls } = await renderHome(
+      homeRoutes({
+        "GET /api/analytics/tracks": { body: { tracks, nextCursor: null } },
+        "GET /api/audio/episodes": { body: { items: episodes, nextCursor: null } },
+      }),
+    );
+    expect(await within(feed()).findByText("The dog digs by the fence.")).toBeTruthy();
+    expect(within(feed()).getByText("A dog barks at the gate.")).toBeTruthy();
+    expect(calls.filter((c) => c.url.startsWith("/api/captions"))).toHaveLength(0);
+  });
+
   it("keeps the filter in ?feed= and shows only that kind", async () => {
     const { router } = await renderHome();
     await within(feed()).findByText("Dog A on Garden");

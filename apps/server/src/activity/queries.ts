@@ -34,6 +34,8 @@ const segmentColumns = {
   state: s.state,
   posture: s.posture,
   meanSpeed: s.meanSpeed,
+  headDownRatio: s.headDownRatio,
+  poseCoverage: s.poseCoverage,
 };
 
 /** Segments of a dog or a camera overlapping [from, to), oldest first. */

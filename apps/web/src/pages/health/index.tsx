@@ -1,5 +1,5 @@
 // System health: supervised processes (state, restarts, recent log lines), the analytics daemon,
-// a 24 h minute strip of stream health per camera and stream, and the notifications list
+// the behaviour model and the local VLM, a 24 h minute strip of stream health per camera and stream, and the notifications list
 // (refreshed by the SSE notification.created event). Phones: the process and per-camera tables
 // turn into one card per row (data-label cells, Storage.module.css) and the cards stack.
 import {
@@ -17,6 +17,7 @@ import { formatBytes, formatDateTime, formatDuration } from "../storage/format.j
 import common from "../storage/Storage.module.css";
 import { AnalyticsCard } from "./AnalyticsCard.js";
 import styles from "./Health.module.css";
+import { ModelsCard } from "./ModelsCard.js";
 import { StatsCard } from "./StatsCard.js";
 
 const MINUTE_MS = 60_000;
@@ -161,6 +162,8 @@ export function HealthPage() {
       <AnalyticsCard cameras={cameras.data} />
 
       <StatsCard />
+
+      <ModelsCard />
 
       <section className={common["card"]} aria-label="Stream health">
         <h2>Stream health, last 24 hours</h2>

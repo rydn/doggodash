@@ -35,3 +35,19 @@ models/bark-head*.json
 
 # Trained on the user's own labelled crops; never committed
 models/posture-head*.json
+
+# Phase 6: pose ONNX (covered by models/**/*.onnx above), VLM GGUF files and the llama.cpp
+# server, the behaviour head trained on the user's labels, other weights, tool data and exports.
+models/**/*.gguf
+models/vlm/
+models/behaviour-head*.json
+models/**/*.pt
+models/**/*.pth
+models/**/*.safetensors
+tools/**/data/
+**/exports/
+**/llama-server
+windows.jsonl
+
+# vitest run output
+.vitest/

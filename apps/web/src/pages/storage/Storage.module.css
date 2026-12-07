@@ -266,3 +266,53 @@
 .error {
   color: var(--danger);
 }
+
+/* Retention tiers: a legend and one stacked bar per camera (in the camera cell). */
+.tierLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.tierLegend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.tierBar {
+  display: flex;
+  width: 100%;
+  min-width: 120px;
+  height: 10px;
+  margin-top: var(--space-1);
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.tierBar > span {
+  height: 100%;
+}
+
+@media (max-width: 639.98px) {
+  .table td.rowTitle:has(.tierBar) {
+    display: block;
+  }
+
+  .table td > .tierBar {
+    text-align: left;
+  }
+}
+
+.tierRule {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}

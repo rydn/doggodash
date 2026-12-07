@@ -117,6 +117,37 @@ jobs:
           cache-dependency-glob: tools/posture-head/uv.lock
       - run: uv run --project tools/posture-head --frozen pytest -q tools/posture-head
 
+  # The behaviour-head trainer (phase 6) on synthetic windows: CPU-only torch, numpy and pytest,
+  # no model, no footage, no user data. Also checks the committed parity fixture against its
+  # seeded generator.
+  behaviour-head:
+    name: Behaviour head trainer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.1"
+          enable-cache: true
+          cache-dependency-glob: tools/behaviour-head/uv.lock
+      - run: uv run --project tools/behaviour-head --frozen pytest -q tools/behaviour-head
+
+  # Offline tests only: neither job downloads a model.
+  model-tools:
+    name: Model fetch and export tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.1"
+          enable-cache: true
+          cache-dependency-glob: |
+            tools/export-rtmpose/uv.lock
+            tools/fetch-vlm/uv.lock
+      - run: uv run --project tools/export-rtmpose --frozen pytest -q tools/export-rtmpose
+      - run: uv run --project tools/fetch-vlm --frozen pytest -q tools/fetch-vlm
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

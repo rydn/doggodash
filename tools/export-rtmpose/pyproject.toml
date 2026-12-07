@@ -1,0 +1,18 @@
+[project]
+name = "export-rtmpose"
+version = "0.0.0"
+description = "Offline tool: fetch OpenMMLab's RTMPose-m AP-10K (Apache-2.0 code and weights) ONNX for DoggoDash"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "onnx==1.23.2",
+  "onnxruntime==1.32.0",
+  "numpy==2.5.5",
+]
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.2",
+]
+
+[tool.uv]
+package = false

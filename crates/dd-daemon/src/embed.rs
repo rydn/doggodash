@@ -19,6 +19,24 @@
 //!
 //! A missing or broken model never stops vision or audio: there is no thread, the scheduler is
 //! off and `health.embed` says why (`no_model` or `error`).
+//!
+//! Pose (phase 6): with a pose estimator loaded (`embedder.pose`), every job also carries a
+//! top-down 256 x 256 crop of the box (cut on the pipeline thread), and the thread runs the
+//! estimator right after the embedder; the keypoints, normalised to the frame, go out in
+//! `track.embedding.pose`. A missing model (`no_model`) or another sha256 (`wrong_model`) only
+//! leaves the poses out (`health.embed.pose` says why); a failed inference sends `pose: null`
+//! for that crop and counts an error. Embeddings continue in every case.
+//!
+//! Behaviour sampling (phase 6): besides the identity schedule, a confirmed dog track whose
+//! smoothed speed (settled for [`SPEED_TAU_MS`]) is below `behaviour.maxSpeed` body lengths per
+//! second is sampled every
+//! `1 / behaviour.sampleHz` seconds (`sampleHz` 0 turns it off), on any stream, with the same
+//! quality rules (min height, not at the edge, no overlap, head still). A second daemon-wide
+//! token bucket caps them at `behaviour.maxPerSecond`, and at most [`BEHAVIOUR_QUEUE`] wait for
+//! the thread so they never crowd out identity crops; both drops are counted
+//! (`behaviourDropped`). A behaviour sample is embedded and posed like an identity crop but has
+//! `purpose: behaviour` and no crop JPEG. When a track is due for both on one frame, the
+//! identity crop wins.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
@@ -34,20 +52,22 @@ use dd_vision::classes::ObjectClass;
 use dd_vision::detector::Rgb24Frame;
 use dd_vision::embed::crop::{DEFAULT_MARGIN, EDGE_FRACTION};
 use dd_vision::embed::{
-    Dinov2Config, Dinov2Embedder, EMBED_INPUT_LEN, Embedder, FakeEmbedder, JPEG_QUALITY,
-    PostureConfig, PostureHead, encode_jpeg, encode_vector, letterbox,
+    Dinov2Config, Dinov2Embedder, EMBED_INPUT_LEN, Embedder, EmbedderInfo, FakeEmbedder, FakePose,
+    JPEG_QUALITY, POSE_INPUT_LEN, POSE_SIZE, PoseCrop, PoseEstimator, PostureConfig, PostureHead,
+    RtmPose, RtmPoseConfig, encode_jpeg, encode_vector, letterbox, pose_crop,
 };
 use dd_vision::session::{Ep, LoadError, SessionOptions, coreml_cache_dir};
 use dd_vision::tiling::Resampler;
 use dd_vision::track::{self, Observation, TrackState, TrackView};
 use uuid::Uuid;
 
-use crate::config::{EmbedEp, EmbedderDaemonConfig, EmbedderKind};
+use crate::config::{EmbedEp, EmbedderDaemonConfig, EmbedderKind, PoseKind};
 use crate::health::INFER_WINDOW;
 use crate::pipeline::Outbox;
 use crate::protocol::{
-    DaemonMessage, EmbedHealth, EmbedModelInfo, EmbedSettings, EmbedSource, EmbedState, HeadInfo,
-    Lighting, Posture, TrackEmbedding, clamp_box,
+    BehaviourSettings, BodyPose, DaemonMessage, EmbedHealth, EmbedModelInfo, EmbedPurpose,
+    EmbedSettings, EmbedSource, EmbedState, HeadInfo, Lighting, ModelInfo, ModelInput, PoseHealth,
+    PoseState, Posture, TrackEmbedding, clamp_box,
 };
 use crate::smalldog::to_detector_box;
 
@@ -59,6 +79,16 @@ pub const MAIN_FRESH_MS: i64 = 3_000;
 pub const MAX_OVERLAP_IOU: f64 = 0.05;
 /// Burst of the daemon-wide token bucket.
 pub const BUCKET_BURST: f64 = 2.0;
+/// Behaviour samples that may wait for the embed thread; more are dropped (counted), so the
+/// queue always has room for identity crops.
+pub const BEHAVIOUR_QUEUE: u64 = (QUEUE / 2) as u64;
+/// Time constant of a track's smoothed speed (an exponential moving average), ms.
+pub const SPEED_TAU_MS: f64 = 1_000.0;
+/// A gap between two detections longer than this restarts the smoothed speed.
+pub const SPEED_GAP_MS: i64 = 5_000;
+
+/// A pose crop ([`POSE_INPUT_LEN`] rgb24 bytes) and where it lies in its frame.
+pub type PoseInput = (PoseCrop, Vec<u8>);
 
 /// One crop for the embed thread.
 #[derive(Debug, Clone)]
@@ -73,8 +103,13 @@ pub struct EmbedJob {
     pub px_h: u32,
     pub score: f32,
     pub stationary: bool,
+    /// Identity (crop JPEG written) or a behaviour sample (none).
+    pub purpose: EmbedPurpose,
     /// The letterboxed crop, [`EMBED_INPUT_LEN`] rgb24 bytes.
     pub rgb: Vec<u8>,
+    /// The pose crop ([`POSE_INPUT_LEN`] rgb24 bytes) and where it lies in the frame, when a pose
+    /// estimator is loaded.
+    pub pose: Option<PoseInput>,
 }
 
 /// The embedder's counters and state, shared by the scheduler (queue, drops), the embed thread
@@ -90,6 +125,28 @@ pub struct EmbedMonitor {
     dropped: AtomicU64,
     crop_write_errors: AtomicU64,
     infer_ms: Mutex<VecDeque<f64>>,
+    /// The pose estimator's state and why; `None` when none is configured.
+    pose: Mutex<Option<(PoseState, Option<String>)>>,
+    pose_errors: AtomicU64,
+    pose_infer_ms: Mutex<VecDeque<f64>>,
+    behaviour_queued: AtomicU64,
+    behaviour_dropped: AtomicU64,
+}
+
+fn push_ring(ring: &Mutex<VecDeque<f64>>, ms: f64) {
+    let mut ring = ring.lock().unwrap_or_else(PoisonError::into_inner);
+    if ring.len() >= INFER_WINDOW {
+        ring.pop_front();
+    }
+    ring.push_back(ms);
+}
+
+fn ring_values(ring: &Mutex<VecDeque<f64>>) -> Vec<f64> {
+    ring.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .copied()
+        .collect()
 }
 
 impl EmbedMonitor {
@@ -102,7 +159,31 @@ impl EmbedMonitor {
             dropped: AtomicU64::new(0),
             crop_write_errors: AtomicU64::new(0),
             infer_ms: Mutex::new(VecDeque::with_capacity(INFER_WINDOW)),
+            pose: Mutex::new(None),
+            pose_errors: AtomicU64::new(0),
+            pose_infer_ms: Mutex::new(VecDeque::new()),
+            behaviour_queued: AtomicU64::new(0),
+            behaviour_dropped: AtomicU64::new(0),
         })
+    }
+
+    /// The pose estimator's state (`None`: none configured, `health.embed.pose` null).
+    pub fn set_pose(&self, pose: Option<(PoseState, Option<String>)>) {
+        *self.pose.lock().unwrap_or_else(PoisonError::into_inner) = pose;
+    }
+
+    /// Crops whose pose inference failed.
+    pub fn pose_errors(&self) -> u64 {
+        self.pose_errors.load(Ordering::Relaxed)
+    }
+
+    /// Behaviour samples dropped (queue full or over the behaviour rate cap).
+    pub fn behaviour_dropped(&self) -> u64 {
+        self.behaviour_dropped.load(Ordering::Relaxed)
+    }
+
+    fn drop_behaviour(&self) {
+        self.behaviour_dropped.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -118,11 +199,11 @@ impl EmbedMonitor {
     }
 
     fn record_infer(&self, ms: f64) {
-        let mut ring = self.infer_ms.lock().unwrap_or_else(PoisonError::into_inner);
-        if ring.len() >= INFER_WINDOW {
-            ring.pop_front();
-        }
-        ring.push_back(ms);
+        push_ring(&self.infer_ms, ms);
+    }
+
+    fn record_pose_infer(&self, ms: f64) {
+        push_ring(&self.pose_infer_ms, ms);
     }
 
     /// `health.embed`.
@@ -140,13 +221,21 @@ impl EmbedMonitor {
             embedded: self.embedded.load(Ordering::Relaxed),
             dropped: self.dropped.load(Ordering::Relaxed),
             crop_write_errors: self.crop_write_errors.load(Ordering::Relaxed),
-            infer_ms: self
-                .infer_ms
+            infer_ms: ring_values(&self.infer_ms),
+            pose: self
+                .pose
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .copied()
-                .collect(),
+                .clone()
+                .map(|(state, reason)| PoseHealth {
+                    state,
+                    reason,
+                    infer_ms: ring_values(&self.pose_infer_ms),
+                    errors: self.pose_errors.load(Ordering::Relaxed),
+                }),
+            behaviour_queued: u32::try_from(self.behaviour_queued.load(Ordering::Relaxed))
+                .unwrap_or(u32::MAX),
+            behaviour_dropped: self.behaviour_dropped.load(Ordering::Relaxed),
         }
     }
 }
@@ -156,23 +245,43 @@ impl EmbedMonitor {
 pub struct EmbedLink {
     tx: SyncSender<EmbedJob>,
     monitor: Arc<EmbedMonitor>,
+    /// A pose estimator is loaded: jobs carry a pose crop.
+    pose: bool,
 }
 
 impl EmbedLink {
-    /// Queues a job without waiting; a full queue drops it (counted). False when not queued.
+    /// Queues a job without waiting; a full queue (or, for a behaviour sample, more than
+    /// [`BEHAVIOUR_QUEUE`] behaviour samples waiting) drops it (counted). False when not queued.
     pub fn send(&self, job: EmbedJob) -> bool {
+        let (queued, dropped) = match job.purpose {
+            EmbedPurpose::Identity => (&self.monitor.queued, &self.monitor.dropped),
+            EmbedPurpose::Behaviour => (
+                &self.monitor.behaviour_queued,
+                &self.monitor.behaviour_dropped,
+            ),
+        };
         // Counted first so the embed thread never sees the counter below zero.
-        self.monitor.queued.fetch_add(1, Ordering::Relaxed);
+        let before = queued.fetch_add(1, Ordering::Relaxed);
+        if job.purpose == EmbedPurpose::Behaviour && before >= BEHAVIOUR_QUEUE {
+            queued.fetch_sub(1, Ordering::Relaxed);
+            dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
         match self.tx.try_send(job) {
             Ok(()) => true,
             Err(e) => {
-                self.monitor.queued.fetch_sub(1, Ordering::Relaxed);
+                queued.fetch_sub(1, Ordering::Relaxed);
                 if matches!(e, TrySendError::Full(_)) {
-                    self.monitor.dropped.fetch_add(1, Ordering::Relaxed);
+                    dropped.fetch_add(1, Ordering::Relaxed);
                 }
                 false
             }
         }
+    }
+
+    /// Whether jobs should carry a pose crop.
+    pub const fn wants_pose(&self) -> bool {
+        self.pose
     }
 
     pub fn monitor(&self) -> &Arc<EmbedMonitor> {
@@ -211,13 +320,29 @@ impl TokenBucket {
     }
 }
 
-/// The pipeline's embedding state: the queue and the shared bucket.
+/// The pipeline's embedding state: the queue and the shared buckets.
 #[derive(Debug)]
 pub struct EmbedOut {
     pub link: EmbedLink,
     pub bucket: TokenBucket,
-    /// The global `maxPerSecond`.
+    /// The global `embed.maxPerSecond`.
     pub max_per_second: f32,
+    /// Behaviour samples' own bucket, at the global `behaviour.maxPerSecond`.
+    pub behaviour_bucket: TokenBucket,
+    pub behaviour_max_per_second: f32,
+}
+
+impl EmbedOut {
+    /// With the default rates (the first config replaces them).
+    pub fn new(link: EmbedLink) -> Self {
+        Self {
+            link,
+            bucket: TokenBucket::default(),
+            max_per_second: EmbedSettings::default().max_per_second,
+            behaviour_bucket: TokenBucket::default(),
+            behaviour_max_per_second: BehaviourSettings::default().max_per_second,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -225,6 +350,73 @@ struct TrackSched {
     count: u32,
     last_ms: Option<i64>,
     last_main_ms: Option<i64>,
+    /// The last detection (ts, centre x, centre y) and the smoothed speed in body lengths per
+    /// second (`None` until the second detection).
+    seen: Option<(i64, f64, f64)>,
+    speed: Option<f64>,
+    /// When the smoothed speed (re)started; it is trusted once [`SPEED_TAU_MS`] old.
+    speed_since: Option<i64>,
+    behaviour_last_ms: Option<i64>,
+}
+
+impl TrackSched {
+    /// Updates the smoothed speed with a detection of `bbox` at `ts`.
+    fn observe(&mut self, ts: i64, bbox: track::BBox) {
+        let (cx, cy) = (bbox.x + bbox.w / 2.0, bbox.y + bbox.h / 2.0);
+        let body = bbox.w.max(bbox.h);
+        match self.seen {
+            Some((last, _, _)) if ts <= last => return,
+            Some((last, px, py)) if body > 0.0 => {
+                let dt = ts - last;
+                #[allow(clippy::cast_precision_loss)] // ms gaps are small
+                let dt_ms = dt as f64;
+                let v = (cx - px).hypot(cy - py) / body / (dt_ms / 1000.0);
+                self.speed = match self.speed {
+                    Some(s) if dt <= SPEED_GAP_MS => {
+                        let alpha = 1.0 - (-dt_ms / SPEED_TAU_MS).exp();
+                        Some(s + alpha * (v - s))
+                    }
+                    _ => {
+                        self.speed_since = Some(ts);
+                        Some(v)
+                    }
+                };
+            }
+            _ => {}
+        }
+        self.seen = Some((ts, cx, cy));
+    }
+
+    /// Due for an identity crop on `offer`'s frame (the schedule and the main stream
+    /// preference; not the quality rules).
+    fn identity_due(&self, offer: &Offer<'_>, t: &TrackView<ObjectClass>) -> bool {
+        let s = offer.settings;
+        let ts = offer.ts_ms;
+        if self.count >= s.max_per_track {
+            return false;
+        }
+        if offer.source == EmbedSource::Sub
+            && offer.main_running
+            && ts - self.last_main_ms.unwrap_or(t.start_ms) <= MAIN_FRESH_MS
+        {
+            return false;
+        }
+        self.last_ms
+            .is_none_or(|last| ts - last >= interval_ms(s, self.count, t.stationary))
+    }
+
+    /// Due for a behaviour sample at `ts`: slow enough and its interval passed.
+    fn behaviour_due(&self, ts: i64, b: &BehaviourSettings) -> bool {
+        #[allow(clippy::cast_possible_truncation)] // a whole number of ms
+        let settled = self
+            .speed_since
+            .is_some_and(|since| ts - since >= SPEED_TAU_MS as i64);
+        settled
+            && self.speed.is_some_and(|v| v < f64::from(b.max_speed))
+            && self
+                .behaviour_last_ms
+                .is_none_or(|last| ts - last >= behaviour_interval_ms(b.sample_hz))
+    }
 }
 
 /// One frame offered to a camera's scheduler.
@@ -238,6 +430,8 @@ pub struct Offer<'a> {
     /// The PTZ head is moving.
     pub moving: bool,
     pub settings: &'a EmbedSettings,
+    /// The camera's behaviour sampling settings.
+    pub behaviour: &'a BehaviourSettings,
     /// The camera's dog-group tracks after this frame's update.
     pub tracks: &'a [TrackView<ObjectClass>],
     /// This frame's observations (for the score of a track's detection).
@@ -323,29 +517,27 @@ impl EmbedScheduler {
         if !s.enabled {
             return;
         }
+        let b = offer.behaviour;
+        let behaviour_on = b.sample_hz.is_finite() && b.sample_hz > 0.0;
         let ts = offer.ts_ms;
         let (_, frame_h) = offer.frame.size();
+        // False once the identity bucket ran dry: no identity token for anyone this frame.
+        let mut identity_tokens = true;
         for t in offer.tracks {
             if t.state != TrackState::Confirmed || t.last_seen_ms != ts {
                 continue;
             }
             let st = self.tracks.entry(t.id).or_default();
+            st.observe(ts, t.bbox);
             if offer.source == EmbedSource::Main {
                 st.last_main_ms = Some(ts);
             }
-            if offer.moving || st.count >= s.max_per_track {
+            if offer.moving {
                 continue;
             }
-            if offer.source == EmbedSource::Sub && offer.main_running {
-                let since = st.last_main_ms.unwrap_or(t.start_ms);
-                if ts - since <= MAIN_FRESH_MS {
-                    continue;
-                }
-            }
-            if st
-                .last_ms
-                .is_some_and(|last| ts - last < interval_ms(s, st.count, t.stationary))
-            {
+            let identity_due = identity_tokens && st.identity_due(offer, t);
+            let behaviour_due = behaviour_on && st.behaviour_due(ts, b);
+            if !(identity_due || behaviour_due) {
                 continue;
             }
             let h = px_h(t.bbox, frame_h);
@@ -359,22 +551,32 @@ impl EmbedScheduler {
             if overlaps {
                 continue;
             }
-            if !out.bucket.take(out.max_per_second, Instant::now()) {
-                // No token for anyone this frame.
-                return;
+            let now = Instant::now();
+            let mut purpose = None;
+            if identity_due {
+                if out.bucket.take(out.max_per_second, now) {
+                    purpose = Some(EmbedPurpose::Identity);
+                    st.last_ms = Some(ts);
+                } else {
+                    identity_tokens = false;
+                }
             }
-            st.last_ms = Some(ts);
-            let mut rgb = vec![0; EMBED_INPUT_LEN];
-            if let Err(e) = letterbox(
-                offer.frame,
-                to_detector_box(t.bbox),
-                DEFAULT_MARGIN,
-                &mut rgb,
-                &mut self.resampler,
-            ) {
-                tracing::debug!(camera = %offer.camera_id, error = %e, "crop not cut");
+            if purpose.is_none() && behaviour_due {
+                // Due either way: a sample over the cap is dropped, not postponed.
+                st.behaviour_last_ms = Some(ts);
+                if out.behaviour_bucket.take(out.behaviour_max_per_second, now) {
+                    purpose = Some(EmbedPurpose::Behaviour);
+                } else {
+                    out.link.monitor.drop_behaviour();
+                }
+            }
+            let Some(purpose) = purpose else {
                 continue;
-            }
+            };
+            let Some((rgb, pose)) = cut(offer, t, out.link.wants_pose(), &mut self.resampler)
+            else {
+                continue;
+            };
             let lighting = match self.lighting {
                 Some((lts, src, l)) if lts == ts && src == offer.source => l,
                 _ => {
@@ -395,21 +597,60 @@ impl EmbedScheduler {
                 px_h: h,
                 score: score_of(t.bbox, offer.observations),
                 stationary: t.stationary,
+                purpose,
                 rgb,
+                pose,
             };
-            if out.link.send(job) {
+            if out.link.send(job) && purpose == EmbedPurpose::Identity {
                 st.count += 1;
             }
         }
     }
 }
 
-/// A loaded embedder and its optional posture head.
+/// The letterboxed crop of `t` and, with `pose`, its pose crop (left out when it cannot be cut);
+/// `None` when the crop cannot be cut.
+fn cut(
+    offer: &Offer<'_>,
+    t: &TrackView<ObjectClass>,
+    pose: bool,
+    rs: &mut Resampler,
+) -> Option<(Vec<u8>, Option<PoseInput>)> {
+    let mut rgb = vec![0; EMBED_INPUT_LEN];
+    let bbox = to_detector_box(t.bbox);
+    if let Err(e) = letterbox(offer.frame, bbox, DEFAULT_MARGIN, &mut rgb, rs) {
+        tracing::debug!(camera = %offer.camera_id, error = %e, "crop not cut");
+        return None;
+    }
+    if !pose {
+        return Some((rgb, None));
+    }
+    let mut pose_rgb = vec![0; POSE_INPUT_LEN];
+    match pose_crop(offer.frame, bbox, &mut pose_rgb, rs) {
+        Ok(crop) => Some((rgb, Some((crop, pose_rgb)))),
+        Err(e) => {
+            tracing::debug!(camera = %offer.camera_id, error = %e, "pose crop not cut");
+            Some((rgb, None))
+        }
+    }
+}
+
+/// The interval between two behaviour samples of a track at `sample_hz` (> 0).
+#[allow(clippy::cast_possible_truncation)] // at least 250 ms
+fn behaviour_interval_ms(sample_hz: f32) -> i64 {
+    (1000.0 / f64::from(sample_hz)).round() as i64
+}
+
+/// A loaded embedder, its optional posture head and its optional pose estimator.
 pub struct Loaded {
     pub embedder: Box<dyn Embedder>,
     pub head: Option<PostureHead>,
     /// Why the posture head is missing although configured (health reason).
     pub head_error: Option<String>,
+    pub pose: Option<Box<dyn PoseEstimator>>,
+    /// The pose estimator's state and why (`health.embed.pose`); `None` when none is
+    /// configured.
+    pub pose_status: Option<(PoseState, Option<String>)>,
 }
 
 impl std::fmt::Debug for Loaded {
@@ -417,6 +658,8 @@ impl std::fmt::Debug for Loaded {
         f.debug_struct("Loaded")
             .field("embedder", &self.embedder.info())
             .field("head", &self.head.as_ref().map(PostureHead::info))
+            .field("pose", &self.pose.as_ref().map(|p| p.info()))
+            .field("pose_status", &self.pose_status)
             .finish_non_exhaustive()
     }
 }
@@ -427,7 +670,48 @@ impl Loaded {
             embedder,
             head: None,
             head_error: None,
+            pose: None,
+            pose_status: None,
         }
+    }
+
+    /// With a loaded pose estimator (state `ready`).
+    #[must_use]
+    pub fn with_pose(mut self, pose: Box<dyn PoseEstimator>) -> Self {
+        self.pose = Some(pose);
+        self.pose_status = Some((PoseState::Ready, None));
+        self
+    }
+
+    /// What a behaviour head is checked against: the embedder's info and the pose model's name
+    /// and raw sha256 (`fake` for the fakes, as a head trained on them names them).
+    pub fn head_inputs(&self) -> (EmbedderInfo, Option<ModelInfo>) {
+        let pose = self.pose.as_ref().map(|p| {
+            let info = p.info();
+            ModelInfo {
+                name: info.name,
+                sha256: info.sha256,
+                input: ModelInput {
+                    width: POSE_SIZE,
+                    height: POSE_SIZE,
+                },
+            }
+        });
+        (self.embedder.info(), pose)
+    }
+
+    /// `hello.poseModel`: `None` without a loaded pose estimator. The fake's sha256 is sent as
+    /// all zeros, like the fake embedder's.
+    pub fn pose_model_info(&self) -> Option<ModelInfo> {
+        let info = self.pose.as_ref()?.info();
+        Some(ModelInfo {
+            name: info.name,
+            sha256: hex_or_zeros(info.sha256),
+            input: ModelInput {
+                width: POSE_SIZE,
+                height: POSE_SIZE,
+            },
+        })
     }
 
     /// `hello.embedModel`. The protocol's sha256 is 64 hex digits: the fake embedder, whose
@@ -435,10 +719,9 @@ impl Loaded {
     /// would refuse the whole hello.
     pub fn model_info(&self) -> EmbedModelInfo {
         let info = self.embedder.info();
-        let hex = info.sha256.len() == 64 && info.sha256.bytes().all(|b| b.is_ascii_hexdigit());
         EmbedModelInfo {
             name: info.name,
-            sha256: if hex { info.sha256 } else { "0".repeat(64) },
+            sha256: hex_or_zeros(info.sha256),
             dim: u32::try_from(info.dim).unwrap_or(u32::MAX),
             posture_head: self.head.as_ref().map(|h| HeadInfo {
                 version: h.info().version,
@@ -448,14 +731,57 @@ impl Loaded {
     }
 }
 
+/// A 64 hex digit sha256 as is; anything else (a fake's "fake") as 64 zeros.
+fn hex_or_zeros(sha256: String) -> String {
+    if sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        sha256
+    } else {
+        "0".repeat(64)
+    }
+}
+
+/// Loads the configured pose estimator. `Err` carries the health state (`no_model` for a
+/// missing file, `wrong_model` for another sha256, `error` otherwise) and the reason.
+fn load_pose(
+    kind: &PoseKind,
+    config: &EmbedderDaemonConfig,
+    coreml_root: &Path,
+) -> Result<Box<dyn PoseEstimator>, (PoseState, String)> {
+    match kind {
+        PoseKind::Fake => Ok(Box::new(FakePose::new())),
+        PoseKind::Rtmpose { path, sha256 } => {
+            let mut c = RtmPoseConfig::new(path, sha256);
+            c.session = SessionOptions {
+                intra_threads: config.intra_threads(),
+            };
+            if config.ep == EmbedEp::Auto {
+                c.ep = Ep::Coreml {
+                    cache_dir: Some(coreml_cache_dir(&coreml_root.join("pose"), sha256)),
+                };
+            }
+            RtmPose::load(&c)
+                .map(|p| Box::new(p) as Box<dyn PoseEstimator>)
+                .map_err(|e| {
+                    let state = match e {
+                        LoadError::ModelMissing(_) => PoseState::NoModel,
+                        LoadError::HashMismatch { .. } => PoseState::WrongModel,
+                        _ => PoseState::Error,
+                    };
+                    (state, e.to_string())
+                })
+        }
+    }
+}
+
 /// The embedder, or the health state and reason why there is none.
 pub type EmbedSlot = Result<Loaded, (EmbedState, String)>;
 
 /// Loads the configured embedder (`no_model` when the model file is missing, `error` for an
 /// invalid block, a hash mismatch or a broken model). A posture head that fails to load is
-/// logged and left out; the embedder still runs. `coreml_root` is the daemon's `CoreML` cache
-/// root; the embedder's cache lives in its own `embed/` subdirectory so the detector's cache
-/// pruning never touches it.
+/// logged and left out; the embedder still runs. So is a pose estimator that fails to load
+/// (`pose_status` says why). `coreml_root` is the daemon's `CoreML` cache root; the embedder's
+/// cache lives in its own `embed/` subdirectory (the pose model's in `pose/`) so the detector's
+/// cache pruning never touches it.
 pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> EmbedSlot {
     if let Err(e) = config.validate() {
         tracing::error!(error = %e, "invalid embedder config, embeddings off");
@@ -504,8 +830,23 @@ pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> Embed
             }
         }
     }
+    if let Some(kind) = &config.pose {
+        match load_pose(kind, config, coreml_root) {
+            Ok(pose) => loaded = loaded.with_pose(pose),
+            Err((state, reason)) => {
+                tracing::warn!(error = %reason, ?state, "pose model unavailable, embeddings without poses");
+                loaded.pose_status = Some((state, Some(reason)));
+            }
+        }
+    }
     let info = loaded.embedder.info();
-    tracing::info!(model = %info.name, ep = ?info.ep, head = loaded.head.is_some(), "embedder loaded");
+    tracing::info!(
+        model = %info.name,
+        ep = ?info.ep,
+        head = loaded.head.is_some(),
+        pose = loaded.pose.is_some(),
+        "embedder loaded"
+    );
     Ok(loaded)
 }
 
@@ -524,9 +865,11 @@ impl EmbedPipeline {
         monitor: Arc<EmbedMonitor>,
     ) -> std::io::Result<(Self, EmbedLink)> {
         let (tx, rx) = mpsc::sync_channel(QUEUE);
+        monitor.set_pose(loaded.pose_status.clone());
         let link = EmbedLink {
             tx,
             monitor: Arc::clone(&monitor),
+            pose: loaded.pose.is_some(),
         };
         let thread = thread::Builder::new()
             .name("dd-embed".into())
@@ -557,9 +900,13 @@ fn run(
     rx: &Receiver<EmbedJob>,
 ) {
     let model = loaded.embedder.info().name;
+    let pose_model = loaded.pose.as_ref().map(|p| p.info().name);
     let mut errors = 0u64;
     for job in rx {
-        monitor.queued.fetch_sub(1, Ordering::Relaxed);
+        match job.purpose {
+            EmbedPurpose::Identity => monitor.queued.fetch_sub(1, Ordering::Relaxed),
+            EmbedPurpose::Behaviour => monitor.behaviour_queued.fetch_sub(1, Ordering::Relaxed),
+        };
         let started = Instant::now();
         let vector = match loaded.embedder.embed(&job.rgb) {
             Ok(v) => v,
@@ -581,15 +928,41 @@ fn run(
                 other,
             }
         });
-        let crop_path = match write_crop(crop_dir, &job) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                let n = monitor.crop_write_errors.fetch_add(1, Ordering::Relaxed) + 1;
-                if n.is_power_of_two() {
-                    tracing::warn!(error = %e, count = n, "writing a crop failed");
+        let pose = match (loaded.pose.as_mut(), &job.pose, &pose_model) {
+            (Some(estimator), Some((crop, rgb)), Some(name)) => {
+                let started = Instant::now();
+                match estimator.estimate(rgb) {
+                    Ok(kps) => {
+                        monitor.record_pose_infer(started.elapsed().as_secs_f64() * 1000.0);
+                        Some(BodyPose {
+                            model: name.clone(),
+                            keypoints: crop.keypoints_to_frame(&kps).to_vec(),
+                        })
+                    }
+                    Err(e) => {
+                        let n = monitor.pose_errors.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n.is_power_of_two() {
+                            tracing::warn!(error = %e, count = n, "pose inference failed");
+                        }
+                        None
+                    }
                 }
-                None
             }
+            _ => None,
+        };
+        // A behaviour sample keeps no JPEG (labelling uses the recording).
+        let crop_path = match job.purpose {
+            EmbedPurpose::Behaviour => None,
+            EmbedPurpose::Identity => match write_crop(crop_dir, &job) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    let n = monitor.crop_write_errors.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() {
+                        tracing::warn!(error = %e, count = n, "writing a crop failed");
+                    }
+                    None
+                }
+            },
         };
         outbox.emit(DaemonMessage::TrackEmbedding(TrackEmbedding {
             track_id: job.track_id,
@@ -605,6 +978,8 @@ fn run(
             vector: encode_vector(&vector),
             posture,
             crop_path,
+            purpose: job.purpose,
+            pose,
         }));
         monitor.embedded.fetch_add(1, Ordering::Relaxed);
     }

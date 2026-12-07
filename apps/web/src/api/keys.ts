@@ -85,6 +85,26 @@ export const queryKeys = {
     interactions: (query: IdentityKeyQuery) => ["activity", "interactions", query] as const,
   },
   /**
+   * Behaviour (phase 6). Under the activity prefix: segment changes emit activity.updated, which
+   * invalidates activity.all() and so every behaviour list, the review queue and the evaluation.
+   */
+  behaviour: {
+    all: () => ["activity", "behaviour"] as const,
+    status: () => ["activity", "behaviour", "status"] as const,
+    segments: (query: IdentityKeyQuery) => ["activity", "behaviour", "segments", query] as const,
+    review: () => ["activity", "behaviour", "review"] as const,
+    reviewOf: (query: IdentityKeyQuery) => ["activity", "behaviour", "review", query] as const,
+    evaluation: () => ["activity", "behaviour", "evaluation"] as const,
+  },
+  /** VLM captions (phase 6): no SSE event; a pending job polls its own subject. */
+  captions: {
+    all: () => ["captions"] as const,
+    subject: (subject: string) => ["captions", subject] as const,
+  },
+  vlm: {
+    status: () => ["vlm", "status"] as const,
+  },
+  /**
    * Statistics (phase 5). stats.updated invalidates all(): rollups of any day may have changed.
    * Each query object holds only its filters (pages/stats/queries.ts builds them).
    */

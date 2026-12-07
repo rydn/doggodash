@@ -1,0 +1,310 @@
+/* Behaviour hub (/behaviour) and the behaviour review queue (/behaviour/review). */
+
+.error {
+  margin: 0;
+  color: var(--danger);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.pad {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+}
+
+.links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* ---------------------------------------------------------------------------------------- */
+/* Queue: one card at a time, max 560px, answers in thumb reach. */
+
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.titleRow h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.progress {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.card {
+  overflow: hidden;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.camera {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: var(--surface-2);
+}
+
+.stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+/* The dog's box at the window middle, placed inside the contained video (boxOnStage). */
+.box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.bigPlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 72px;
+  height: 72px;
+  margin: -36px 0 0 -36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-overlay);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.bigPlay:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.bigPlay:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.bigPlayPlaying {
+  opacity: 0.25;
+}
+
+.bigPlayPlaying:hover,
+.bigPlayPlaying:focus-visible {
+  opacity: 1;
+}
+
+.caption {
+  margin: 0;
+  padding: var(--space-3) var(--space-3) 0;
+  font-size: var(--text-sm);
+}
+
+.whichDog {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.trackLink {
+  margin-left: auto;
+}
+
+/* Sticky answer area above the tab bar on phones, at the bottom on desktop. */
+.bar {
+  position: sticky;
+  bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+  z-index: 2;
+  padding: var(--space-3) 0;
+  background: var(--bg);
+}
+
+@media (min-width: 1024px) {
+  .bar {
+    bottom: 0;
+  }
+}
+
+.answers {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.kindButtons {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-2);
+}
+
+@media (min-width: 480px) {
+  .kindButtons {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.answers button {
+  min-height: var(--tap-lg);
+}
+
+/* Key hints only where there is a keyboard and a fine pointer. */
+.kbd {
+  display: none;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .kbd {
+    display: inline-block;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------- */
+/* Hub */
+
+.hub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+}
+
+.hub h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.cta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--tap-lg);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+}
+
+.cta:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.ctaText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ctaText .muted {
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px var(--space-4);
+  margin: var(--space-2) 0 0;
+}
+
+.facts dt {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.facts dd {
+  margin: 0 0 var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .facts {
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px var(--space-4);
+  }
+
+  .facts dd {
+    margin: 0;
+  }
+}
+
+/* Five short columns: fits a phone without turning rows into cards. */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.table th,
+.table td {
+  padding: 6px 4px;
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+}
+
+.table thead th {
+  color: var(--text-muted);
+  font-weight: var(--weight-medium);
+}
+
+.table th:first-child {
+  text-align: left;
+}

@@ -14,7 +14,7 @@ import type { EventBus } from "./http/events.js";
 import { createLive, type LiveService } from "./live/index.js";
 import type { Logger } from "./log.js";
 import { createNotify, type NotifyService } from "./notify/index.js";
-import { createPlayback, type PlaybackService } from "./playback/index.js";
+import { clipSegmentsInUse, createPlayback, type PlaybackService } from "./playback/index.js";
 import { createPtz, type PtzService } from "./ptz/index.js";
 import { createRecorder, type RecorderOptions, type RecorderService } from "./recorder/index.js";
 import { createRetention, type RetentionService } from "./retention/index.js";
@@ -23,6 +23,7 @@ import type { Secrets } from "./secrets.js";
 import { createStats, type StatsOptions, type StatsService } from "./stats/index.js";
 import { createSystem, type SystemService } from "./system/index.js";
 import { createTalkback, type TalkbackService } from "./talkback/index.js";
+import { createVlm, type VlmOptions, type VlmService } from "./vlm/index.js";
 
 /** What every area gets: config, database, logging, timers and the event bus. */
 export interface Core {
@@ -72,6 +73,7 @@ export interface Areas {
   talkback: TalkbackService;
   analytics: AnalyticsService;
   stats: StatsService;
+  vlm: VlmService;
 }
 
 export type AreaName = keyof Areas;
@@ -99,6 +101,8 @@ export const START_ORDER: readonly AreaName[] = [
   "talkback",
   "analytics",
   "stats",
+  // Phase 6: captions last; it only reads closed events and footage.
+  "vlm",
 ];
 
 /**
@@ -109,6 +113,7 @@ export const START_ORDER: readonly AreaName[] = [
 export const STOP_ORDER: readonly AreaName[] = [
   "live",
   "talkback",
+  "vlm",
   "stats",
   "analytics",
   "ptz",
@@ -128,6 +133,7 @@ export interface AreaOptions {
   recorder?: Partial<RecorderOptions>;
   analytics?: AnalyticsOptions;
   stats?: Partial<StatsOptions>;
+  vlm?: VlmOptions;
 }
 
 /** Build every area service. Dependencies between areas are explicit and acyclic. */
@@ -137,9 +143,15 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
   const go2rtc = createGo2rtc(core);
   const recorder = createRecorder({ ...core, go2rtc, notify }, options.recorder);
   const health = createHealth({ ...core, go2rtc, recorder, notify });
-  const retention = createRetention({ ...core, recorder, notify });
-  const backup = createBackup({ ...core, notify });
   const playback = createPlayback(core);
+  // Clip exports pin the segments they read (phase 6).
+  const retention = createRetention({
+    ...core,
+    recorder,
+    notify,
+    clipsInUse: () => clipSegmentsInUse(playback),
+  });
+  const backup = createBackup({ ...core, notify });
   const ptz = createPtz(core);
   const live = createLive({ ...core, go2rtc });
   const analytics = createAnalytics({ ...core, go2rtc, ptz, recorder }, options.analytics);
@@ -147,6 +159,7 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
   const talkbackDeps = { ...core, go2rtc, live, analytics };
   const talkback = createTalkback(talkbackDeps);
   const stats = createStats({ ...core, notify }, options.stats);
+  const vlm = createVlm({ ...core, notify, analytics }, options.vlm);
   const system = createSystem({
     ...core,
     go2rtc,
@@ -172,6 +185,7 @@ export function createAreas(core: Core, options: AreaOptions = {}): Areas {
     talkback,
     analytics,
     stats,
+    vlm,
   };
 }
 

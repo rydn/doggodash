@@ -4,6 +4,7 @@
 
 pub mod audio;
 pub mod auth;
+pub mod behaviour;
 pub mod config;
 pub mod embed;
 pub mod health;

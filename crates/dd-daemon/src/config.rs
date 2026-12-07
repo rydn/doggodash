@@ -112,6 +112,14 @@ pub struct EmbedderDaemonConfig {
     pub embedder: EmbedderKind,
     #[serde(default)]
     pub posture_head: Option<ModelConfig>,
+    /// Pose keypoints on every embedded crop (phase 6); absent or `null` means none
+    /// (`health.embed.pose` null, `Hello.poseModel` null).
+    #[serde(default)]
+    pub pose: Option<PoseKind>,
+    /// The behaviour head (`tools/behaviour-head` JSON) `behaviour.score` uses; absent or
+    /// `null` means none (`Hello.behaviourHead` null, every request answered `no_head`).
+    #[serde(default)]
+    pub behaviour_head: Option<ModelConfig>,
     /// Absolute; crop JPEGs go to `<cropDir>/<camera>/<YYYY-MM-DD>/<embeddingId>.jpg`.
     pub crop_dir: PathBuf,
     /// `cpu` (default) or `auto` (`CoreML` when it builds, else the CPU).
@@ -131,6 +139,21 @@ pub struct EmbedderDaemonConfig {
 pub enum EmbedderKind {
     /// `DINOv2-S` (`models/dinov2-s.onnx`), refused unless its sha256 matches.
     Dinov2 { path: PathBuf, sha256: String },
+    /// The deterministic model-free fake (tests, fake camera).
+    Fake,
+}
+
+/// The pose estimator of the `embedder` block. It shares the embedder's `ep` and threads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PoseKind {
+    /// `RTMPose-m` AP-10K (`models/rtmpose-m-ap10k.onnx`): a missing file is `no_model`, another
+    /// sha256 `wrong_model`; embeddings continue either way.
+    Rtmpose { path: PathBuf, sha256: String },
     /// The deterministic model-free fake (tests, fake camera).
     Fake,
 }
@@ -161,6 +184,20 @@ impl EmbedderDaemonConfig {
             return Err(
                 "embedder.postureHead.sha256 must be 64 lowercase hex characters".to_owned(),
             );
+        }
+        if self
+            .behaviour_head
+            .as_ref()
+            .is_some_and(|h| !is_sha256(&h.sha256))
+        {
+            return Err(
+                "embedder.behaviourHead.sha256 must be 64 lowercase hex characters".to_owned(),
+            );
+        }
+        if let Some(PoseKind::Rtmpose { sha256, .. }) = &self.pose
+            && !is_sha256(sha256)
+        {
+            return Err("embedder.pose.sha256 must be 64 lowercase hex characters".to_owned());
         }
         if !self.crop_dir.is_absolute() {
             return Err("embedder.cropDir must be absolute".to_owned());
@@ -411,7 +448,7 @@ mod tests {
 
     pub(crate) const SAMPLE: &str = r#"{
       "version": 1,
-      "protocolVersion": 4,
+      "protocolVersion": 5,
       "listen": { "host": "127.0.0.1", "port": 1986 },
       "model": { "path": "/data/models/rfdetr-n.onnx", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
       "ep": "auto",
@@ -429,6 +466,7 @@ mod tests {
             "closeQuietMs": 4000, "mergeGapMs": 5000, "maxEpisodeMs": 1800000 },
           "embed": { "enabled": true, "intervalMs": 2000, "steadyIntervalMs": 10000, "stationaryIntervalMs": 30000,
             "burst": 5, "maxPerTrack": 24, "minCropPx": 64, "maxPerSecond": 2 },
+          "behaviour": { "sampleHz": 2, "maxPerSecond": 4, "maxSpeed": 0.5 },
           "spoolMaxMb": 256, "spoolMaxAgeDays": 7 },
         "zones": [ { "zoneId": 4, "cameraId": "garden", "presetId": null, "kind": "include",
           "polygon": [[0, 0], [1, 0], [1, 1]], "inertia": 3, "classes": ["dog"] } ],
@@ -569,7 +607,9 @@ mod tests {
             r#""spoolDir": "/data/analytics/spool",
               "embedder": { "embedder": { "kind": "dinov2", "path": "/data/models/dinov2-s.onnx",
                 "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
-                "postureHead": null, "cropDir": "/data/analytics/crops", "ep": "auto", "intraThreads": 1 },"#,
+                "postureHead": null, "pose": { "kind": "rtmpose", "path": "/data/models/rtmpose-m-ap10k.onnx",
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+                "cropDir": "/data/analytics/crops", "ep": "auto", "intraThreads": 1 },"#,
         );
         let c: DaemonConfig = serde_json::from_str(&text).unwrap();
         c.validate().unwrap();
@@ -578,6 +618,7 @@ mod tests {
         assert_eq!(e.ep, EmbedEp::Auto);
         assert_eq!(e.intra_threads(), 1);
         assert!(matches!(e.embedder, EmbedderKind::Dinov2 { .. }));
+        assert!(matches!(e.pose, Some(PoseKind::Rtmpose { .. })));
 
         let fake: EmbedderDaemonConfig =
             serde_json::from_str(r#"{ "embedder": { "kind": "fake" }, "cropDir": "/tmp/crops" }"#)
@@ -585,6 +626,8 @@ mod tests {
         assert_eq!(fake.embedder, EmbedderKind::Fake);
         assert_eq!(fake.ep, EmbedEp::Cpu);
         assert_eq!(fake.posture_head, None);
+        assert_eq!(fake.pose, None);
+        assert_eq!(fake.behaviour_head, None);
         assert_eq!(fake.intra_threads(), DEFAULT_EMBED_INTRA_THREADS);
         fake.validate().unwrap();
 
@@ -603,6 +646,25 @@ mod tests {
             sha256: "x".into(),
         });
         assert!(bad.validate().is_err());
+        let mut bad = fake.clone();
+        bad.pose = Some(PoseKind::Rtmpose {
+            path: "/p.onnx".into(),
+            sha256: "nope".into(),
+        });
+        assert!(bad.validate().is_err());
+        let mut bad = fake.clone();
+        bad.behaviour_head = Some(ModelConfig {
+            path: "/b.json".into(),
+            sha256: "x".into(),
+        });
+        assert!(bad.validate().is_err());
+        let mut ok = fake.clone();
+        ok.pose = Some(PoseKind::Fake);
+        ok.behaviour_head = Some(ModelConfig {
+            path: "/b.json".into(),
+            sha256: "0".repeat(64),
+        });
+        ok.validate().unwrap();
         let mut bad = fake;
         bad.intra_threads = Some(0);
         assert!(bad.validate().is_err());

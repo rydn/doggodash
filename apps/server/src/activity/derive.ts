@@ -2,9 +2,12 @@
 // modules. Every function takes the connection or transaction it runs in, so ingest can derive
 // inside its frame transaction and an identity change moves the derived rows in the same
 // transaction as the identity write. Only ENDED dog-group tracks (class dog or cat) get
-// activity segments, interactions and zone visits.
+// activity segments, interactions and zone visits. Phase 6: each segment also gets
+// head_down_ratio and pose_coverage from the poses of the track's identity embeddings and
+// behaviour samples inside it (poseStats).
 import {
   activitySegments,
+  behaviourSamples,
   interactions,
   type schema,
   trackEmbeddings,
@@ -17,6 +20,7 @@ import {
 import type { RunResult } from "better-sqlite3";
 import { and, asc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
+import { type Keypoint, keypointsOfBlob } from "../behaviour/codec.js";
 import type { DeriveSettings } from "../identity/settings.js";
 import { detectPlaying } from "./interactions.js";
 import {
@@ -118,6 +122,76 @@ function postureSamples(conn: Conn, trackId: number): PostureSample[] {
 
 const unitClamp = (v: number) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
 
+/** A keypoint counts when its score is above this. */
+export const POSE_MIN_SCORE = 0.3;
+const NOSE = 2;
+const NECK = 3;
+const LEFT_SHOULDER = 5;
+const RIGHT_SHOULDER = 8;
+
+/** One embedding or behaviour sample of a track, with its pose (frame-normalised) if any. */
+export interface PoseRow {
+  tsMs: number;
+  pose: Keypoint[] | null;
+}
+
+/**
+ * Whether the nose is below the withers line (neck and shoulders with a usable score, averaged;
+ * image y grows downwards), or null when the pose cannot tell (nose or every withers point weak).
+ */
+export function headDown(pose: readonly Keypoint[]): boolean | null {
+  const nose = pose[NOSE];
+  if (!nose || !(nose[2] > POSE_MIN_SCORE)) return null;
+  const withers = [NECK, LEFT_SHOULDER, RIGHT_SHOULDER]
+    .map((i) => pose[i])
+    .filter((k): k is Keypoint => k !== undefined && k[2] > POSE_MIN_SCORE);
+  if (withers.length === 0) return null;
+  const withersY = withers.reduce((sum, k) => sum + k[1], 0) / withers.length;
+  return nose[1] > withersY;
+}
+
+/**
+ * head_down_ratio and pose_coverage of [startMs, endMs] over the track's rows: coverage is the
+ * share of rows with a usable pose (null without rows), the ratio the share of usable poses with
+ * the head down (null without usable poses).
+ */
+export function poseStats(
+  rows: readonly PoseRow[],
+  startMs: number,
+  endMs: number,
+): { headDownRatio: number | null; poseCoverage: number | null } {
+  let total = 0;
+  let usable = 0;
+  let down = 0;
+  for (const r of rows) {
+    if (r.tsMs < startMs || r.tsMs > endMs) continue;
+    total++;
+    const d = r.pose ? headDown(r.pose) : null;
+    if (d === null) continue;
+    usable++;
+    if (d) down++;
+  }
+  return {
+    headDownRatio: usable > 0 ? unitClamp(down / usable) : null,
+    poseCoverage: total > 0 ? unitClamp(usable / total) : null,
+  };
+}
+
+/** The track's identity embeddings and behaviour samples, with their poses. */
+function poseRows(conn: Conn, trackId: number): PoseRow[] {
+  const ids = conn
+    .select({ tsMs: trackEmbeddings.tsMs, pose: trackEmbeddings.pose })
+    .from(trackEmbeddings)
+    .where(eq(trackEmbeddings.trackId, trackId))
+    .all();
+  const behaviour = conn
+    .select({ tsMs: behaviourSamples.tsMs, pose: behaviourSamples.pose })
+    .from(behaviourSamples)
+    .where(eq(behaviourSamples.trackId, trackId))
+    .all();
+  return [...ids, ...behaviour].map((r) => ({ tsMs: r.tsMs, pose: keypointsOfBlob(r.pose) }));
+}
+
 /**
  * Replaces the track's activity segments (recomputed from its samples and postures). A track
  * without samples (pruned after sampleRetentionDays, while the track itself is kept far longer)
@@ -134,6 +208,7 @@ export function replaceSegments(
   conn.delete(activitySegments).where(eq(activitySegments.trackId, track.id)).run();
   const segments = segmentActivity(samples, postureSamples(conn, track.id), s.kinematics);
   if (segments.length === 0) return;
+  const poses = poseRows(conn, track.id);
   conn
     .insert(activitySegments)
     .values(
@@ -148,6 +223,7 @@ export function replaceSegments(
         posture: g.posture,
         meanSpeed: Number.isFinite(g.meanSpeed) ? Math.max(0, g.meanSpeed) : 0,
         samples: g.samples,
+        ...poseStats(poses, g.startMs, Math.max(g.endMs, g.startMs)),
       })),
     )
     .onConflictDoNothing()

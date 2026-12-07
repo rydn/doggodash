@@ -3,12 +3,16 @@
 // embeddingId is ignored; the vector is decoded and checked; the crop path is stored exactly as
 // the daemon sent it when it matches the crop path pattern, else NULL. An embedding may arrive
 // after its track ended (the embed thread lags the pipeline): it is stored all the same and the
-// caller re-runs the track's identity vote.
+// caller re-runs the track's identity vote. Phase 6: an embedding with purpose "behaviour" goes
+// to behaviour_samples (behaviour/ingest.ts) and never into track_embeddings, so the gallery and
+// matching never see it; an identity embedding stores its pose next to the vector.
 import { trackEmbeddings, trackIdentities, tracks } from "@doggodash/db";
 import { CROP_PATH_PATTERN, type ServerEvent } from "@doggodash/shared";
 import { decodeVector, EMBED_DIM, type TrackEmbedding } from "@doggodash/shared/daemon";
 import { eq } from "drizzle-orm";
 import { type Conn, isDogGroup } from "../activity/derive.js";
+import { poseBlob } from "../behaviour/codec.js";
+import { ingestBehaviourSample } from "../behaviour/ingest.js";
 import type { Logger } from "../log.js";
 import { blobFromVector } from "./gallery.js";
 
@@ -45,7 +49,10 @@ export function createPendingIdentity(conn: Conn, trackId: number, cls: string):
   conn.insert(trackIdentities).values({ trackId }).onConflictDoNothing().run();
 }
 
-/** Stores one embedding; returns the track's database id, or null when it was skipped. */
+/**
+ * Stores one embedding; returns the track's database id when an identity embedding was stored,
+ * else null (skipped, a replay, or a behaviour sample: those never touch identity).
+ */
 export function ingestEmbedding(
   conn: Conn,
   body: TrackEmbedding,
@@ -74,12 +81,19 @@ export function ingestEmbedding(
     );
     return null;
   }
+  if (body.purpose === "behaviour") {
+    const stored = ingestBehaviourSample(conn, track, body, vector, ctx);
+    if (!stored)
+      ctx.log.debug({ embeddingId: body.embeddingId }, "behaviour sample already stored");
+    return null;
+  }
   const cropPath =
     body.cropPath !== null && CROP_PATH_PATTERN.test(body.cropPath) ? body.cropPath : null;
   if (body.cropPath !== null && cropPath === null) {
     ctx.log.warn({ embeddingId: body.embeddingId }, "track.embedding crop path refused");
   }
   const [x, y, w, h] = body.box;
+  const pose = body.pose ? poseBlob(body.pose.keypoints) : null;
   const stored = conn
     .insert(trackEmbeddings)
     .values({
@@ -102,6 +116,8 @@ export function ingestEmbedding(
       posture: body.posture === null ? null : JSON.stringify(body.posture),
       cropPath,
       createdMs: ctx.nowMs,
+      pose,
+      poseModel: pose !== null && body.pose ? ctx.modelKey(body.pose.model) : null,
     })
     .onConflictDoNothing()
     .run();

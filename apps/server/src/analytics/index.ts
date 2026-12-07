@@ -36,6 +36,11 @@ import {
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { AudioCoverageTracker, audioCoverageStateOf } from "../audio/coverage.js";
 import { closeStaleEpisodes, UNKNOWN_TAGGER } from "../audio/ingest.js";
+import {
+  type BehaviourOptions,
+  type BehaviourService,
+  createBehaviour,
+} from "../behaviour/index.js";
 import { enabledCameras, type Go2rtcService } from "../go2rtc/index.js";
 import { createIdentity, type IdentityOptions, type IdentityService } from "../identity/index.js";
 import { modelKey } from "../identity/settings.js";
@@ -125,6 +130,8 @@ export interface AnalyticsOptions {
   >;
   /** Identity service seams (gallery debounce, background chunking). */
   identity?: IdentityOptions;
+  /** Behaviour service seams (scoring tick, prune interval). */
+  behaviour?: BehaviourOptions;
 }
 
 /**
@@ -162,6 +169,11 @@ export interface AnalyticsService extends Component {
    * and corrections keep working).
    */
   readonly identity: IdentityService;
+  /**
+   * Behaviour (phase 6): scoring through the daemon's head, segments, labels' export, prune.
+   * Started and stopped with the area like identity.
+   */
+  readonly behaviour: BehaviourService;
 }
 
 interface CameraDaemonState {
@@ -207,6 +219,7 @@ function percentile(values: readonly number[], p: number): number | null {
 export function embedStatusOf(
   info: EmbedModelInfo | null,
   health: EmbedHealth | null,
+  poseInfo: ModelInfo | null = null,
 ): EmbedStatus | null {
   if (info === null && health === null) return null;
   return {
@@ -220,6 +233,26 @@ export function embedStatusOf(
     embedded: health?.embedded ?? 0,
     dropped: health?.dropped ?? 0,
     cropWriteErrors: health?.cropWriteErrors ?? 0,
+    pose: poseStatusOf(poseInfo, health),
+    behaviourQueued: health?.behaviourQueued ?? 0,
+    behaviourDropped: health?.behaviourDropped ?? 0,
+  };
+}
+
+/** The pose model's status (phase 6): null when neither the hello nor the health has one. */
+export function poseStatusOf(
+  info: ModelInfo | null,
+  health: EmbedHealth | null,
+): NonNullable<EmbedStatus["pose"]> | null {
+  const pose = health?.pose ?? null;
+  if (info === null && pose === null) return null;
+  return {
+    state: pose?.state ?? "ready",
+    reason: pose?.reason ?? null,
+    model: info ? modelKey(info) : null,
+    inferP50Ms: percentile(pose?.inferMs ?? [], 50),
+    inferP95Ms: percentile(pose?.inferMs ?? [], 95),
+    errors: pose?.errors ?? 0,
   };
 }
 
@@ -283,6 +316,18 @@ export function createAnalytics(
       paths: deps.paths,
     },
     options.identity,
+  );
+  const behaviour = createBehaviour(
+    {
+      db: deps.db,
+      log,
+      clock: deps.clock,
+      events: deps.events,
+      scheduler: deps.scheduler,
+      settings: deps.settings,
+      paths: deps.paths,
+    },
+    options.behaviour,
   );
   const ingest = createIngest({
     db: deps.db,
@@ -634,6 +679,16 @@ export function createAnalytics(
     safely("could not set the identity model", () =>
       identity.setModel(daemonHello.embedModel ?? null),
     );
+    safely("could not set the pose model", () =>
+      identity.setPoseModel(daemonHello.poseModel ?? null),
+    );
+    safely("could not set the behaviour head", () => {
+      behaviour.setDaemon({
+        head: daemonHello.behaviourHead ?? null,
+        embedder: daemonHello.embedModel != null,
+      });
+      behaviour.setSender((message) => client?.send(message) ?? false);
+    });
     connectedSinceMs = now;
     disconnectedSinceMs = null;
     lastHealth = null;
@@ -693,6 +748,10 @@ export function createAnalytics(
       } else if (body.type === "paused") {
         waiters.get(body.requestId)?.done();
         closeOut(now);
+      } else if (body.type === "behaviour.result") {
+        // Live, never spooled: the ingest skips it.
+        const { type: _type, ...result } = body;
+        behaviour.onResult(result);
       }
     }
     return { ok: true, upToSeq: outcome.upToSeq };
@@ -705,6 +764,7 @@ export function createAnalytics(
   }
 
   function onDisconnect(info: { wasReady: boolean }): void {
+    behaviour.setSender(null);
     hello = null;
     connectedSinceMs = null;
     lastHealth = null;
@@ -950,7 +1010,13 @@ export function createAnalytics(
                 : null,
           }
         : null,
-      embed: ready ? embedStatusOf(hello?.embedModel ?? null, lastHealth?.embed ?? null) : null,
+      embed: ready
+        ? embedStatusOf(
+            hello?.embedModel ?? null,
+            lastHealth?.embed ?? null,
+            hello?.poseModel ?? null,
+          )
+        : null,
     };
   }
 
@@ -992,6 +1058,7 @@ export function createAnalytics(
       if (started) return;
       started = true;
       safely("could not start identity", () => identity.start());
+      safely("could not start behaviour", () => behaviour.start());
       if (!cfg.enabled) {
         setState("disabled", null);
         return;
@@ -1026,6 +1093,7 @@ export function createAnalytics(
       tickTask = null;
       for (const off of unsubscribe.splice(0)) off();
       safely("could not stop identity", () => identity.stop());
+      safely("could not stop behaviour", () => behaviour.stop());
       resolveWaiters();
       if (launched) {
         // The daemon ends its tracks ("shutdown") and flushes its spool on SIGTERM; what reaches
@@ -1084,6 +1152,7 @@ export function createAnalytics(
     },
     processStatus: () => (launched ? supervisor.status() : null),
     identity,
+    behaviour,
   };
 }
 

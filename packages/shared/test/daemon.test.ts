@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  BEHAVIOUR_KINEMATICS,
+  behaviourSettingsSchema,
   type DaemonEnvelope,
+  DEFAULT_BEHAVIOUR_SETTINGS,
   DEFAULT_EMBED_SETTINGS,
   daemonEnvelopeSchema,
   daemonFrameSchema,
@@ -12,6 +15,7 @@ import {
   isSpooled,
   type NodeMessage,
   nodeMessageSchema,
+  POSE_KEYPOINTS,
   PROTOCOL_VERSION,
 } from "../src/daemon/index.js";
 
@@ -37,8 +41,13 @@ const DAEMON_TYPES = [
   "hello",
   "health",
   "health",
+  "motion",
+  "track.embedding",
+  "behaviour.result",
+  "behaviour.result",
+  "hello",
 ];
-const NODE_TYPES = ["ack", "config", "pose", "pause", "resume"];
+const NODE_TYPES = ["ack", "config", "pose", "pause", "resume", "behaviour.score"];
 
 function envelope(type: string): DaemonEnvelope {
   const found = fixtures.daemon.find((e) => e.body.type === type);
@@ -79,17 +88,20 @@ describe("daemon protocol", () => {
     }
   });
 
-  it("spools everything but hello, health and paused", () => {
-    expect(DAEMON_TYPES.filter((type) => isSpooled({ type: type as never }))).toEqual([
-      "track.start",
-      "track.update",
-      "track.end",
-      "camera.state",
-      "audio.state",
-      "bark.start",
-      "bark.end",
-      "track.embedding",
-    ]);
+  it("spools everything but hello, health, paused and behaviour.result", () => {
+    expect([...new Set(DAEMON_TYPES.filter((type) => isSpooled({ type: type as never })))]).toEqual(
+      [
+        "track.start",
+        "track.update",
+        "track.end",
+        "camera.state",
+        "audio.state",
+        "bark.start",
+        "bark.end",
+        "track.embedding",
+        "motion",
+      ],
+    );
     for (const e of fixtures.daemon) {
       expect(e.seq !== null).toBe(isSpooled(e.body));
     }
@@ -191,6 +203,135 @@ describe("daemon protocol", () => {
     expect(daemonFrameSchema.safeParse([]).success).toBe(false);
   });
 
+  it("rejects v5 messages that break their rules", () => {
+    const patched = (type: string, patch: (body: Record<string, unknown>) => void): unknown => {
+      const e = envelope(type);
+      patch(e.body as unknown as Record<string, unknown>);
+      return e;
+    };
+    const pose = (body: Record<string, unknown>) =>
+      body["pose"] as { model: string; keypoints: number[][] };
+    const bad: unknown[] = [
+      patched("motion", (b) => {
+        b["activeMs"] = 10_001;
+      }),
+      patched("motion", (b) => {
+        b["endMs"] = b["startMs"];
+      }),
+      patched("motion", (b) => {
+        b["peak"] = 1.5;
+      }),
+      { ...envelope("motion"), seq: null },
+      { ...envelope("behaviour.result"), seq: 3 },
+      patched("behaviour.result", (b) => {
+        b["status"] = "maybe";
+      }),
+      patched("behaviour.result", (b) => {
+        b["headSha256"] = "abc";
+      }),
+      patched("behaviour.result", (b) => {
+        const [first] = b["results"] as { scores: number[] }[];
+        if (first) first.scores = [1.5];
+      }),
+      patched("track.embedding", (b) => {
+        b["purpose"] = "gallery";
+      }),
+      patched("track.embedding", (b) => {
+        pose(b).keypoints.pop();
+      }),
+      patched("track.embedding", (b) => {
+        pose(b).keypoints[0] = [1.5, 0, 0];
+      }),
+      patched("track.embedding", (b) => {
+        pose(b).model = "";
+      }),
+      // A behaviour sample never has a crop.
+      patched("track.embedding", (b) => {
+        b["purpose"] = "behaviour";
+      }),
+      patched("health", (b) => {
+        const embed = b["embed"] as { pose: { state: string } };
+        embed.pose.state = "warming";
+      }),
+      patched("health", (b) => {
+        (b["embed"] as Record<string, unknown>)["behaviourDropped"] = -1;
+      }),
+      patched("hello", (b) => {
+        (b["behaviourHead"] as Record<string, unknown>)["windowSteps"] = 0;
+      }),
+      patched("hello", (b) => {
+        (b["poseModel"] as Record<string, unknown>)["sha256"] = "ABC";
+      }),
+    ];
+    for (const value of bad) {
+      expect(daemonEnvelopeSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
+    }
+
+    const score = node("behaviour.score");
+    const windows = score["windows"] as { windowId: string; steps: unknown[] }[];
+    const step = windows[0]?.steps[0] as Record<string, unknown>;
+    const withStep = (patch: Record<string, unknown>) => ({
+      ...score,
+      windows: [{ ...windows[0], steps: [{ ...step, ...patch }] }],
+    });
+    const badNode: unknown[] = [
+      withStep({ vector: encodeVector(new Float32Array(EMBED_DIM - 1)) }),
+      withStep({ keypoints: [[0, 0, 0]] }),
+      withStep({ kinematics: [0, 0] }),
+      { ...score, windows: new Array(65).fill(windows[1]) },
+      { ...score, windows: [{ ...windows[0], steps: [] }] },
+      { ...score, windows: [{ ...windows[0], windowId: "" }] },
+      { ...score, requestId: "" },
+    ];
+    for (const value of badNode) {
+      expect(nodeMessageSchema.safeParse(value).success, JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it("carries pose, motion and behaviour in the fixtures", () => {
+    const bodies = fixtures.daemon.map((e) => e.body);
+    const embeddings = bodies.filter((b) => b.type === "track.embedding");
+    expect(embeddings.map((b) => b.type === "track.embedding" && b.purpose)).toEqual([
+      "identity",
+      "behaviour",
+    ]);
+    const identity = embeddings[0];
+    expect(identity?.type === "track.embedding" && identity.pose?.keypoints).toHaveLength(
+      POSE_KEYPOINTS,
+    );
+    const behaviour = embeddings[1];
+    expect(behaviour?.type === "track.embedding" && behaviour.cropPath).toBeNull();
+    const motion = bodies.find((b) => b.type === "motion");
+    expect(motion?.type === "motion" && motion.activeMs).toBe(4500);
+    const hello = bodies.find((b) => b.type === "hello");
+    expect(hello?.type === "hello" && hello.behaviourHead?.classes).toEqual([
+      "eating",
+      "digging",
+      "toileting",
+      "other",
+    ]);
+    const config = node("config");
+    const settings = config["settings"] as { behaviour: unknown };
+    expect(settings.behaviour).toEqual(DEFAULT_BEHAVIOUR_SETTINGS);
+    expect(behaviourSettingsSchema.parse(DEFAULT_BEHAVIOUR_SETTINGS)).toEqual(
+      DEFAULT_BEHAVIOUR_SETTINGS,
+    );
+    for (const patch of [{ sampleHz: 5 }, { sampleHz: -1 }, { maxPerSecond: 0 }, { maxSpeed: 0 }]) {
+      expect(
+        behaviourSettingsSchema.safeParse({ ...DEFAULT_BEHAVIOUR_SETTINGS, ...patch }).success,
+      ).toBe(false);
+    }
+    expect(
+      behaviourSettingsSchema.safeParse({ ...DEFAULT_BEHAVIOUR_SETTINGS, sampleHz: 0 }).success,
+    ).toBe(true);
+    const score = node("behaviour.score");
+    const steps =
+      (score["windows"] as { steps: ({ kinematics: number[] } | null)[] }[])[0]?.steps ?? [];
+    expect(steps).toHaveLength(6);
+    expect(steps[3]).toBeNull();
+    expect(steps[0]?.kinematics).toHaveLength(BEHAVIOUR_KINEMATICS);
+  });
+
   it("carries embeddings, speeds and the embedder in the fixtures", () => {
     const bodies = fixtures.daemon.map((e) => e.body);
     const start = bodies.find((b) => b.type === "track.start");
@@ -200,17 +341,29 @@ describe("daemon protocol", () => {
     const hellos = bodies.filter((b) => b.type === "hello");
     expect(
       hellos.map((h) => (h.type === "hello" ? (h.embedModel?.postureHead?.version ?? null) : -1)),
-    ).toEqual([1, null, null]);
+    ).toEqual([1, null, null, 1]);
     expect(hellos.map((h) => h.type === "hello" && h.embedModel === null)).toEqual([
       false,
       true,
       false,
+      false,
+    ]);
+    expect(hellos.map((h) => h.type === "hello" && h.poseModel === null)).toEqual([
+      false,
+      false,
+      false,
+      true,
     ]);
     const healths = bodies.filter((b) => b.type === "health");
     expect(healths.map((h) => h.type === "health" && h.embed?.state)).toEqual([
       "ready",
       undefined,
       "no_model",
+    ]);
+    expect(healths.map((h) => h.type === "health" && h.embed?.pose?.state)).toEqual([
+      "ready",
+      undefined,
+      "wrong_model",
     ]);
   });
 

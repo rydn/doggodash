@@ -3,13 +3,20 @@
 // in between leaves a row without a file (playback skips it, the next pass drops it), never an
 // unindexed file. Then empty day dirs, old stream_health rows (batched), one audit row, incremental
 // vacuum.
+// Phase 6 (docs/phase6-design.md section 1): with `tiers` the age cutoff is per camera
+// (continuousDays) and a mode keeps segments of a high enough activity rank for modeDays; the
+// guard deletes by (rank, end_ms, id) instead of (end_ms, id). Without `tiers` (and with the
+// default retention settings) both behave exactly as before. Segments a clip export reads
+// (`inUse`) are skipped like open recorder files.
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { auditLog, type DbHandle, recordingSegments } from "@doggodash/db";
 import type { Settings } from "@doggodash/shared";
+import { retentionModeRank } from "@doggodash/shared";
 import { and, asc, eq, gt, inArray, lt, or } from "drizzle-orm";
 import type { Logger } from "../log.js";
 import { QUARANTINE_DIR } from "../recorder/dirs.js";
+import type { TierRanker } from "./tiers.js";
 import {
   DAY_MS,
   freeThresholdBytes,
@@ -83,6 +90,13 @@ export interface PassInput {
   openFiles: ReadonlySet<string>;
   statfs: StatfsFn;
   policy?: RetentionPolicy;
+  /** Phase 6 tiers of this pass (per-camera profiles, guard order); omitted: pre-phase-6. */
+  tiers?: TierRanker;
+  /**
+   * Segment ids a clip export reads (never deleted). A function is asked again for every row,
+   * right before its file is unlinked: exports queued while the pass waits on the disk count too.
+   */
+  inUse?: ReadonlySet<number> | (() => ReadonlySet<number>);
   hysteresisBytes?: number;
   /** Free-space guard floor: footage that ended within this long is never deleted by it. */
   guardMinAgeMs?: number;
@@ -108,6 +122,10 @@ export interface PassResult {
   failed: number;
   /** Rows skipped because ffmpeg is writing the file. */
   skippedOpen: number;
+  /** Rows skipped because a clip export reads them. */
+  skippedInUse: number;
+  /** Highest tier rank the guard deleted from (null: it deleted nothing, or no tiers). */
+  guardTier: number | null;
   guard: GuardOutcome;
   /** Volume after the pass (null when statfs failed). */
   space: VolumeSpace | null;
@@ -122,6 +140,16 @@ interface Cursor {
 }
 
 /** Oldest first by (end_ms, id), keyset-paginated so skipped rows never stall the loop. */
+const SEGMENT_COLUMNS = {
+  id: recordingSegments.id,
+  cameraId: recordingSegments.cameraId,
+  path: recordingSegments.path,
+  startMs: recordingSegments.startMs,
+  endMs: recordingSegments.endMs,
+  bytes: recordingSegments.bytes,
+  retainUntilMs: recordingSegments.retainUntilMs,
+};
+
 function nextBatch(
   input: PassInput,
   endBeforeMs: number | null,
@@ -130,15 +158,7 @@ function nextBatch(
 ): SegmentRef[] {
   const s = recordingSegments;
   return input.db.db
-    .select({
-      id: s.id,
-      cameraId: s.cameraId,
-      path: s.path,
-      startMs: s.startMs,
-      endMs: s.endMs,
-      bytes: s.bytes,
-      retainUntilMs: s.retainUntilMs,
-    })
+    .select(SEGMENT_COLUMNS)
     .from(s)
     .where(
       and(
@@ -163,13 +183,20 @@ export function segmentFilePath(recordingsDir: string, rel: string): string | nu
   return abs;
 }
 
+const IN_USE = "in_use";
+
 type RemoveOutcome = { removed: true; freed: number } | { removed: false; reason: string };
 
-/** Unlink one segment file; a file that is already gone counts as removed. */
-async function removeFile(abs: string): Promise<RemoveOutcome> {
+/**
+ * Unlink one segment file; a file that is already gone counts as removed. `keep` is checked
+ * after the lstat, right before the unlink (null: go ahead).
+ */
+async function removeFile(abs: string, keep: () => string | null): Promise<RemoveOutcome> {
   let size = 0;
   try {
     size = (await lstat(abs)).size;
+    const reason = keep();
+    if (reason !== null) return { removed: false, reason };
     await unlink(abs);
     return { removed: true, freed: size };
   } catch (err) {
@@ -183,16 +210,24 @@ class Deleter {
   freedBytes = 0;
   failed = 0;
   skippedOpen = 0;
+  skippedInUse = 0;
   readonly #input: PassInput;
   readonly #open: ReadonlySet<string>;
+  readonly #inUse: () => ReadonlySet<number>;
 
   constructor(input: PassInput) {
     this.#input = input;
     this.#open = new Set([...input.openFiles].map((p) => resolve(p)));
+    const inUse = input.inUse ?? new Set<number>();
+    this.#inUse = typeof inUse === "function" ? inUse : () => inUse;
   }
 
   /** Remove the file of `row`; returns the bytes freed, or null when the row must stay. */
   async file(row: SegmentRef): Promise<number | null> {
+    if (this.#inUse().has(row.id)) {
+      this.skippedInUse += 1;
+      return null;
+    }
     const abs = segmentFilePath(this.#input.recordingsDir, row.path);
     if (abs === null) {
       this.failed += 1;
@@ -203,7 +238,12 @@ class Deleter {
       this.skippedOpen += 1;
       return null;
     }
-    const outcome = await removeFile(abs);
+    // Asked again after the lstat: an export may have been queued while it waited.
+    const outcome = await removeFile(abs, () => (this.#inUse().has(row.id) ? IN_USE : null));
+    if (!outcome.removed && outcome.reason === IN_USE) {
+      this.skippedInUse += 1;
+      return null;
+    }
     if (!outcome.removed) {
       this.failed += 1;
       this.#input.log.warn(
@@ -222,20 +262,66 @@ class Deleter {
   }
 }
 
-/** Age deletion: segments that ended before now - retention_days and are not protected. */
-async function deleteExpired(input: PassInput, deleter: Deleter, cutoffMs: number) {
+/** Before this a segment of the camera is past its continuousDays (retention_days). */
+function continuousCutoff(input: PassInput, cameraId: string): number {
+  const days = input.tiers?.profile(cameraId).continuousDays ?? input.settings.retentionDays;
+  return input.nowMs - days * DAY_MS;
+}
+
+/** The earliest-ending segment any camera may lose to age (the scan's bound). */
+function ageScanCutoff(input: PassInput): number {
+  const tiers = input.tiers;
+  if (tiers === undefined) return input.nowMs - input.settings.retentionDays * DAY_MS;
+  const profiles = [tiers.settings.default, ...Object.values(tiers.settings.cameras)];
+  return input.nowMs - Math.min(...profiles.map((p) => p.continuousDays)) * DAY_MS;
+}
+
+/**
+ * Rows the mode keeps past continuousDays: younger than modeDays with an activity rank at least
+ * the mode's (all 0, motion 1, active_objects 2).
+ */
+function keptByMode(input: PassInput, rows: readonly SegmentRef[]): Set<number> {
+  const tiers = input.tiers;
+  const kept = new Set<number>();
+  if (tiers === undefined) return kept;
+  const candidates = rows.filter((row) => {
+    const profile = tiers.profile(row.cameraId);
+    return (
+      profile.modeDays > profile.continuousDays &&
+      row.endMs >= input.nowMs - profile.modeDays * DAY_MS
+    );
+  });
+  const ranks = tiers.activityRanks(candidates);
+  for (const row of candidates) {
+    const rank = ranks.get(row.id) ?? 1;
+    if (rank >= retentionModeRank(tiers.profile(row.cameraId).mode)) kept.add(row.id);
+  }
+  return kept;
+}
+
+/**
+ * Age deletion: segments past their camera's continuousDays (retention_days) that no policy
+ * protects (dog, pinned) and the mode does not keep.
+ */
+async function deleteExpired(input: PassInput, deleter: Deleter) {
   const policy = input.policy ?? retainUntilPolicy;
   const batchSize = input.batchSize ?? BATCH_SIZE;
   let deleted = 0;
   let cursor: Cursor | null = null;
+  const scanCutoff = ageScanCutoff(input);
   for (;;) {
-    const rows = nextBatch(input, cutoffMs, cursor, batchSize);
+    const rows = nextBatch(input, scanCutoff, cursor, batchSize);
     const last = rows.at(-1);
     if (!last) break;
     cursor = { endMs: last.endMs, id: last.id };
+    const expired = rows.filter(
+      (row) =>
+        row.endMs < continuousCutoff(input, row.cameraId) && !policy.isProtected(row, input.nowMs),
+    );
+    const kept = keptByMode(input, expired);
     const ids: number[] = [];
-    for (const row of rows) {
-      if (policy.isProtected(row, input.nowMs)) continue;
+    for (const row of expired) {
+      if (kept.has(row.id)) continue;
       if ((await deleter.file(row)) !== null) ids.push(row.id);
     }
     deleter.rows(ids);
@@ -245,21 +331,72 @@ async function deleteExpired(input: PassInput, deleter: Deleter, cutoffMs: numbe
   return deleted;
 }
 
+/** Guard candidates in deletion order, one batch per call; `more` false: the last batch. */
+type GuardSource = () => Promise<{ rows: (SegmentRef & { rank: number | null })[]; more: boolean }>;
+
+/** Pre-phase-6 order: oldest first by (end_ms, id), keyset-paginated. */
+function endOrderSource(input: PassInput, floorMs: number, batchSize: number): GuardSource {
+  let cursor: Cursor | null = null;
+  return async () => {
+    const rows = nextBatch(input, floorMs, cursor, batchSize);
+    const last = rows.at(-1);
+    if (last) cursor = { endMs: last.endMs, id: last.id };
+    return { rows: rows.map((row) => ({ ...row, rank: null })), more: rows.length >= batchSize };
+  };
+}
+
+/** Phase 6 order: (rank, end_ms, id), ranked once (in yielding chunks) when the guard starts. */
+function rankOrderSource(
+  input: PassInput,
+  tiers: TierRanker,
+  floorMs: number,
+  batchSize: number,
+): GuardSource {
+  let order: { id: number; rank: number }[] | null = null;
+  let at = 0;
+  return async () => {
+    order ??= await tiers.guardOrder(floorMs);
+    const slice = order.slice(at, at + batchSize);
+    at += slice.length;
+    const more = at < order.length;
+    if (slice.length === 0) return { rows: [], more };
+    const rows = input.db.db
+      .select(SEGMENT_COLUMNS)
+      .from(recordingSegments)
+      .where(
+        inArray(
+          recordingSegments.id,
+          slice.map((r) => r.id),
+        ),
+      )
+      .all();
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    // A row deleted since the ranking is simply gone.
+    const found = slice.flatMap(({ id, rank }) => {
+      const row = byId.get(id);
+      return row === undefined ? [] : [{ ...row, rank }];
+    });
+    return { rows: found, more };
+  };
+}
+
 /**
- * Free-space guard: below max(min_free_gib, min_free_percent) free, delete the oldest segments of
- * every camera, whatever their retention age or protection, until free >= threshold + hysteresis,
+ * Free-space guard: below max(min_free_gib, min_free_percent) free, delete segments of every
+ * camera (oldest first; with tiers lowest rank first, then oldest), whatever their retention age
+ * or protection, until free >= threshold + hysteresis,
  * but never footage newer than the floor (guardMinAgeMs): then it stops with "short". A threshold
  * above the volume's total size can never be met and deletes nothing ("impossible"). Progress
  * is the larger of statfs and (free at the start + bytes unlinked), so space a snapshot still
  * holds does not make it delete everything.
  */
-async function guardFreeSpace(input: PassInput, deleter: Deleter, cutoffMs: number) {
+async function guardFreeSpace(input: PassInput, deleter: Deleter) {
   const batchSize = input.batchSize ?? BATCH_SIZE;
   const result = {
     outcome: "unknown" as GuardOutcome,
     deleted: 0,
     deletedYoung: 0,
     thresholdBytes: null as number | null,
+    tier: null as number | null,
   };
   let space: VolumeSpace;
   try {
@@ -293,12 +430,13 @@ async function guardFreeSpace(input: PassInput, deleter: Deleter, cutoffMs: numb
   const reached = () => Math.max(startFree + freed, measuredFree) >= target;
   input.log.warn({ freeBytes: space.freeBytes, threshold }, "free space low; deleting oldest");
 
-  let cursor: Cursor | null = null;
+  const source =
+    input.tiers === undefined
+      ? endOrderSource(input, floorMs, batchSize)
+      : rankOrderSource(input, input.tiers, floorMs, batchSize);
   while (!reached()) {
-    const rows = nextBatch(input, floorMs, cursor, batchSize);
-    const last = rows.at(-1);
-    if (!last) break;
-    cursor = { endMs: last.endMs, id: last.id };
+    const { rows, more } = await source();
+    if (rows.length === 0 && !more) break;
     const ids: number[] = [];
     for (const row of rows) {
       if (reached()) break;
@@ -306,11 +444,12 @@ async function guardFreeSpace(input: PassInput, deleter: Deleter, cutoffMs: numb
       if (bytes === null) continue;
       ids.push(row.id);
       freed += bytes;
-      if (row.endMs >= cutoffMs) result.deletedYoung += 1;
+      if (row.endMs >= continuousCutoff(input, row.cameraId)) result.deletedYoung += 1;
+      if (row.rank !== null) result.tier = Math.max(result.tier ?? 0, row.rank);
     }
     deleter.rows(ids);
     result.deleted += ids.length;
-    if (reached() || rows.length < batchSize) break;
+    if (reached() || !more) break;
     try {
       measuredFree = (await input.statfs(input.recordingsDir)).freeBytes;
     } catch {
@@ -360,11 +499,10 @@ export async function removeEmptyDayDirs(recordingsDir: string, nowMs: number): 
 /** Run one pass. Throws only for database errors; file trouble is counted and logged. */
 export async function runRetentionPass(input: PassInput): Promise<PassResult> {
   const { nowMs } = input;
-  const cutoffMs = nowMs - input.settings.retentionDays * DAY_MS;
   const deleter = new Deleter(input);
 
-  const ageDeleted = await deleteExpired(input, deleter, cutoffMs);
-  const guard = await guardFreeSpace(input, deleter, cutoffMs);
+  const ageDeleted = await deleteExpired(input, deleter);
+  const guard = await guardFreeSpace(input, deleter);
   const dirsRemoved = await removeEmptyDayDirs(input.recordingsDir, nowMs);
 
   let space: VolumeSpace | null = null;
@@ -396,6 +534,8 @@ export async function runRetentionPass(input: PassInput): Promise<PassResult> {
     freedBytes: deleter.freedBytes,
     failed: deleter.failed,
     skippedOpen: deleter.skippedOpen,
+    skippedInUse: deleter.skippedInUse,
+    guardTier: guard.tier,
     guard: guard.outcome,
     space,
     thresholdBytes: guard.thresholdBytes,
@@ -422,6 +562,7 @@ export async function runRetentionPass(input: PassInput): Promise<PassResult> {
           freedBytes: deleter.freedBytes,
           failed: deleter.failed,
           guard: guard.outcome,
+          ...(guard.tier === null ? {} : { guardTier: guard.tier }),
           freeBytes: space?.freeBytes ?? null,
           thresholdBytes: guard.thresholdBytes,
         }),

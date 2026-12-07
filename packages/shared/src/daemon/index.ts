@@ -23,7 +23,16 @@ import type { BarkEnd } from "./generated/BarkEnd.js";
 import type { BarkEndReason } from "./generated/BarkEndReason.js";
 import type { BarkKind } from "./generated/BarkKind.js";
 import type { BarkStart } from "./generated/BarkStart.js";
+import type { BehaviourHeadInfo } from "./generated/BehaviourHeadInfo.js";
+import type { BehaviourResult } from "./generated/BehaviourResult.js";
+import type { BehaviourScore } from "./generated/BehaviourScore.js";
+import type { BehaviourSettings } from "./generated/BehaviourSettings.js";
+import type { BehaviourStatus } from "./generated/BehaviourStatus.js";
+import type { BehaviourStep } from "./generated/BehaviourStep.js";
+import type { BehaviourWindow } from "./generated/BehaviourWindow.js";
+import type { BehaviourWindowResult } from "./generated/BehaviourWindowResult.js";
 import type { BestSample } from "./generated/BestSample.js";
+import type { BodyPose } from "./generated/BodyPose.js";
 import type { CameraConfig } from "./generated/CameraConfig.js";
 import type { CameraHealth } from "./generated/CameraHealth.js";
 import type { CameraPose } from "./generated/CameraPose.js";
@@ -38,6 +47,7 @@ import type { DaemonMessage } from "./generated/DaemonMessage.js";
 import type { DetectionSettings } from "./generated/DetectionSettings.js";
 import type { EmbedHealth } from "./generated/EmbedHealth.js";
 import type { EmbedModelInfo } from "./generated/EmbedModelInfo.js";
+import type { EmbedPurpose } from "./generated/EmbedPurpose.js";
 import type { EmbedSettings } from "./generated/EmbedSettings.js";
 import type { EmbedSource } from "./generated/EmbedSource.js";
 import type { EmbedState } from "./generated/EmbedState.js";
@@ -52,10 +62,13 @@ import type { Lighting } from "./generated/Lighting.js";
 import type { MainHealth } from "./generated/MainHealth.js";
 import type { MainState } from "./generated/MainState.js";
 import type { ModelInfo } from "./generated/ModelInfo.js";
+import type { Motion } from "./generated/Motion.js";
 import type { NodeMessage } from "./generated/NodeMessage.js";
 import type { Pause } from "./generated/Pause.js";
 import type { Paused } from "./generated/Paused.js";
 import type { Pose } from "./generated/Pose.js";
+import type { PoseHealth } from "./generated/PoseHealth.js";
+import type { PoseState } from "./generated/PoseState.js";
 import type { Posture } from "./generated/Posture.js";
 import type { Resume } from "./generated/Resume.js";
 import type { Sample } from "./generated/Sample.js";
@@ -83,7 +96,16 @@ export type {
   BarkEndReason,
   BarkKind,
   BarkStart,
+  BehaviourHeadInfo,
+  BehaviourResult,
+  BehaviourScore,
+  BehaviourSettings,
+  BehaviourStatus,
+  BehaviourStep,
+  BehaviourWindow,
+  BehaviourWindowResult,
   BestSample,
+  BodyPose,
   CameraConfig,
   CameraHealth,
   CameraPose,
@@ -98,6 +120,7 @@ export type {
   DetectionSettings,
   EmbedHealth,
   EmbedModelInfo,
+  EmbedPurpose,
   EmbedSettings,
   EmbedSource,
   EmbedState,
@@ -112,10 +135,13 @@ export type {
   MainHealth,
   MainState,
   ModelInfo,
+  Motion,
   NodeMessage,
   Pause,
   Paused,
   Pose,
+  PoseHealth,
+  PoseState,
   Posture,
   Resume,
   Sample,
@@ -133,7 +159,18 @@ export type {
 };
 
 /** Must equal `PROTOCOL_VERSION` in crates/dd-daemon/src/protocol.rs (a test checks it). */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
+
+/** Keypoints of a pose, AP-10K order (POSE_KEYPOINTS in protocol.rs). */
+export const POSE_KEYPOINTS = 17;
+/** Kinematic values of a behaviour step (BEHAVIOUR_KINEMATICS in protocol.rs). */
+export const BEHAVIOUR_KINEMATICS = 8;
+/** Most windows of one `behaviour.score` request (MAX_BEHAVIOUR_WINDOWS in protocol.rs). */
+export const MAX_BEHAVIOUR_WINDOWS = 64;
+/** Most steps of one behaviour window (MAX_BEHAVIOUR_STEPS in protocol.rs). */
+export const MAX_BEHAVIOUR_STEPS = 16;
+/** Length of the daemon's motion buckets (MOTION_BUCKET_MS in protocol.rs). */
+export const MOTION_BUCKET_MS = 10_000;
 
 // Compile-time check that a schema's output and the generated type are mutually assignable.
 type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -267,6 +304,15 @@ export const embedModelInfoSchema = z.object({
 }) satisfies z.ZodType<EmbedModelInfo>;
 same<Mutual<z.infer<typeof embedModelInfoSchema>, EmbedModelInfo>>();
 
+export const behaviourHeadInfoSchema = z.object({
+  version: u32Schema,
+  sha256: sha256Schema,
+  classes: z.array(z.string().min(1).max(32)).min(1).max(16),
+  windowSteps: u32Schema.min(1).max(MAX_BEHAVIOUR_STEPS),
+  stepHz: z.number().positive().max(10),
+}) satisfies z.ZodType<BehaviourHeadInfo>;
+same<Mutual<z.infer<typeof behaviourHeadInfoSchema>, BehaviourHeadInfo>>();
+
 export const helloSchema = z.object({
   protocolVersion: u32Schema,
   daemonVersion: z.string().min(1),
@@ -276,6 +322,8 @@ export const helloSchema = z.object({
   cameras: z.array(cameraStatusSchema),
   audioModel: audioModelInfoSchema.nullable(),
   embedModel: embedModelInfoSchema.nullable(),
+  poseModel: modelInfoSchema.nullable(),
+  behaviourHead: behaviourHeadInfoSchema.nullable(),
 }) satisfies z.ZodType<Hello>;
 same<Mutual<z.infer<typeof helloSchema>, Hello>>();
 
@@ -452,6 +500,22 @@ same<Mutual<z.infer<typeof embedSourceSchema>, EmbedSource>>();
 export const lightingSchema = z.enum(["day", "ir"]) satisfies z.ZodType<Lighting>;
 same<Mutual<z.infer<typeof lightingSchema>, Lighting>>();
 
+export const poseStateSchema = z.enum([
+  "ready",
+  "no_model",
+  "wrong_model",
+  "error",
+]) satisfies z.ZodType<PoseState>;
+same<Mutual<z.infer<typeof poseStateSchema>, PoseState>>();
+
+export const poseHealthSchema = z.object({
+  state: poseStateSchema,
+  reason: z.string().nullable(),
+  inferMs: z.array(nonNegativeSchema).max(1024),
+  errors: countSchema,
+}) satisfies z.ZodType<PoseHealth>;
+same<Mutual<z.infer<typeof poseHealthSchema>, PoseHealth>>();
+
 export const embedHealthSchema = z.object({
   state: embedStateSchema,
   reason: z.string().nullable(),
@@ -460,6 +524,9 @@ export const embedHealthSchema = z.object({
   dropped: countSchema,
   cropWriteErrors: countSchema,
   inferMs: z.array(nonNegativeSchema).max(1024),
+  pose: poseHealthSchema.nullable(),
+  behaviourQueued: u32Schema,
+  behaviourDropped: countSchema,
 }) satisfies z.ZodType<EmbedHealth>;
 same<Mutual<z.infer<typeof embedHealthSchema>, EmbedHealth>>();
 
@@ -513,6 +580,26 @@ export function encodeVector(values: ArrayLike<number>): string {
   return binary;
 }
 
+export const embedPurposeSchema = z.enum([
+  "identity",
+  "behaviour",
+]) satisfies z.ZodType<EmbedPurpose>;
+same<Mutual<z.infer<typeof embedPurposeSchema>, EmbedPurpose>>();
+
+/** `[x, y, score]`, all `0..=1`. */
+export const keypointSchema = z.tuple([unitSchema, unitSchema, scoreSchema]);
+
+export const bodyPoseSchema = z.object({
+  model: z.string().min(1).max(64),
+  keypoints: z.array(keypointSchema).length(POSE_KEYPOINTS),
+}) satisfies z.ZodType<BodyPose>;
+same<Mutual<z.infer<typeof bodyPoseSchema>, BodyPose>>();
+
+/** Whether `b64` is base64 of EMBED_DIM little-endian f32 values. */
+function isEmbedVector(b64: string): boolean {
+  return base64Bytes(b64)?.length === EMBED_DIM * 4;
+}
+
 export const trackEmbeddingSchema = z
   .object({
     trackId: uuidSchema,
@@ -532,14 +619,23 @@ export const trackEmbeddingSchema = z
       .string()
       .regex(/^[A-Za-z0-9_-]+\/\d{4}-\d{2}-\d{2}\/[0-9a-f-]{36}\.jpg$/, "must be a crop path")
       .nullable(),
+    /** identity: a gallery crop; behaviour: a slow-dog sample for behaviour windows (no crop). */
+    purpose: embedPurposeSchema,
+    pose: bodyPoseSchema.nullable(),
   })
   .superRefine((e, ctx) => {
-    const bytes = base64Bytes(e.vector);
-    if (!bytes || bytes.length !== EMBED_DIM * 4) {
+    if (!isEmbedVector(e.vector)) {
       ctx.addIssue({
         code: "custom",
         path: ["vector"],
         message: `must be base64 of ${EMBED_DIM} little-endian f32 values`,
+      });
+    }
+    if (e.purpose === "behaviour" && e.cropPath !== null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cropPath"],
+        message: "a behaviour sample has no crop",
       });
     }
   }) satisfies z.ZodType<TrackEmbedding>;
@@ -638,6 +734,49 @@ export const barkEndSchema = z
   }) satisfies z.ZodType<BarkEnd>;
 same<Mutual<z.infer<typeof barkEndSchema>, BarkEnd>>();
 
+export const motionSchema = z
+  .object({
+    cameraId: cameraIdSchema,
+    startMs: msSchema,
+    endMs: msSchema,
+    /** Time with motion inside the bucket. */
+    activeMs: u32Schema,
+    /** Highest changed-pixel fraction of a frame in the bucket. */
+    peak: unitSchema,
+  })
+  .refine((m) => m.endMs > m.startMs, { path: ["endMs"], message: "must be after startMs" })
+  .refine((m) => m.activeMs <= m.endMs - m.startMs, {
+    path: ["activeMs"],
+    message: "must not exceed the bucket",
+  }) satisfies z.ZodType<Motion>;
+same<Mutual<z.infer<typeof motionSchema>, Motion>>();
+
+/** Opaque id Node gives a behaviour window (for example `<trackId>:<startMs>`). */
+const windowIdSchema = z.string().min(1).max(128);
+
+export const behaviourWindowResultSchema = z.object({
+  windowId: windowIdSchema,
+  scores: z.array(scoreSchema).min(1).max(16).nullable(),
+}) satisfies z.ZodType<BehaviourWindowResult>;
+same<Mutual<z.infer<typeof behaviourWindowResultSchema>, BehaviourWindowResult>>();
+
+export const behaviourStatusSchema = z.enum([
+  "ok",
+  "no_head",
+  "busy",
+  "invalid",
+]) satisfies z.ZodType<BehaviourStatus>;
+same<Mutual<z.infer<typeof behaviourStatusSchema>, BehaviourStatus>>();
+
+export const behaviourResultSchema = z.object({
+  requestId: requestIdSchema,
+  status: behaviourStatusSchema,
+  reason: z.string().nullable(),
+  headSha256: sha256Schema.nullable(),
+  results: z.array(behaviourWindowResultSchema).max(MAX_BEHAVIOUR_WINDOWS),
+}) satisfies z.ZodType<BehaviourResult>;
+same<Mutual<z.infer<typeof behaviourResultSchema>, BehaviourResult>>();
+
 export const daemonMessageSchema = z.discriminatedUnion("type", [
   helloSchema.extend({ type: z.literal("hello") }),
   trackStartSchema.extend({ type: z.literal("track.start") }),
@@ -650,6 +789,8 @@ export const daemonMessageSchema = z.discriminatedUnion("type", [
   barkStartSchema.extend({ type: z.literal("bark.start") }),
   barkEndSchema.extend({ type: z.literal("bark.end") }),
   trackEmbeddingSchema.extend({ type: z.literal("track.embedding") }),
+  motionSchema.extend({ type: z.literal("motion") }),
+  behaviourResultSchema.extend({ type: z.literal("behaviour.result") }),
 ]) satisfies z.ZodType<DaemonMessage>;
 same<Mutual<z.infer<typeof daemonMessageSchema>, DaemonMessage>>();
 
@@ -665,6 +806,7 @@ export const SPOOLED_TYPES: ReadonlySet<DaemonMessageType> = new Set([
   "bark.start",
   "bark.end",
   "track.embedding",
+  "motion",
 ]);
 
 /** Same rule as `DaemonMessage::is_spooled` in protocol.rs. */
@@ -758,6 +900,23 @@ export const DEFAULT_EMBED_SETTINGS: EmbedSettings = {
   maxPerSecond: 2,
 };
 
+export const behaviourSettingsSchema = z.object({
+  /** Samples per second of one slow dog track (0 turns behaviour sampling off). */
+  sampleHz: z.number().min(0).max(4),
+  /** Daemon-wide cap on behaviour samples per second. */
+  maxPerSecond: z.number().positive().max(20),
+  /** Body lengths per second under which a track is slow (sampled). */
+  maxSpeed: z.number().positive().max(MAX_SPEED),
+}) satisfies z.ZodType<BehaviourSettings>;
+same<Mutual<z.infer<typeof behaviourSettingsSchema>, BehaviourSettings>>();
+
+/** The daemon's defaults (BehaviourSettings::default in protocol.rs). */
+export const DEFAULT_BEHAVIOUR_SETTINGS: BehaviourSettings = {
+  sampleHz: 2,
+  maxPerSecond: 4,
+  maxSpeed: 0.5,
+};
+
 export const detectionSettingsSchema = z
   .object({
     classes: z.array(trackClassSchema),
@@ -771,6 +930,7 @@ export const detectionSettingsSchema = z
     cropFps: z.number().refine((fps) => CROP_FPS.includes(fps), "must be 2, 2.5 or 5"),
     audio: audioSettingsSchema,
     embed: embedSettingsSchema,
+    behaviour: behaviourSettingsSchema,
     spoolMaxMb: u32Schema.min(1),
     spoolMaxAgeDays: u32Schema.min(1),
   })
@@ -841,6 +1001,32 @@ same<Mutual<z.infer<typeof pauseSchema>, Pause>>();
 export const resumeSchema = z.object({ cameraId: cameraIdSchema }) satisfies z.ZodType<Resume>;
 same<Mutual<z.infer<typeof resumeSchema>, Resume>>();
 
+export const behaviourStepSchema = z
+  .object({
+    vector: z.string().min(1).max(16_384),
+    /** Normalised to the sample's box; null without a pose. */
+    keypoints: z.array(keypointSchema).length(POSE_KEYPOINTS).nullable(),
+    kinematics: z.array(z.number()).length(BEHAVIOUR_KINEMATICS),
+  })
+  .refine((s) => isEmbedVector(s.vector), {
+    path: ["vector"],
+    message: `must be base64 of ${EMBED_DIM} little-endian f32 values`,
+  }) satisfies z.ZodType<BehaviourStep>;
+same<Mutual<z.infer<typeof behaviourStepSchema>, BehaviourStep>>();
+
+export const behaviourWindowSchema = z.object({
+  windowId: windowIdSchema,
+  /** null: no sample at that step. */
+  steps: z.array(behaviourStepSchema.nullable()).min(1).max(MAX_BEHAVIOUR_STEPS),
+}) satisfies z.ZodType<BehaviourWindow>;
+same<Mutual<z.infer<typeof behaviourWindowSchema>, BehaviourWindow>>();
+
+export const behaviourScoreSchema = z.object({
+  requestId: requestIdSchema,
+  windows: z.array(behaviourWindowSchema).max(MAX_BEHAVIOUR_WINDOWS),
+}) satisfies z.ZodType<BehaviourScore>;
+same<Mutual<z.infer<typeof behaviourScoreSchema>, BehaviourScore>>();
+
 /** One text frame from Node. */
 export const nodeMessageSchema = z.discriminatedUnion("type", [
   ackSchema.extend({ type: z.literal("ack") }),
@@ -848,5 +1034,6 @@ export const nodeMessageSchema = z.discriminatedUnion("type", [
   poseSchema.extend({ type: z.literal("pose") }),
   pauseSchema.extend({ type: z.literal("pause") }),
   resumeSchema.extend({ type: z.literal("resume") }),
+  behaviourScoreSchema.extend({ type: z.literal("behaviour.score") }),
 ]) satisfies z.ZodType<NodeMessage>;
 same<Mutual<z.infer<typeof nodeMessageSchema>, NodeMessage>>();

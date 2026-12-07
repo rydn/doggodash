@@ -56,6 +56,26 @@ server prunes these tables hourly (`apps/server/src/analytics/prune.ts`): sample
 `sampleRetentionDays` (30), thumbnails after `eventRetentionDays` (90, the row stays), tracks
 and coverage after `trackRetentionDays` (365), `events_in` after 14 days.
 
+## Phase 6 tables (smarter retention, behaviour, VLM captions)
+
+Migration `0005_phase6.sql` (design: `docs/phase6-design.md`) creates `segment_activity`,
+`motion_spans`, `behaviour_samples`, `behaviour_windows`, `behaviour_segments`,
+`behaviour_labels`, `vlm_jobs` and `captions`, and adds nullable columns to existing tables with
+plain `ALTER TABLE ... ADD` (hand-written instead of drizzle-kit's table rebuild):
+`track_embeddings.pose` / `pose_model` (both or neither; `POSE_BYTES` = 17 x 3 f32 LE) and
+`activity_segments.head_down_ratio` / `pose_coverage` (0..1).
+
+| Table | Holds | Rules |
+|---|---|---|
+| `segment_activity` | raw facts per closed recording segment (analysed, motion, per-class seen/moving ms, bark ms, summariser `version`) | cascades with the segment; the policy combines facts with current settings, so changes stay retroactive; no row = unknown = motion tier |
+| `motion_spans` | the daemon's motion buckets, merged | pruned with `trackRetentionDays` |
+| `behaviour_samples` | slow-dog behaviour samples: box, speed, posture, f16 vector (`dim` x 2 bytes), pose | never in the identity gallery; cascade with the track; pruned after the behaviour `sampleRetentionDays` except inside a label |
+| `behaviour_windows` | the head's scores per window, PK `(track_id, start_ms)`, `head_sha` | replaced on re-score |
+| `behaviour_segments` | eating / digging / toileting segments with the effective dog | re-derived per track |
+| `behaviour_labels` | the user's truth (`source` = `user`) | never pruned; `track_id` SET NULL; pins footage |
+| `vlm_jobs` | one caption job per subject (`track` or `bark`, no FK) | `finished_ms` set exactly in done/failed/skipped |
+| `captions` | one caption per subject, behaviours JSON, model sha256, prompt version | annotation only; pruned with `trackRetentionDays` |
+
 ## Changing the schema
 
 1. Edit `src/schema.ts`.

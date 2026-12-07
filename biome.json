@@ -14,7 +14,9 @@
       "!.claude",
       "!apps/web/src/vendor",
       "!packages/shared/src/daemon/generated",
-      "!crates/dd-vision/tests/fixtures/posture_head_synthetic.json"
+      "!crates/dd-vision/tests/fixtures/posture_head_synthetic.json",
+      "!crates/dd-vision/tests/fixtures/behaviour_reference.json",
+      "!crates/dd-vision/tests/fixtures/rtmpose_reference.json"
     ]
   },
   "formatter": {

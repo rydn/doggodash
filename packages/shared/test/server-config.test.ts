@@ -4,11 +4,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  defaultBehaviourSettings,
   defaultIdentitySettings,
   defaultStatsSettings,
+  defaultVlmSettings,
   loadServerConfig,
   parseCameraConfig,
   parseServerConfig,
+  QWEN3_VL_2B_MMPROJ_F16_SHA256,
+  QWEN3_VL_2B_Q4_K_M_SHA256,
+  RTMPOSE_M_AP10K_SHA256,
   resolveServerConfigPath,
   SERVER_CONFIG_ENV,
   ServerConfigError,
@@ -460,6 +465,76 @@ go2rtc:
   });
 });
 
+describe("phase 6 options", () => {
+  it("defaults the pose model, behaviour head and VLM server", () => {
+    const config = parse("version: 1\ndata_dir: /d\nrecordings: { dir: /r }\n");
+    expect(config.analytics).toMatchObject({
+      pose: "rtmpose",
+      pose_model: "/d/models/rtmpose-m-ap10k.onnx",
+      pose_model_sha256: RTMPOSE_M_AP10K_SHA256,
+      behaviour_head: null,
+      behaviour_head_sha256: null,
+    });
+    expect(config.vlm).toEqual({
+      server_binary: "/d/bin/llama-server",
+      model: "/d/models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf",
+      mmproj: "/d/models/vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf",
+      model_sha256: QWEN3_VL_2B_Q4_K_M_SHA256,
+      mmproj_sha256: QWEN3_VL_2B_MMPROJ_F16_SHA256,
+      model_name: "qwen3-vl-2b-instruct-q4_k_m",
+      threads: 4,
+      gpu_layers: 99,
+      ctx_size: 4096,
+    });
+  });
+
+  it("resolves the phase 6 paths and keeps bare executables", () => {
+    const sha = "c".repeat(64);
+    const config = parse(`version: 1
+data_dir: /d
+recordings: { dir: /r }
+analytics: { pose: fake, pose_model: m/pose.onnx, behaviour_head: ~/h.json, behaviour_head_sha256: ${sha} }
+vlm: { server_binary: llama-server, model: m/v.gguf, mmproj: /abs/p.gguf, model_sha256: ${sha}, threads: 2, gpu_layers: 0 }
+`);
+    expect(config.analytics.pose).toBe("fake");
+    expect(config.analytics.pose_model).toBe("/srv/doggodash/config/m/pose.onnx");
+    expect(config.analytics.behaviour_head).toBe("/Users/someone/h.json");
+    expect(config.vlm).toMatchObject({
+      server_binary: "llama-server",
+      model: "/srv/doggodash/config/m/v.gguf",
+      mmproj: "/abs/p.gguf",
+      model_sha256: sha,
+      mmproj_sha256: QWEN3_VL_2B_MMPROJ_F16_SHA256,
+      threads: 2,
+      gpu_layers: 0,
+    });
+  });
+
+  it("keeps a null VLM hash (captions stay no_model)", () => {
+    const config = parse(`${MINIMAL}vlm: { model_sha256: null, mmproj_sha256: null }\n`);
+    expect(config.vlm.model_sha256).toBeNull();
+    expect(config.vlm.mmproj_sha256).toBeNull();
+  });
+
+  it.each([
+    ["a behaviour head without its sha256", "analytics: { behaviour_head: h.json }"],
+    [
+      "a behaviour sha256 without its head",
+      `analytics: { behaviour_head_sha256: ${"d".repeat(64)} }`,
+    ],
+    ["an unknown pose mode", "analytics: { pose: yes }"],
+    ["a short pose sha256", "analytics: { pose_model_sha256: abc }"],
+    ["an unknown vlm key", "vlm: { port: 9000 }"],
+    ["a model name with a slash", "vlm: { model_name: a/b }"],
+    ["zero threads", "vlm: { threads: 0 }"],
+    ["a tiny context", "vlm: { ctx_size: 512 }"],
+  ])("rejects %s", (_name, extra) => {
+    expect(() => parse(`version: 1\nrecordings: { dir: /r }\n${extra}\n`)).toThrow(
+      ServerConfigError,
+    );
+  });
+});
+
 describe("loadServerConfig", () => {
   let dir: string;
   beforeEach(() => {
@@ -515,6 +590,8 @@ describe("derived values", () => {
       coremlCacheDir: "/d/analytics/coreml-cache",
       thumbnailsDir: "/d/thumbnails",
       cropsDir: "/d/analytics/crops",
+      tmpDir: "/d/tmp",
+      vlmTmpDir: "/d/tmp/vlm",
     });
   });
 
@@ -537,6 +614,8 @@ notify: { disk_low: false, long_bark: false }
         unknownAnimal: true,
       },
       stats: defaultStatsSettings(),
+      retention: null,
+      vlm: defaultVlmSettings(),
       analytics: {
         classes: ["dog", "cat", "person", "bird"],
         minScore: 0.5,
@@ -557,6 +636,7 @@ notify: { disk_low: false, long_bark: false }
           protectBarkFootage: false,
         },
         identity: defaultIdentitySettings(),
+        behaviour: defaultBehaviourSettings(),
       },
     });
     // Each call returns fresh arrays.

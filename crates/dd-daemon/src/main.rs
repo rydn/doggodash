@@ -67,6 +67,7 @@ fn main() -> ExitCode {
     let embed = config.embedder.as_ref().map(|e| EmbedParts {
         slot: load_embedder(e, &config.coreml_cache_dir),
         crop_dir: e.crop_dir.clone(),
+        behaviour_head: e.behaviour_head.clone(),
     });
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

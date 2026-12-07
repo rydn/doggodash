@@ -11,6 +11,14 @@ import {
   mergeAudioSettings,
 } from "./audio.js";
 import {
+  behaviourSegmentSchema,
+  behaviourSettingsPatchSchema,
+  behaviourSettingsSchema,
+  defaultBehaviourSettings,
+  mergeBehaviourSettings,
+} from "./behaviour.js";
+import { captionSummarySchema } from "./captions.js";
+import {
   cameraIdSchema,
   cameraParamsSchema,
   countSchema,
@@ -102,6 +110,8 @@ export const analyticsSettingsSchema = z
     audio: audioSettingsSchema.default(defaultAudioSettings),
     /** Dog identity and activity (phase 4); stored settings without it get the defaults. */
     identity: identitySettingsSchema.default(defaultIdentitySettings),
+    /** Behaviour sampling and segments (phase 6); stored settings without it get the defaults. */
+    behaviour: behaviourSettingsSchema.default(defaultBehaviourSettings),
   })
   .refine((s) => s.trackRetentionDays >= s.eventRetentionDays, {
     path: ["trackRetentionDays"],
@@ -124,6 +134,8 @@ export const analyticsSettingsPatchSchema = z
     audio: audioSettingsPatchSchema.optional(),
     /** Partial: merged into the current identity settings (see mergeAnalyticsSettings). */
     identity: identitySettingsPatchSchema.optional(),
+    /** Partial: merged into the current behaviour settings (see mergeAnalyticsSettings). */
+    behaviour: behaviourSettingsPatchSchema.optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "must change at least one setting");
 
@@ -145,25 +157,29 @@ export function defaultAnalyticsSettings(eventRetentionDays = 90): AnalyticsSett
     spoolMaxMb: 256,
     audio: defaultAudioSettings(),
     identity: defaultIdentitySettings(),
+    behaviour: defaultBehaviourSettings(),
   };
 }
 
 /**
- * `current` with `patch` applied: top-level keys replace, `audio` (and its thresholds) and
- * `identity` (and its embed settings) merge key by key. Validate the result with
+ * `current` with `patch` applied: top-level keys replace, `audio` (and its thresholds),
+ * `identity` (and its embed settings) and `behaviour` merge key by key. Validate the result with
  * analyticsSettingsSchema (cross-field rules).
  */
 export function mergeAnalyticsSettings(
   current: AnalyticsSettings,
   patch: AnalyticsSettingsPatch,
 ): AnalyticsSettings {
-  const { audio, identity, ...rest } = patch;
+  const { audio, identity, behaviour, ...rest } = patch;
   const next: AnalyticsSettings = { ...current };
   for (const [key, value] of Object.entries(rest)) {
     if (value !== undefined) (next as Record<string, unknown>)[key] = value;
   }
   next.audio = audio ? mergeAudioSettings(current.audio, audio) : current.audio;
   next.identity = identity ? mergeIdentitySettings(current.identity, identity) : current.identity;
+  next.behaviour = behaviour
+    ? mergeBehaviourSettings(current.behaviour, behaviour)
+    : current.behaviour;
   return next;
 }
 
@@ -206,6 +222,11 @@ export const trackSummarySchema = z.object({
   thumbnailUrl: z.string().startsWith("/api/").nullable(),
   /** Effective identity (phase 4); null for tracks outside the dog group or older servers. */
   identity: trackIdentitySummarySchema.nullable().default(null),
+  /**
+   * The VLM's caption (phase 6); null or absent without one. An annotation: it never filters a
+   * list. Optional (not defaulted) so servers and clients compile before every path fills it.
+   */
+  caption: captionSummarySchema.nullish(),
 });
 
 export const trackSampleSchema = z.object({
@@ -239,6 +260,8 @@ export const trackDetailSchema = trackSummarySchema.extend({
   zones: z.array(trackZoneVisitSchema),
   /** Recording segments overlapping the track (padded by TRACK_SEGMENT_PAD_MS), oldest first. */
   segments: z.array(timelineSegmentSchema),
+  /** Behaviour segments of the track (phase 6), oldest first; absent from older servers. */
+  behaviours: z.array(behaviourSegmentSchema).optional(),
 });
 
 /** Opaque keyset cursor of the track list: "<startMs>-<id>" of the last row of a page. */
@@ -481,6 +504,16 @@ export const ANALYTICS_MAIN_STATES = [
   "cpu_ep",
 ] as const;
 
+/** ok: motion buckets arrive; no_data: none in the last hour while the camera was analysed. */
+export const MOTION_STATES = ["ok", "no_data"] as const;
+
+/** The camera's motion signal (phase 6). */
+export const motionStatusSchema = z.object({
+  state: z.enum(MOTION_STATES),
+  /** End of the newest motion span; null without one. */
+  lastMotionMs: msSchema.nullable(),
+});
+
 /** The daemon's main stream (2x2 tiles and crop) pass health for one camera. */
 export const analyticsMainHealthSchema = z.object({
   state: z.enum(ANALYTICS_MAIN_STATES),
@@ -520,6 +553,8 @@ export const analyticsCameraStatusSchema = z.object({
   coverageToday: unit.nullable(),
   /** The daemon's audio health; null without audio (or from servers before phase 3). */
   audio: audioCameraHealthSchema.nullable().default(null),
+  /** Motion (phase 6); null or absent while unknown (or from servers before phase 6). */
+  motion: motionStatusSchema.nullish(),
 });
 
 export const analyticsStatusSchema = z.object({
@@ -588,6 +623,7 @@ export type AnalyticsState = z.infer<typeof analyticsStateSchema>;
 export type AnalyticsCameraState = z.infer<typeof analyticsCameraStateSchema>;
 export type AnalyticsMainState = (typeof ANALYTICS_MAIN_STATES)[number];
 export type AnalyticsMainHealth = z.infer<typeof analyticsMainHealthSchema>;
+export type MotionStatus = z.infer<typeof motionStatusSchema>;
 export type AnalyticsCameraStatus = z.infer<typeof analyticsCameraStatusSchema>;
 export type AnalyticsStatus = z.infer<typeof analyticsStatusSchema>;
 

@@ -1,0 +1,27 @@
+[project]
+name = "behaviour-head"
+version = "0.0.0"
+description = "Offline tool: trains the GRU behaviour head (eating, digging, toileting, other) over behaviour windows for crates/dd-vision"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "torch==2.15.0",
+  "numpy==2.5.5",
+]
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.2",
+]
+
+[tool.uv]
+package = false
+
+# Linux (CI) takes the CPU-only torch build so the job does not pull the CUDA wheels; macOS uses
+# PyPI, whose arm64 wheel is CPU/MPS only.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

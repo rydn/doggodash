@@ -2,7 +2,9 @@
 // Privacy guard for this public repo: fails when a file that git would commit carries
 // home-network or camera details (private IPv4 addresses, MAC addresses, exact firmware
 // builds, or any host/username/password from the gitignored config/cameras.local.yaml).
-// It prints only file:line and the rule name, never the matched text.
+// It prints only file:line and the rule name, never the matched text. It also refuses files that
+// must never be committed by their path: model weights (ONNX, GGUF, PyTorch, safetensors, npz),
+// the llama.cpp server, heads trained on the user's labels, behaviour exports and Python caches.
 //
 // Usage: node scripts/check-private.mjs [--root <dir>] [--config <path>]
 
@@ -32,6 +34,26 @@ export const RULES = [
   },
   { name: "firmware-build", re: /\bBuild \d{6}\b/ },
 ];
+
+/**
+ * Path rules: files git would commit that must never be in this public repo, whatever their
+ * content. Committed fixtures (synthetic, seeded) live under crates/ and stay allowed.
+ */
+export const PATH_RULES = [
+  { name: "model-weights", re: /\.(?:onnx|gguf|pt|pth|safetensors|npz|mlmodel|mlpackage)$/i },
+  { name: "llama-server-binary", re: /(?:^|\/)llama-server$/ },
+  { name: "vlm-model-dir", re: /^models\/vlm\// },
+  // Heads trained on the user's own labels (bark, posture, behaviour).
+  { name: "trained-head", re: /^models\/(?:bark|posture|behaviour)-head[^/]*\.json$/ },
+  { name: "behaviour-export", re: /(?:^|\/)windows\.jsonl$/ },
+  { name: "exports-dir", re: /(?:^|\/)exports\// },
+  { name: "python-cache", re: /(?:^|\/)__pycache__\/|\.py[co]$/ },
+];
+
+/** The path rule names a file path breaks (repo-relative, forward slashes). */
+export function scanPath(file) {
+  return PATH_RULES.filter((rule) => rule.re.test(file)).map((rule) => rule.name);
+}
 
 /**
  * Collects the host, username, password and cloud password hash values from a cameras
@@ -97,6 +119,7 @@ export function run({ root, configPath }) {
   const secrets = existsSync(configPath) ? secretsFromConfig(readFileSync(configPath, "utf8")) : [];
   const findings = [];
   for (const file of candidateFiles(root)) {
+    for (const rule of scanPath(file)) findings.push({ file, line: 0, rule });
     const text = readTextFile(join(root, file));
     if (text === null) continue;
     for (const h of scanText(text, secrets)) findings.push({ file, ...h });
@@ -112,11 +135,14 @@ function main(argv) {
   const root = resolve(arg("--root") ?? process.cwd());
   const configPath = resolve(root, arg("--config") ?? "config/cameras.local.yaml");
   const { findings, secretsChecked } = run({ root, configPath });
-  for (const f of findings) console.error(`${f.file}:${f.line} ${f.rule}`);
+  for (const f of findings) {
+    console.error(f.line > 0 ? `${f.file}:${f.line} ${f.rule}` : `${f.file} ${f.rule}`);
+  }
   if (findings.length > 0) {
     console.error(
       `check-private: ${findings.length} finding(s). Use placeholders such as <garden-1-host>, ` +
-        "<router>, <camera-account>; real values belong in config/cameras.local.yaml.",
+        "<router>, <camera-account>; real values belong in config/cameras.local.yaml. Model " +
+        "files, trained heads and exports stay out of git (see .gitignore and models/MODELS.md).",
     );
     return 1;
   }

@@ -1,0 +1,14 @@
+[project]
+name = "fetch-vlm"
+version = "0.0.0"
+description = "Offline tool: download the pinned llama.cpp server build and VLM GGUF files for DoggoDash's captions"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.2",
+]
+
+[tool.uv]
+package = false

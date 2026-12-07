@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dd_vision::embed::behaviour::BehaviourHead;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -21,6 +22,8 @@ use uuid::Uuid;
 
 use crate::audio::{AudioOptions, AudioPipeline, TaggerSlot, audio_model_info};
 use crate::auth::Auth;
+use crate::behaviour::{BehaviourWorker, load_head};
+use crate::config::ModelConfig;
 use crate::embed::{EmbedMonitor, EmbedPipeline, EmbedSlot};
 use crate::health::{CameraSnapshot, HealthState, ep_status};
 use crate::pipeline::{DetectorSlot, Outbox, Pipeline, PipelineOptions};
@@ -54,6 +57,20 @@ pub struct EmbedParts {
     pub slot: EmbedSlot,
     /// Where crop JPEGs are written.
     pub crop_dir: PathBuf,
+    /// The optional behaviour head (`embedder.behaviourHead`), loaded once the embedder and
+    /// pose model are, against them.
+    pub behaviour_head: Option<ModelConfig>,
+}
+
+/// What [`start_embed`] started and announces.
+#[derive(Default)]
+struct EmbedStarted {
+    pipeline: Option<EmbedPipeline>,
+    /// `hello.embedModel` and `hello.poseModel`.
+    embed_model: Option<EmbedModelInfo>,
+    pose_model: Option<ModelInfo>,
+    /// The behaviour head, when configured and accepted.
+    head: Option<BehaviourHead>,
 }
 
 /// The audio pipeline's parts.
@@ -104,8 +121,8 @@ impl Daemon {
         let dropped = outbox.dropped_updates();
         let audio_runtime = parts.audio.as_ref().map(|_| parts.runtime.clone());
         let mut pipeline_options = parts.pipeline;
-        let (embed, embed_model) = match parts.embed {
-            None => (None, None),
+        let started = match parts.embed {
+            None => EmbedStarted::default(),
             Some(e) => start_embed(
                 e,
                 parts.runtime.settings.embed.enabled,
@@ -128,7 +145,12 @@ impl Daemon {
             parts.model,
             dropped,
         )
-        .with_embed(embed_model);
+        .with_embed(started.embed_model);
+        hub.pose_model = started.pose_model;
+        if let Some(head) = started.head {
+            hub = hub.with_behaviour(BehaviourWorker::start(head, hub_tx.clone())?);
+        }
+        let embed = started.pipeline;
         let audio = match (parts.audio, audio_runtime) {
             (Some(audio), Some(runtime)) => {
                 let model = audio
@@ -220,30 +242,51 @@ impl Daemon {
 }
 
 /// Starts the `dd-embed` thread when the embedder loaded and links it to the pipeline; reports
-/// the embedder's state in health either way. Returns the thread and `hello.embedModel`.
+/// the embedder's state in health either way. Returns the thread, `hello.embedModel` and
+/// `hello.poseModel`, and the behaviour head when one is configured and fits the loaded models
+/// (otherwise logged; everything else runs on).
 fn start_embed(
     parts: EmbedParts,
     enabled: bool,
     health: &HealthState,
     outbox: &Outbox,
     pipeline: &mut PipelineOptions,
-) -> std::io::Result<(Option<EmbedPipeline>, Option<EmbedModelInfo>)> {
+) -> std::io::Result<EmbedStarted> {
     match parts.slot {
         Ok(loaded) => {
             let model = loaded.model_info();
+            let pose_model = loaded.pose_model_info();
+            let head = parts.behaviour_head.as_ref().and_then(|cfg| {
+                let (embedder, pose) = loaded.head_inputs();
+                match load_head(cfg, &embedder, pose.as_ref()) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "behaviour head unavailable");
+                        None
+                    }
+                }
+            });
             let monitor = EmbedMonitor::new(EmbedState::Ready, loaded.head_error.clone());
             monitor.set_enabled(enabled);
             health.set_embed(Arc::clone(&monitor));
             let (embed, link) =
                 EmbedPipeline::start(loaded, parts.crop_dir, outbox.clone(), monitor)?;
             pipeline.embed = Some(link);
-            Ok((Some(embed), Some(model)))
+            Ok(EmbedStarted {
+                pipeline: Some(embed),
+                embed_model: Some(model),
+                pose_model,
+                head,
+            })
         }
         Err((state, reason)) => {
             let monitor = EmbedMonitor::new(state, Some(reason));
             monitor.set_enabled(enabled);
             health.set_embed(monitor);
-            Ok((None, None))
+            if parts.behaviour_head.is_some() {
+                tracing::warn!("behaviour head unavailable: no embedder");
+            }
+            Ok(EmbedStarted::default())
         }
     }
 }

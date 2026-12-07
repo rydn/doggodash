@@ -3,10 +3,10 @@
 // envelope that is already there is skipped, so the daemon's at-least-once delivery stores
 // everything exactly once. Track updates and ends for an unknown track are skipped (events_in
 // still records them). Audio messages (audio.state, bark.start, bark.end) are stored by
-// audio/ingest.ts in the same transaction, track.embedding by identity/ingest.ts; at the end of
-// the frame transaction the identity hook re-identifies the touched tracks and derives activity
-// for the ended ones (in a savepoint: a failure there never loses the frame). Node then acks the
-// frame's highest seq.
+// audio/ingest.ts in the same transaction, track.embedding by identity/ingest.ts, motion buckets
+// (phase 6) by motion.ts; at the end of the frame transaction the identity hook re-identifies the
+// touched tracks and derives activity for the ended ones (in a savepoint: a failure there never
+// loses the frame). Node then acks the frame's highest seq.
 import {
   cameraPoseLog,
   cameraPresets,
@@ -43,6 +43,7 @@ import {
 } from "../identity/ingest.js";
 import type { Logger } from "../log.js";
 import type { Clock } from "../scheduler.js";
+import { ingestMotion } from "./motion.js";
 
 /** What audio ingest needs per frame: the attribution window and the hello's tagger name. */
 export type AudioIngestSettings = Pick<AudioIngestContext, "attributionWindowMs" | "tagger">;
@@ -415,6 +416,10 @@ export function createIngest(deps: IngestDeps): Ingest {
         acc.cameraStates.push(change);
         break;
       }
+      case "motion":
+        // Phase 6: motion buckets for retention (analytics/motion.ts).
+        ingestMotion(tx, body);
+        break;
       default:
         // audio.state, bark.start and bark.end; hello, health and paused are never spooled.
         ingestAudio(tx, body, audio, acc);

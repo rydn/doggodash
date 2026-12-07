@@ -112,7 +112,8 @@ export function registerAudioRoutes(
     if (cursor !== undefined && after === null) {
       throw new HttpError(400, "invalid_request", "cursor: must be a cursor from a previous page");
     }
-    return listEpisodes(db, { ...query, after });
+    // Captions embedded in one query (none while the VLM is off): no per-row caption request.
+    return listEpisodes(db, { ...query, after }, { captions: services.vlm.vlmSettings().enabled });
   });
 
   registerRoute(app, audioRoutes.episode, (request) => {

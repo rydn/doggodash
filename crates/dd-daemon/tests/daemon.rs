@@ -56,6 +56,7 @@ fn settings() -> DetectionSettings {
         crop_fps: 5.0,
         audio: dd_daemon::protocol::AudioSettings::default(),
         embed: dd_daemon::protocol::EmbedSettings::default(),
+        behaviour: dd_daemon::protocol::BehaviourSettings::default(),
         spool_max_mb: 256,
         spool_max_age_days: 7,
     }
@@ -205,6 +206,8 @@ fn kind(m: &DaemonMessage) -> String {
         DaemonMessage::BarkStart(_) => "bark.start".into(),
         DaemonMessage::BarkEnd(e) => format!("bark.end:{:?}", e.end_reason),
         DaemonMessage::TrackEmbedding(_) => "track.embedding".into(),
+        DaemonMessage::Motion(_) => "motion".into(),
+        DaemonMessage::BehaviourResult(_) => "behaviour.result".into(),
     }
 }
 

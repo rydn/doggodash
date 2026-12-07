@@ -59,6 +59,10 @@ export const activitySegmentSchema = z.object({
   /** Stationary segments only, from the posture head; null without one. */
   posture: postureSchema.nullable(),
   meanSpeed: speed,
+  /** Phase 6: share of posed samples with the nose below the withers; null without poses. */
+  headDownRatio: z.number().min(0).max(1).nullish(),
+  /** Phase 6: share of the segment's samples with a usable pose; null before phase 6. */
+  poseCoverage: z.number().min(0).max(1).nullish(),
 });
 
 /** Segments overlapping [from, to) of a dog or a camera (one of them), oldest first. */

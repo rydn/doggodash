@@ -15,7 +15,10 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { apiRequest, errorMessage } from "../../../api/client.js";
 import { queryKeys } from "../../../api/keys.js";
+import { CaptionBlock } from "../../../components/captions/CaptionBlock.js";
 import { Button, Icon, Sheet } from "../../../components/ui/index.js";
+import { labelSpansQuery } from "../../audio-label/queries.js";
+import { isEpisodeBlind } from "../../barks/held-out.js";
 import { settingsQuery } from "../../settings/index.js";
 import { formatDuration } from "../../storage/format.js";
 import { PlaybackPlayer, type SeekRequest } from "../../timeline/PlaybackPlayer.js";
@@ -122,6 +125,9 @@ function BarkDetail({
   const clip = barkClipWindow(ep);
   const nowMs = Date.now();
   const current = review.isPending ? review.variables : ep.label?.label;
+  // Held-out audio label spans: the caption stays hidden there (blind review), never the bark.
+  const labelSpans = useQuery(labelSpansQuery());
+  const captionBlind = isEpisodeBlind(ep, labelSpans.isSuccess ? labelSpans.data : undefined);
 
   return (
     <>
@@ -138,6 +144,7 @@ function BarkDetail({
         </Link>
       </div>
       <SaveClip cameraId={ep.cameraId} clip={clip} />
+      <CaptionBlock kind="bark" id={ep.id} blind={captionBlind} />
 
       <h3>Review</h3>
       <p className={styles["muted"]}>

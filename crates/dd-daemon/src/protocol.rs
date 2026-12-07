@@ -10,8 +10,9 @@
 //! - Daemon to Node: every WebSocket text frame is a [`DaemonFrame`], a JSON array of one or more
 //!   [`DaemonEnvelope`]s in send order (a replay may batch many; Node commits one frame in one
 //!   transaction).
-//! - Spooled bodies (track and camera state messages) carry a persistent `seq` and are acked by
-//!   Node with [`Ack`]. Live-only bodies (`hello`, `health`, `paused`) have `seq: null` and are
+//! - Spooled bodies (track, camera state, audio, embedding and motion messages) carry a persistent `seq` and are acked by
+//!   Node with [`Ack`]. Live-only bodies (`hello`, `health`, `paused`, `behaviour.result`) have
+//!   `seq: null` and are
 //!   never replayed; see [`DaemonMessage::is_spooled`].
 //! - The envelope `id` (UUID v7) is the idempotency key Node stores in `events_in`.
 //! - Node to daemon: every text frame is one [`NodeMessage`].
@@ -30,7 +31,24 @@ use uuid::Uuid;
 /// `audio.state`, `bark.start`, `bark.end`).
 /// 4: identity (`Sample.speed`, `TrackStats.maxSpeed`, `track.embedding`, `DetectionSettings.embed`,
 /// `Hello.embedModel`, `Health.embed`).
-pub const PROTOCOL_VERSION: u32 = 4;
+/// 5: pose, behaviour and motion (`TrackEmbedding.purpose`/`pose`, `DetectionSettings.behaviour`,
+/// `Hello.poseModel`/`behaviourHead`, `EmbedHealth.pose`/`behaviourQueued`/`behaviourDropped`,
+/// `motion`, `behaviour.score`, `behaviour.result`).
+pub const PROTOCOL_VERSION: u32 = 5;
+
+/// Keypoints of one [`BodyPose`] (AP-10K order: left eye, right eye, nose, neck, tail root,
+/// left shoulder, elbow, front paw, right shoulder, elbow, front paw, left hip, knee, back paw,
+/// right hip, knee, back paw).
+pub const POSE_KEYPOINTS: usize = 17;
+/// Kinematic and geometry values of one [`BehaviourStep`] (speed, box aspect, delta-y of the box
+/// centre, box height change, posture lying/sitting/standing/other).
+pub const BEHAVIOUR_KINEMATICS: usize = 8;
+/// Most windows one `behaviour.score` request may carry.
+pub const MAX_BEHAVIOUR_WINDOWS: usize = 64;
+/// Most steps of one behaviour window.
+pub const MAX_BEHAVIOUR_STEPS: usize = 16;
+/// Length of the daemon's motion buckets (one `motion` message covers at most one bucket).
+pub const MOTION_BUCKET_MS: u64 = 10_000;
 
 /// A normalised `[x, y, w, h]` box (top-left corner, width, height) of the source frame.
 pub type BBox = [f32; 4];
@@ -176,7 +194,7 @@ pub struct CameraStatus {
 }
 
 /// First message of every connection, never spooled.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Hello {
@@ -193,6 +211,11 @@ pub struct Hello {
     /// The embedder (and optional posture head) in use, `null` when none is configured or it
     /// failed to load.
     pub embed_model: Option<EmbedModelInfo>,
+    /// The pose model (`RTMPose`), `null` when none is configured or it failed to load (missing
+    /// file, wrong sha256).
+    pub pose_model: Option<ModelInfo>,
+    /// The behaviour head `behaviour.score` uses, `null` when none is loaded.
+    pub behaviour_head: Option<BehaviourHeadInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -406,6 +429,49 @@ pub struct EmbedModelInfo {
     pub posture_head: Option<HeadInfo>,
 }
 
+/// The behaviour head the daemon scores windows with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourHeadInfo {
+    /// Format version of the head file.
+    pub version: u32,
+    /// Lowercase hex sha256 of the head file.
+    pub sha256: String,
+    /// Output classes in score order (for example `eating, digging, toileting, other`).
+    pub classes: Vec<String>,
+    /// Steps per window and their rate (a window spans `windowSteps / stepHz` seconds).
+    pub window_steps: u32,
+    pub step_hz: f32,
+}
+
+/// What the pose model is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PoseState {
+    Ready,
+    /// The model file is missing or failed to load.
+    NoModel,
+    /// The model file's sha256 is not the configured one; pose is disabled.
+    WrongModel,
+    Error,
+}
+
+/// The pose model's health (embeddings continue whatever its state).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PoseHealth {
+    pub state: PoseState,
+    /// Why (for example the load error).
+    pub reason: Option<String>,
+    /// The last inference times in milliseconds (a ring, oldest first).
+    pub infer_ms: Vec<f64>,
+    /// Crops whose pose inference failed (since the daemon started).
+    pub errors: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -421,9 +487,41 @@ pub struct EmbedHealth {
     pub crop_write_errors: u64,
     /// The last inference times in milliseconds (a ring, oldest first).
     pub infer_ms: Vec<f64>,
+    /// The pose model, `null` when none is configured.
+    pub pose: Option<PoseHealth>,
+    /// Behaviour samples waiting for the embed thread, and dropped (queue full or over the
+    /// behaviour rate cap) since the daemon started.
+    pub behaviour_queued: u32,
+    pub behaviour_dropped: u64,
 }
 
-/// One crop embedded for identity. Spooled.
+/// Why a crop was embedded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum EmbedPurpose {
+    /// An identity crop (it goes to the identity gallery and has a crop JPEG).
+    Identity,
+    /// A behaviour sample of a slow dog (no crop JPEG; Node keeps it for behaviour windows).
+    Behaviour,
+}
+
+/// One `[x, y, score]` keypoint: `x`, `y` normalised to the source frame (`0..=1`), `score`
+/// `0..=1`.
+pub type Keypoint = [f32; 3];
+
+/// The keypoints of one crop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BodyPose {
+    /// For example "rtmpose-m-ap10k" or "fake".
+    pub model: String,
+    /// Exactly [`POSE_KEYPOINTS`] keypoints in AP-10K order.
+    pub keypoints: Vec<Keypoint>,
+}
+
+/// One crop embedded for identity or behaviour. Spooled.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -444,8 +542,67 @@ pub struct TrackEmbedding {
     /// Base64 (standard, padded) of `dim` f32 little-endian values, L2-normalised.
     pub vector: String,
     pub posture: Option<Posture>,
-    /// Relative to the daemon's crop directory: `<camera>/<date>/<uuid>.jpg`.
+    /// Relative to the daemon's crop directory: `<camera>/<date>/<uuid>.jpg`. Always `null` for
+    /// a behaviour sample.
     pub crop_path: Option<String>,
+    pub purpose: EmbedPurpose,
+    /// The crop's keypoints, `null` without a pose model or when its inference failed.
+    pub pose: Option<BodyPose>,
+}
+
+/// Motion in one camera's sub stream over one bucket (at most [`MOTION_BUCKET_MS`], aligned to
+/// it). Sent only for buckets with motion. Spooled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Motion {
+    pub camera_id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    /// Time with motion inside the bucket (`0..=endMs - startMs`).
+    pub active_ms: u32,
+    /// Highest changed-pixel fraction of a frame in the bucket (`0..=1`).
+    pub peak: f32,
+}
+
+/// The scores of one window, in [`BehaviourHeadInfo::classes`] order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourWindowResult {
+    pub window_id: String,
+    /// Softmax scores (`0..=1`), `null` when the window could not be scored (wrong step count,
+    /// bad vector).
+    pub scores: Option<Vec<f32>>,
+}
+
+/// How a `behaviour.score` request went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BehaviourStatus {
+    Ok,
+    /// No behaviour head is loaded (or it does not match the loaded models).
+    NoHead,
+    /// Another request is still being scored; Node retries later.
+    Busy,
+    /// The request was refused (for example over [`MAX_BEHAVIOUR_WINDOWS`]).
+    Invalid,
+}
+
+/// Reply to [`BehaviourScore`]. Never spooled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourResult {
+    pub request_id: String,
+    pub status: BehaviourStatus,
+    /// Why (for `no_head`, `busy` and `invalid`).
+    pub reason: Option<String>,
+    /// The head that scored the windows, `null` unless `ok`.
+    pub head_sha256: Option<String>,
+    /// One entry per requested window, in request order (empty unless `ok`).
+    pub results: Vec<BehaviourWindowResult>,
 }
 
 /// What the daemon is doing with one camera's audio.
@@ -655,6 +812,10 @@ pub enum DaemonMessage {
     BarkEnd(BarkEnd),
     #[serde(rename = "track.embedding")]
     TrackEmbedding(TrackEmbedding),
+    #[serde(rename = "motion")]
+    Motion(Motion),
+    #[serde(rename = "behaviour.result")]
+    BehaviourResult(BehaviourResult),
 }
 
 impl DaemonMessage {
@@ -670,6 +831,7 @@ impl DaemonMessage {
                 | Self::BarkStart(_)
                 | Self::BarkEnd(_)
                 | Self::TrackEmbedding(_)
+                | Self::Motion(_)
         )
     }
 }
@@ -795,6 +957,30 @@ impl Default for EmbedSettings {
     }
 }
 
+/// Behaviour sampling: extra pose + embedding samples of slow dog tracks (global, or one camera's
+/// effective override). Separate from the identity crops and their rate cap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourSettings {
+    /// Samples per second of one slow dog track (`0..=4`; 0 turns behaviour sampling off).
+    pub sample_hz: f32,
+    /// Daemon-wide cap on behaviour samples per second.
+    pub max_per_second: f32,
+    /// A track is slow (sampled) below this smoothed speed, in body lengths per second.
+    pub max_speed: f32,
+}
+
+impl Default for BehaviourSettings {
+    fn default() -> Self {
+        Self {
+            sample_hz: 2.0,
+            max_per_second: 4.0,
+            max_speed: 0.5,
+        }
+    }
+}
+
 /// Detection and spool settings (global, or one camera's effective override).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -820,6 +1006,8 @@ pub struct DetectionSettings {
     pub audio: AudioSettings,
     /// Identity embedding settings.
     pub embed: EmbedSettings,
+    /// Behaviour sampling settings.
+    pub behaviour: BehaviourSettings,
     pub spool_max_mb: u32,
     pub spool_max_age_days: u32,
 }
@@ -925,6 +1113,44 @@ pub struct Resume {
     pub camera_id: String,
 }
 
+/// One step of a behaviour window (one behaviour sample of the track).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourStep {
+    /// Base64 (standard, padded) of the embedder's `dim` f32 little-endian values, L2-normalised
+    /// (the `track.embedding` vector format).
+    pub vector: String,
+    /// [`POSE_KEYPOINTS`] keypoints normalised to the sample's box (`x`, `y` clamped to `0..=1`),
+    /// `null` without a pose (the head sees zeros with score 0).
+    pub keypoints: Option<Vec<Keypoint>>,
+    /// [`BEHAVIOUR_KINEMATICS`] values, computed by Node exactly as in the training export.
+    pub kinematics: Vec<f32>,
+}
+
+/// One window of a track: `windowSteps` steps at `stepHz`, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourWindow {
+    /// Opaque id chosen by Node, echoed in the result (for example `<trackId>:<startMs>`).
+    pub window_id: String,
+    /// `null`: no sample at that step (inside the gap tolerance). The head skips it, as the
+    /// trainer does; a window needs at least `windowSteps - 1` present steps, else its scores
+    /// are `null`.
+    pub steps: Vec<Option<BehaviourStep>>,
+}
+
+/// Scores windows with the loaded behaviour head; answered with [`BehaviourResult`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BehaviourScore {
+    pub request_id: String,
+    /// At most [`MAX_BEHAVIOUR_WINDOWS`].
+    pub windows: Vec<BehaviourWindow>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type")]
 #[ts(export)]
@@ -939,6 +1165,8 @@ pub enum NodeMessage {
     Pause(Pause),
     #[serde(rename = "resume")]
     Resume(Resume),
+    #[serde(rename = "behaviour.score")]
+    BehaviourScore(BehaviourScore),
 }
 
 #[cfg(test)]
@@ -981,6 +1209,7 @@ mod tests {
             crop_fps: 5.0,
             audio: AudioSettings::default(),
             embed: EmbedSettings::default(),
+            behaviour: BehaviourSettings::default(),
             spool_max_mb: 256,
             spool_max_age_days: 7,
         }
@@ -1023,6 +1252,44 @@ mod tests {
                     sha256: "4".repeat(64),
                 }),
             }),
+            pose_model: Some(ModelInfo {
+                name: "rtmpose-m-ap10k".into(),
+                sha256: "5".repeat(64),
+                input: ModelInput {
+                    width: 256,
+                    height: 256,
+                },
+            }),
+            behaviour_head: Some(BehaviourHeadInfo {
+                version: 1,
+                sha256: "6".repeat(64),
+                classes: vec![
+                    "eating".into(),
+                    "digging".into(),
+                    "toileting".into(),
+                    "other".into(),
+                ],
+                window_steps: 6,
+                step_hz: 2.0,
+            }),
+        }
+    }
+
+    /// Deterministic keypoints inside the frame, scores in `0..=1`.
+    #[allow(clippy::cast_precision_loss)]
+    fn keypoints() -> Vec<Keypoint> {
+        (0..POSE_KEYPOINTS)
+            .map(|i| {
+                let f = i as f32;
+                [0.25 + f / 128.0, 0.5 + f / 256.0, 0.5 + f / 64.0]
+            })
+            .collect()
+    }
+
+    fn body_pose() -> BodyPose {
+        BodyPose {
+            model: "rtmpose-m-ap10k".into(),
+            keypoints: keypoints(),
         }
     }
 
@@ -1102,6 +1369,8 @@ mod tests {
                 other: 0.0625,
             }),
             crop_path: Some(format!("garden/2025-11-24/{}.jpg", uuid(20))),
+            purpose: EmbedPurpose::Identity,
+            pose: Some(body_pose()),
         }
     }
 
@@ -1214,6 +1483,14 @@ mod tests {
                 dropped: 2,
                 crop_write_errors: 0,
                 infer_ms: vec![41.5, 39.25, 44.0],
+                pose: Some(PoseHealth {
+                    state: PoseState::Ready,
+                    reason: None,
+                    infer_ms: vec![18.5, 21.25],
+                    errors: 1,
+                }),
+                behaviour_queued: 2,
+                behaviour_dropped: 5,
             }),
         }
     }
@@ -1368,8 +1645,64 @@ mod tests {
                     dropped: 0,
                     crop_write_errors: 3,
                     infer_ms: vec![],
+                    pose: Some(PoseHealth {
+                        state: PoseState::WrongModel,
+                        reason: Some("pose model hash mismatch".into()),
+                        infer_ms: vec![],
+                        errors: 0,
+                    }),
+                    behaviour_queued: 0,
+                    behaviour_dropped: 0,
                 }),
                 ..health()
+            }),
+            // 15..: protocol v5.
+            DaemonMessage::Motion(Motion {
+                camera_id: "garden".into(),
+                start_ms: T0 + 10_000,
+                end_ms: T0 + 20_000,
+                active_ms: 4500,
+                peak: 0.125,
+            }),
+            // A behaviour sample: no crop, no posture head, no pose.
+            DaemonMessage::TrackEmbedding(TrackEmbedding {
+                embedding_id: uuid(21),
+                source: EmbedSource::Sub,
+                lighting: Lighting::Ir,
+                posture: None,
+                crop_path: None,
+                purpose: EmbedPurpose::Behaviour,
+                pose: None,
+                ..embedding(encode_vector(&vector()))
+            }),
+            DaemonMessage::BehaviourResult(BehaviourResult {
+                request_id: "beh-1".into(),
+                status: BehaviourStatus::Ok,
+                reason: None,
+                head_sha256: Some("6".repeat(64)),
+                results: vec![
+                    BehaviourWindowResult {
+                        window_id: format!("{}:{}", uuid(1), T0),
+                        scores: Some(vec![0.625, 0.125, 0.125, 0.125]),
+                    },
+                    BehaviourWindowResult {
+                        window_id: format!("{}:{}", uuid(1), T0 + 1000),
+                        scores: None,
+                    },
+                ],
+            }),
+            DaemonMessage::BehaviourResult(BehaviourResult {
+                request_id: "beh-2".into(),
+                status: BehaviourStatus::NoHead,
+                reason: Some("no behaviour head loaded".into()),
+                head_sha256: None,
+                results: vec![],
+            }),
+            // A hello without pose model and behaviour head.
+            DaemonMessage::Hello(Hello {
+                pose_model: None,
+                behaviour_head: None,
+                ..hello()
             }),
         ];
         let mut seq = 0;
@@ -1392,6 +1725,7 @@ mod tests {
     }
 
     /// One message of every Node kind.
+    #[allow(clippy::too_many_lines)]
     fn node_fixtures() -> Vec<NodeMessage> {
         vec![
             NodeMessage::Ack(Ack { up_to_seq: 4 }),
@@ -1471,6 +1805,29 @@ mod tests {
             }),
             NodeMessage::Resume(Resume {
                 camera_id: "garden".into(),
+            }),
+            NodeMessage::BehaviourScore(BehaviourScore {
+                request_id: "beh-1".into(),
+                windows: vec![
+                    BehaviourWindow {
+                        window_id: format!("{}:{}", uuid(1), T0),
+                        steps: (0..6)
+                            .map(|i| {
+                                (i != 3).then(|| BehaviourStep {
+                                    vector: encode_vector(&vector()),
+                                    keypoints: (i % 2 == 0).then(keypoints),
+                                    kinematics: vec![
+                                        0.25, 1.5, -0.0625, 0.0, 0.125, 0.125, 0.625, 0.125,
+                                    ],
+                                })
+                            })
+                            .collect(),
+                    },
+                    BehaviourWindow {
+                        window_id: format!("{}:{}", uuid(1), T0 + 1000),
+                        steps: vec![None; 6],
+                    },
+                ],
             }),
         ]
     }
@@ -1605,6 +1962,78 @@ mod tests {
     }
 
     #[test]
+    fn wire_shape_v5() {
+        let fixtures = daemon_fixtures();
+        let hello = round_trip(&fixtures[0]);
+        assert_eq!(hello["body"]["poseModel"]["input"]["width"], 256);
+        assert_eq!(hello["body"]["behaviourHead"]["windowSteps"], 6);
+        assert_eq!(hello["body"]["behaviourHead"]["stepHz"], 2.0);
+        assert_eq!(hello["body"]["behaviourHead"]["classes"][2], "toileting");
+        let bare = round_trip(&fixtures[19]);
+        assert!(bare["body"]["poseModel"].is_null());
+        assert!(bare["body"]["behaviourHead"].is_null());
+
+        let identity = round_trip(&fixtures[10]);
+        assert_eq!(identity["body"]["purpose"], "identity");
+        assert_eq!(identity["body"]["pose"]["model"], "rtmpose-m-ap10k");
+        let kps = identity["body"]["pose"]["keypoints"].as_array().unwrap();
+        assert_eq!(kps.len(), POSE_KEYPOINTS);
+        assert_eq!(kps[0].as_array().unwrap().len(), 3);
+        let behaviour = round_trip(&fixtures[16]);
+        assert_eq!(behaviour["body"]["type"], "track.embedding");
+        assert_eq!(behaviour["body"]["purpose"], "behaviour");
+        assert!(behaviour["body"]["cropPath"].is_null());
+        assert!(behaviour["body"]["pose"].is_null());
+        assert!(behaviour["seq"].is_u64());
+
+        let motion = round_trip(&fixtures[15]);
+        assert_eq!(motion["body"]["type"], "motion");
+        assert!(motion["seq"].is_u64());
+        assert_eq!(motion["body"]["activeMs"], 4500);
+        assert_eq!(motion["body"]["peak"], 0.125);
+
+        let health = round_trip(&fixtures[5]);
+        assert_eq!(health["body"]["embed"]["pose"]["state"], "ready");
+        assert_eq!(health["body"]["embed"]["behaviourQueued"], 2);
+        assert_eq!(health["body"]["embed"]["behaviourDropped"], 5);
+        assert_eq!(
+            round_trip(&fixtures[14])["body"]["embed"]["pose"]["state"],
+            "wrong_model"
+        );
+
+        let result = round_trip(&fixtures[17]);
+        assert!(result["seq"].is_null());
+        assert_eq!(result["body"]["type"], "behaviour.result");
+        assert_eq!(result["body"]["status"], "ok");
+        assert_eq!(result["body"]["results"][0]["scores"][0], 0.625);
+        assert!(result["body"]["results"][1]["scores"].is_null());
+        assert_eq!(round_trip(&fixtures[18])["body"]["status"], "no_head");
+
+        let config = round_trip(&node_fixtures()[1]);
+        assert_eq!(config["settings"]["behaviour"]["sampleHz"], 2.0);
+        assert_eq!(config["settings"]["behaviour"]["maxPerSecond"], 4.0);
+        assert_eq!(config["settings"]["behaviour"]["maxSpeed"], 0.5);
+        let score = round_trip(&node_fixtures()[5]);
+        assert_eq!(score["type"], "behaviour.score");
+        let steps = score["windows"][0]["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 6);
+        assert!(steps[3].is_null());
+        assert!(steps[1]["keypoints"].is_null());
+        assert_eq!(
+            steps[0]["kinematics"].as_array().unwrap().len(),
+            BEHAVIOUR_KINEMATICS
+        );
+        assert_eq!(
+            serde_json::to_value(BehaviourStatus::NoHead).unwrap(),
+            "no_head"
+        );
+        assert_eq!(
+            serde_json::to_value(PoseState::WrongModel).unwrap(),
+            "wrong_model"
+        );
+    }
+
+    #[test]
     fn only_live_messages_skip_the_spool() {
         let spooled: Vec<bool> = daemon_fixtures()
             .iter()
@@ -1614,7 +2043,7 @@ mod tests {
             spooled,
             [
                 false, true, true, true, true, false, false, true, true, true, true, false, false,
-                false, false
+                false, false, true, true, false, false, false
             ]
         );
     }

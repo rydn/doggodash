@@ -18,6 +18,10 @@
 //! only in `health.main`; a main stream error never changes the camera's state. Its frames run
 //! tile passes and follow crops (see [`crate::smalldog`]) after the sub frames, all feeding the
 //! camera's one tracker; a busy-ratio governor sheds them before the sub stream suffers.
+//!
+//! Phase 6: every sub frame the tracker accepts (so none while a PTZ camera moves) also feeds the
+//! camera's [`MotionDetector`]; buckets with motion go out as spooled `motion` messages. A view
+//! change (PTZ move, stream error, stop) flushes the open bucket and resets the background.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +37,7 @@ use dd_ingest::{
 };
 use dd_vision::classes::ObjectClass;
 use dd_vision::detector::{Detection, Detector, EpActive, Rgb24Frame};
+use dd_vision::motion::{MotionBuckets, MotionDetector, MotionSpan};
 use dd_vision::track::{
     self, CameraTracker, Observation, SUB_MIN_VISIBLE_H, Source, TrackEvent, TrackState,
     TrackerConfig, View,
@@ -43,13 +48,13 @@ use uuid::Uuid;
 use crate::config::{
     camera_zones, classes, filter_settings, main_sampler_config, sampler_config, track_class,
 };
-use crate::embed::{EmbedLink, EmbedOut, EmbedScheduler, Offer, TokenBucket};
+use crate::embed::{EmbedLink, EmbedOut, EmbedScheduler, Offer};
 use crate::health::{CameraSnapshot, HealthState, INFER_WINDOW, MainSnapshot, ep_status};
 use crate::protocol::{
     BestSample, CameraConfig, CameraState, CameraStateChange, ConfigUpdate, DaemonMessage,
-    DetectionSettings, EmbedSource, EndReason, MainState, Pause, Paused, Pose, Resume, Sample,
-    TrackClass, TrackEnd, TrackHits, TrackStart, TrackStats, TrackUpdate, ZoneEvent, ZoneEventKind,
-    clamp_box,
+    DetectionSettings, EmbedSource, EndReason, MOTION_BUCKET_MS, MainState, Motion, Pause, Paused,
+    Pose, Resume, Sample, TrackClass, TrackEnd, TrackHits, TrackStart, TrackStats, TrackUpdate,
+    ZoneEvent, ZoneEventKind, clamp_box,
 };
 use crate::server::HubIn;
 use crate::smalldog::{Governor, PassError, Passes, SmallDog, to_detector_box, to_track_box};
@@ -373,6 +378,9 @@ struct Cam {
     infer_next: usize,
     /// Which of the camera's dog tracks are due for an identity embedding.
     embed: EmbedScheduler,
+    /// Motion in the sub stream frames, and its open bucket.
+    motion: MotionDetector,
+    motion_buckets: MotionBuckets,
 }
 
 fn pose_of(config: &CameraConfig) -> track::Pose {
@@ -471,8 +479,47 @@ impl Cam {
             infer_ms: Vec::with_capacity(INFER_WINDOW),
             infer_next: 0,
             embed: EmbedScheduler::default(),
+            motion: MotionDetector::default(),
+            motion_buckets: MotionBuckets::new(MOTION_BUCKET_MS),
             config,
         }
+    }
+
+    /// Feeds one accepted sub frame to the motion detector; sends the bucket it closed, if any.
+    fn motion_frame(&mut self, frame: &Frame, outbox: &Outbox) {
+        let Ok(rgb) = Rgb24Frame::new(frame.width, frame.height, &frame.data) else {
+            return;
+        };
+        let result = self.motion.update(&rgb);
+        if let Some(span) = self.motion_buckets.push(ts(frame.ts_ms), &result) {
+            self.emit_motion(span, outbox);
+        }
+    }
+
+    /// Sends the open motion bucket (when it had motion) and forgets the background: the view
+    /// changed or frames stop.
+    fn end_motion(&mut self, outbox: &Outbox) {
+        if let Some(span) = self.motion_buckets.flush() {
+            self.emit_motion(span, outbox);
+        }
+        self.motion.reset();
+    }
+
+    /// Sends the open motion bucket once it is over and no frame closed it.
+    fn flush_stale_motion(&mut self, now_ms: i64, outbox: &Outbox) {
+        if let Some(span) = self.motion_buckets.flush_stale(ts(now_ms)) {
+            self.emit_motion(span, outbox);
+        }
+    }
+
+    fn emit_motion(&self, span: MotionSpan, outbox: &Outbox) {
+        outbox.emit(DaemonMessage::Motion(Motion {
+            camera_id: self.config.camera_id.clone(),
+            start_ms: span.start_ms,
+            end_ms: span.end_ms,
+            active_ms: span.active_ms,
+            peak: span.peak,
+        }));
     }
 
     fn id(&self) -> &str {
@@ -676,6 +723,7 @@ impl Cam {
             main_running: self.main.ingest.is_some(),
             moving: self.config.pose.moving,
             settings: &self.settings.embed,
+            behaviour: &self.settings.behaviour,
             tracks: &tracks,
             observations,
         };
@@ -860,11 +908,7 @@ impl Worker {
             Ok(d) => (Some(d), None),
             Err(e) => (None, Some(e)),
         };
-        let embed = options.embed.clone().map(|link| EmbedOut {
-            link,
-            bucket: TokenBucket::default(),
-            max_per_second: crate::protocol::EmbedSettings::default().max_per_second,
-        });
+        let embed = options.embed.clone().map(EmbedOut::new);
         Self {
             cams: Vec::new(),
             detector,
@@ -926,6 +970,10 @@ impl Worker {
             }
             self.check_coreml();
             if Instant::now() >= next_publish {
+                let now = now_ms();
+                for cam in &mut self.cams {
+                    cam.flush_stale_motion(now, &self.outbox);
+                }
                 self.publish();
                 next_publish = Instant::now() + PUBLISH_EVERY;
             }
@@ -1014,6 +1062,7 @@ impl Worker {
                 tracing::warn!(camera = %event.camera_id, run = event.run, %reason, "camera stream error");
                 let events = cam.tracker.end_all(track::EndReason::StreamLost);
                 cam.emit_events(events, now_ms(), &self.outbox);
+                cam.end_motion(&self.outbox);
                 cam.mailbox.clear();
                 cam.feed = Feed::Error(reason);
             }
@@ -1061,6 +1110,7 @@ impl Worker {
         cam.emit_events(events, now, &self.outbox);
         if pose.moving {
             // The main ffmpeg keeps running; the tracker gate drops frames until the head settles.
+            cam.end_motion(&self.outbox);
             cam.mailbox.clear();
             cam.main.mailbox.clear();
         }
@@ -1132,6 +1182,7 @@ impl Worker {
         });
         if let Some(embed) = &mut self.embed {
             embed.max_per_second = global.embed.max_per_second;
+            embed.behaviour_max_per_second = global.behaviour.max_per_second;
             embed.link.monitor().set_enabled(global.embed.enabled);
         }
         self.settings = Some(global);
@@ -1171,6 +1222,7 @@ impl Worker {
             let events = cam.tracker.set_pose(pose_of(&config), now);
             cam.emit_events(events, now, &outbox);
             if config.pose.moving {
+                cam.end_motion(&outbox);
                 cam.mailbox.clear();
                 cam.main.mailbox.clear();
             }
@@ -1361,8 +1413,10 @@ impl Worker {
 
     /// Stops the camera's ffmpeg; returns once it has exited (the pause contract).
     fn stop_ingest(&mut self, i: usize) {
+        let outbox = self.outbox.clone();
         let cam = &mut self.cams[i];
         cam.generation += 1;
+        cam.end_motion(&outbox);
         if let Some(ingest) = cam.ingest.take() {
             let s = ingest.stats();
             ingest.stop();
@@ -1437,6 +1491,7 @@ impl Worker {
                 && !cam.tracker.drop_stale(frame.ts_ms)
                 && let Some(detector) = self.detector.as_mut()
             {
+                cam.motion_frame(&frame, &self.outbox);
                 let started = Instant::now();
                 let result = Rgb24Frame::new(frame.width, frame.height, &frame.data)
                     .and_then(|rgb| detector.detect(&rgb).map(|d| (rgb, d)));

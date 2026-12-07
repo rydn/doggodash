@@ -21,6 +21,8 @@ export interface ClipSource {
   file: string;
   startMs: number;
   endMs: number;
+  /** recording_segments id: retention skips segments a queued or running export reads. */
+  segmentId?: number;
 }
 
 export interface ClipRequest {
@@ -190,7 +192,12 @@ export class ClipExporter {
   };
   readonly #jobs = new Map<string, ClipJob>();
   readonly #queue: PendingJob[] = [];
-  #running: { job: ClipJob; abort: AbortController; done: Promise<void> } | null = null;
+  #running: {
+    job: ClipJob;
+    request: ClipRequest;
+    abort: AbortController;
+    done: Promise<void>;
+  } | null = null;
   #stopped = false;
 
   constructor(options: ClipExporterOptions) {
@@ -241,6 +248,19 @@ export class ClipExporter {
   /** File name of a finished export inside exportsDir. */
   fileName(clipId: string): string {
     return `${clipId}.mp4`;
+  }
+
+  /** Segment ids the queued and running exports read (retention never deletes them). */
+  inUse(): Set<number> {
+    const ids = new Set<number>();
+    const add = (request: ClipRequest) => {
+      for (const source of request.sources) {
+        if (source.segmentId !== undefined) ids.add(source.segmentId);
+      }
+    };
+    for (const pending of this.#queue) add(pending.request);
+    if (this.#running) add(this.#running.request);
+    return ids;
   }
 
   get queued(): number {
@@ -329,7 +349,7 @@ export class ClipExporter {
       this.#running = null;
       this.#pump();
     });
-    this.#running = { job: next.job, abort, done };
+    this.#running = { job: next.job, request: next.request, abort, done };
   }
 
   async #execute({ job, request }: PendingJob, signal: AbortSignal): Promise<void> {

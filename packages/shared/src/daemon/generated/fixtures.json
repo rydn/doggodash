@@ -8,6 +8,18 @@
           "name": "yamnet",
           "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
         },
+        "behaviourHead": {
+          "classes": [
+            "eating",
+            "digging",
+            "toileting",
+            "other"
+          ],
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "stepHz": 2.0,
+          "version": 1,
+          "windowSteps": 6
+        },
         "bootId": "01930000-0000-7000-8000-000000000002",
         "cameras": [
           {
@@ -38,7 +50,15 @@
           "name": "rfdetr-n",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
-        "protocolVersion": 4,
+        "poseModel": {
+          "input": {
+            "height": 256,
+            "width": 256
+          },
+          "name": "rtmpose-m-ap10k",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        "protocolVersion": 5,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000064",
@@ -256,6 +276,8 @@
           }
         ],
         "embed": {
+          "behaviourDropped": 5,
+          "behaviourQueued": 2,
           "cropWriteErrors": 0,
           "dropped": 2,
           "embedded": 120,
@@ -264,6 +286,15 @@
             39.25,
             44.0
           ],
+          "pose": {
+            "errors": 1,
+            "inferMs": [
+              18.5,
+              21.25
+            ],
+            "reason": null,
+            "state": "ready"
+          },
           "queued": 1,
           "reason": null,
           "state": "ready"
@@ -394,12 +425,103 @@
         "embeddingId": "01930000-0000-7000-8000-000000000014",
         "lighting": "day",
         "model": "dinov2-s",
+        "pose": {
+          "keypoints": [
+            [
+              0.25,
+              0.5,
+              0.5
+            ],
+            [
+              0.2578125,
+              0.50390625,
+              0.515625
+            ],
+            [
+              0.265625,
+              0.5078125,
+              0.53125
+            ],
+            [
+              0.2734375,
+              0.51171875,
+              0.546875
+            ],
+            [
+              0.28125,
+              0.515625,
+              0.5625
+            ],
+            [
+              0.2890625,
+              0.51953125,
+              0.578125
+            ],
+            [
+              0.296875,
+              0.5234375,
+              0.59375
+            ],
+            [
+              0.3046875,
+              0.52734375,
+              0.609375
+            ],
+            [
+              0.3125,
+              0.53125,
+              0.625
+            ],
+            [
+              0.3203125,
+              0.53515625,
+              0.640625
+            ],
+            [
+              0.328125,
+              0.5390625,
+              0.65625
+            ],
+            [
+              0.3359375,
+              0.54296875,
+              0.671875
+            ],
+            [
+              0.34375,
+              0.546875,
+              0.6875
+            ],
+            [
+              0.3515625,
+              0.55078125,
+              0.703125
+            ],
+            [
+              0.359375,
+              0.5546875,
+              0.71875
+            ],
+            [
+              0.3671875,
+              0.55859375,
+              0.734375
+            ],
+            [
+              0.375,
+              0.5625,
+              0.75
+            ]
+          ],
+          "model": "rtmpose-m-ap10k"
+        },
         "posture": {
           "lying": 0.0625,
           "other": 0.0625,
           "sitting": 0.125,
           "standing": 0.75
         },
+        "purpose": "identity",
         "pxH": 270,
         "score": 0.875,
         "source": "main",
@@ -420,6 +542,18 @@
           "headVersion": 2,
           "name": "yamnet",
           "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "behaviourHead": {
+          "classes": [
+            "eating",
+            "digging",
+            "toileting",
+            "other"
+          ],
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "stepHz": 2.0,
+          "version": 1,
+          "windowSteps": 6
         },
         "bootId": "01930000-0000-7000-8000-000000000002",
         "cameras": [
@@ -443,7 +577,15 @@
           "name": "rfdetr-n",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
-        "protocolVersion": 4,
+        "poseModel": {
+          "input": {
+            "height": 256,
+            "width": 256
+          },
+          "name": "rtmpose-m-ap10k",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        "protocolVersion": 5,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-00000000006f",
@@ -457,6 +599,18 @@
           "headVersion": 2,
           "name": "yamnet",
           "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "behaviourHead": {
+          "classes": [
+            "eating",
+            "digging",
+            "toileting",
+            "other"
+          ],
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "stepHz": 2.0,
+          "version": 1,
+          "windowSteps": 6
         },
         "bootId": "01930000-0000-7000-8000-000000000002",
         "cameras": [
@@ -485,7 +639,15 @@
           "name": "rfdetr-n",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
-        "protocolVersion": 4,
+        "poseModel": {
+          "input": {
+            "height": 256,
+            "width": 256
+          },
+          "name": "rtmpose-m-ap10k",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        "protocolVersion": 5,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000070",
@@ -689,10 +851,18 @@
           }
         ],
         "embed": {
+          "behaviourDropped": 0,
+          "behaviourQueued": 0,
           "cropWriteErrors": 3,
           "dropped": 0,
           "embedded": 0,
           "inferMs": [],
+          "pose": {
+            "errors": 0,
+            "inferMs": [],
+            "reason": "pose model hash mismatch",
+            "state": "wrong_model"
+          },
           "queued": 0,
           "reason": "model hash mismatch",
           "state": "no_model"
@@ -713,6 +883,134 @@
       "id": "01930000-0000-7000-8000-000000000072",
       "seq": null,
       "tsMs": 1764000000014
+    },
+    {
+      "body": {
+        "activeMs": 4500,
+        "cameraId": "garden",
+        "endMs": 1764000020000,
+        "peak": 0.125,
+        "startMs": 1764000010000,
+        "type": "motion"
+      },
+      "id": "01930000-0000-7000-8000-000000000073",
+      "seq": 9,
+      "tsMs": 1764000000015
+    },
+    {
+      "body": {
+        "box": [
+          0.25,
+          0.5,
+          0.125,
+          0.25
+        ],
+        "cropPath": null,
+        "embeddingId": "01930000-0000-7000-8000-000000000015",
+        "lighting": "ir",
+        "model": "dinov2-s",
+        "pose": null,
+        "posture": null,
+        "purpose": "behaviour",
+        "pxH": 270,
+        "score": 0.875,
+        "source": "sub",
+        "stationary": false,
+        "trackId": "01930000-0000-7000-8000-000000000001",
+        "tsMs": 1764000002000,
+        "type": "track.embedding",
+        "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+      },
+      "id": "01930000-0000-7000-8000-000000000074",
+      "seq": 10,
+      "tsMs": 1764000000016
+    },
+    {
+      "body": {
+        "headSha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "reason": null,
+        "requestId": "beh-1",
+        "results": [
+          {
+            "scores": [
+              0.625,
+              0.125,
+              0.125,
+              0.125
+            ],
+            "windowId": "01930000-0000-7000-8000-000000000001:1764000000000"
+          },
+          {
+            "scores": null,
+            "windowId": "01930000-0000-7000-8000-000000000001:1764000001000"
+          }
+        ],
+        "status": "ok",
+        "type": "behaviour.result"
+      },
+      "id": "01930000-0000-7000-8000-000000000075",
+      "seq": null,
+      "tsMs": 1764000000017
+    },
+    {
+      "body": {
+        "headSha256": null,
+        "reason": "no behaviour head loaded",
+        "requestId": "beh-2",
+        "results": [],
+        "status": "no_head",
+        "type": "behaviour.result"
+      },
+      "id": "01930000-0000-7000-8000-000000000076",
+      "seq": null,
+      "tsMs": 1764000000018
+    },
+    {
+      "body": {
+        "audioModel": {
+          "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "headVersion": 2,
+          "name": "yamnet",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "behaviourHead": null,
+        "bootId": "01930000-0000-7000-8000-000000000002",
+        "cameras": [
+          {
+            "cameraId": "garden",
+            "state": "starting"
+          }
+        ],
+        "daemonVersion": "0.1.0",
+        "embedModel": {
+          "dim": 384,
+          "name": "dinov2-s",
+          "postureHead": {
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "version": 1
+          },
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        "ep": {
+          "active": "cpu",
+          "coreml": "compiling",
+          "error": null
+        },
+        "model": {
+          "input": {
+            "height": 384,
+            "width": 384
+          },
+          "name": "rfdetr-n",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "poseModel": null,
+        "protocolVersion": 5,
+        "type": "hello"
+      },
+      "id": "01930000-0000-7000-8000-000000000077",
+      "seq": null,
+      "tsMs": 1764000000019
     }
   ],
   "node": [
@@ -747,6 +1045,11 @@
                 "howl": 0.30000001192092896,
                 "whine": 0.30000001192092896
               }
+            },
+            "behaviour": {
+              "maxPerSecond": 4.0,
+              "maxSpeed": 0.5,
+              "sampleHz": 2.0
             },
             "classes": [
               "dog",
@@ -822,6 +1125,11 @@
             "howl": 0.30000001192092896,
             "whine": 0.30000001192092896
           }
+        },
+        "behaviour": {
+          "maxPerSecond": 4.0,
+          "maxSpeed": 0.5,
+          "sampleHz": 2.0
         },
         "classes": [
           "dog",
@@ -915,7 +1223,358 @@
     {
       "cameraId": "garden",
       "type": "resume"
+    },
+    {
+      "requestId": "beh-1",
+      "type": "behaviour.score",
+      "windows": [
+        {
+          "steps": [
+            {
+              "keypoints": [
+                [
+                  0.25,
+                  0.5,
+                  0.5
+                ],
+                [
+                  0.2578125,
+                  0.50390625,
+                  0.515625
+                ],
+                [
+                  0.265625,
+                  0.5078125,
+                  0.53125
+                ],
+                [
+                  0.2734375,
+                  0.51171875,
+                  0.546875
+                ],
+                [
+                  0.28125,
+                  0.515625,
+                  0.5625
+                ],
+                [
+                  0.2890625,
+                  0.51953125,
+                  0.578125
+                ],
+                [
+                  0.296875,
+                  0.5234375,
+                  0.59375
+                ],
+                [
+                  0.3046875,
+                  0.52734375,
+                  0.609375
+                ],
+                [
+                  0.3125,
+                  0.53125,
+                  0.625
+                ],
+                [
+                  0.3203125,
+                  0.53515625,
+                  0.640625
+                ],
+                [
+                  0.328125,
+                  0.5390625,
+                  0.65625
+                ],
+                [
+                  0.3359375,
+                  0.54296875,
+                  0.671875
+                ],
+                [
+                  0.34375,
+                  0.546875,
+                  0.6875
+                ],
+                [
+                  0.3515625,
+                  0.55078125,
+                  0.703125
+                ],
+                [
+                  0.359375,
+                  0.5546875,
+                  0.71875
+                ],
+                [
+                  0.3671875,
+                  0.55859375,
+                  0.734375
+                ],
+                [
+                  0.375,
+                  0.5625,
+                  0.75
+                ]
+              ],
+              "kinematics": [
+                0.25,
+                1.5,
+                -0.0625,
+                0.0,
+                0.125,
+                0.125,
+                0.625,
+                0.125
+              ],
+              "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+            },
+            {
+              "keypoints": null,
+              "kinematics": [
+                0.25,
+                1.5,
+                -0.0625,
+                0.0,
+                0.125,
+                0.125,
+                0.625,
+                0.125
+              ],
+              "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+            },
+            {
+              "keypoints": [
+                [
+                  0.25,
+                  0.5,
+                  0.5
+                ],
+                [
+                  0.2578125,
+                  0.50390625,
+                  0.515625
+                ],
+                [
+                  0.265625,
+                  0.5078125,
+                  0.53125
+                ],
+                [
+                  0.2734375,
+                  0.51171875,
+                  0.546875
+                ],
+                [
+                  0.28125,
+                  0.515625,
+                  0.5625
+                ],
+                [
+                  0.2890625,
+                  0.51953125,
+                  0.578125
+                ],
+                [
+                  0.296875,
+                  0.5234375,
+                  0.59375
+                ],
+                [
+                  0.3046875,
+                  0.52734375,
+                  0.609375
+                ],
+                [
+                  0.3125,
+                  0.53125,
+                  0.625
+                ],
+                [
+                  0.3203125,
+                  0.53515625,
+                  0.640625
+                ],
+                [
+                  0.328125,
+                  0.5390625,
+                  0.65625
+                ],
+                [
+                  0.3359375,
+                  0.54296875,
+                  0.671875
+                ],
+                [
+                  0.34375,
+                  0.546875,
+                  0.6875
+                ],
+                [
+                  0.3515625,
+                  0.55078125,
+                  0.703125
+                ],
+                [
+                  0.359375,
+                  0.5546875,
+                  0.71875
+                ],
+                [
+                  0.3671875,
+                  0.55859375,
+                  0.734375
+                ],
+                [
+                  0.375,
+                  0.5625,
+                  0.75
+                ]
+              ],
+              "kinematics": [
+                0.25,
+                1.5,
+                -0.0625,
+                0.0,
+                0.125,
+                0.125,
+                0.625,
+                0.125
+              ],
+              "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+            },
+            null,
+            {
+              "keypoints": [
+                [
+                  0.25,
+                  0.5,
+                  0.5
+                ],
+                [
+                  0.2578125,
+                  0.50390625,
+                  0.515625
+                ],
+                [
+                  0.265625,
+                  0.5078125,
+                  0.53125
+                ],
+                [
+                  0.2734375,
+                  0.51171875,
+                  0.546875
+                ],
+                [
+                  0.28125,
+                  0.515625,
+                  0.5625
+                ],
+                [
+                  0.2890625,
+                  0.51953125,
+                  0.578125
+                ],
+                [
+                  0.296875,
+                  0.5234375,
+                  0.59375
+                ],
+                [
+                  0.3046875,
+                  0.52734375,
+                  0.609375
+                ],
+                [
+                  0.3125,
+                  0.53125,
+                  0.625
+                ],
+                [
+                  0.3203125,
+                  0.53515625,
+                  0.640625
+                ],
+                [
+                  0.328125,
+                  0.5390625,
+                  0.65625
+                ],
+                [
+                  0.3359375,
+                  0.54296875,
+                  0.671875
+                ],
+                [
+                  0.34375,
+                  0.546875,
+                  0.6875
+                ],
+                [
+                  0.3515625,
+                  0.55078125,
+                  0.703125
+                ],
+                [
+                  0.359375,
+                  0.5546875,
+                  0.71875
+                ],
+                [
+                  0.3671875,
+                  0.55859375,
+                  0.734375
+                ],
+                [
+                  0.375,
+                  0.5625,
+                  0.75
+                ]
+              ],
+              "kinematics": [
+                0.25,
+                1.5,
+                -0.0625,
+                0.0,
+                0.125,
+                0.125,
+                0.625,
+                0.125
+              ],
+              "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+            },
+            {
+              "keypoints": null,
+              "kinematics": [
+                0.25,
+                1.5,
+                -0.0625,
+                0.0,
+                0.125,
+                0.125,
+                0.625,
+                0.125
+              ],
+              "vector": "7AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE97AWdPewFnb06XVG9Ol3RvAAAAAA6XdE8Ol1RPewFnT3sBZ29Ol1RvTpd0bwAAAAAOl3RPDpdUT3sBZ097AWdvTpdUb06XdG8AAAAADpd0Tw6XVE9"
+            }
+          ],
+          "windowId": "01930000-0000-7000-8000-000000000001:1764000000000"
+        },
+        {
+          "steps": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "windowId": "01930000-0000-7000-8000-000000000001:1764000001000"
+        }
+      ]
     }
   ],
-  "protocolVersion": 4
+  "protocolVersion": 5
 }

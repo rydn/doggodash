@@ -18,6 +18,17 @@
 #   --embed-model FILE      DINOv2-S model to install as <data dir>/models/dinov2-s.onnx; its
 #                           sha256 must be DINOV2_S_SHA256 (default: <repo>/models/dinov2-s.onnx;
 #                           without it dog identity stays off, with a warning)
+#   --vlm-server FILE       llama.cpp release archive (llama-<tag>-bin-macos-arm64.tar.gz) whose
+#                           whole llama-<tag> directory goes to <data dir>/bin/llama-<tag>, with
+#                           <data dir>/bin/llama-server linked to it; its sha256 must be
+#                           LLAMA_CPP_ARCHIVE_SHA256 (default: the one tools/fetch-vlm put in
+#                           <repo>/models/vlm; without it captions stay off, with a warning)
+#   --vlm-model FILE        VLM GGUF for <data dir>/models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf;
+#                           sha256 VLM_MODEL_SHA256 (default: <repo>/models/vlm/
+#                           Qwen3VL-2B-Instruct-Q4_K_M.gguf; optional like the archive)
+#   --vlm-mmproj FILE       its projector for <data dir>/models/vlm/
+#                           qwen3-vl-2b-instruct-mmproj-f16.gguf; sha256 VLM_MMPROJ_SHA256
+#                           (default: <repo>/models/vlm/mmproj-Qwen3VL-2B-Instruct-F16.gguf)
 #   --skip-build            install the existing build (including target/release/dd-daemon)
 #   --ntfy                  also install the ntfy agent; needs --ntfy-base-url
 #   --ntfy-bin PATH         default: ntfy on PATH
@@ -48,6 +59,12 @@ audio_model="$REPO/models/yamnet.onnx"
 audio_model_required=0
 embed_model="$REPO/models/dinov2-s.onnx"
 embed_model_required=0
+vlm_server="$REPO/models/vlm/llama-$LLAMA_CPP_TAG-bin-macos-arm64.tar.gz"
+vlm_server_required=0
+vlm_model="$REPO/models/vlm/Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+vlm_model_required=0
+vlm_mmproj="$REPO/models/vlm/mmproj-Qwen3VL-2B-Instruct-F16.gguf"
+vlm_mmproj_required=0
 skip_build=0
 with_ntfy=0
 ntfy_bin=""
@@ -57,7 +74,7 @@ ntfy_token_file=""
 with_newsyslog=0
 render_only=""
 
-usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,41p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -71,6 +88,9 @@ while [ $# -gt 0 ]; do
   --model) need_arg "$1" $# && model="$2" && shift 2 ;;
   --audio-model) need_arg "$1" $# && audio_model="$2" && audio_model_required=1 && shift 2 ;;
   --embed-model) need_arg "$1" $# && embed_model="$2" && embed_model_required=1 && shift 2 ;;
+  --vlm-server) need_arg "$1" $# && vlm_server="$2" && vlm_server_required=1 && shift 2 ;;
+  --vlm-model) need_arg "$1" $# && vlm_model="$2" && vlm_model_required=1 && shift 2 ;;
+  --vlm-mmproj) need_arg "$1" $# && vlm_mmproj="$2" && vlm_mmproj_required=1 && shift 2 ;;
   --skip-build) skip_build=1 && shift ;;
   --ntfy) with_ntfy=1 && shift ;;
   --ntfy-bin) need_arg "$1" $# && ntfy_bin="$2" && shift 2 ;;
@@ -94,9 +114,13 @@ cameras="$(abs_path "$cameras")"
 model="$(abs_path "$model")"
 audio_model="$(abs_path "$audio_model")"
 embed_model="$(abs_path "$embed_model")"
+vlm_server="$(abs_path "$vlm_server")"
+vlm_model="$(abs_path "$vlm_model")"
+vlm_mmproj="$(abs_path "$vlm_mmproj")"
 for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_config" \
   "cameras file=$cameras" "model=$model" "audio model=$audio_model" \
-  "embed model=$embed_model" "repo=$REPO"; do
+  "embed model=$embed_model" "vlm server=$vlm_server" "vlm model=$vlm_model" \
+  "vlm mmproj=$vlm_mmproj" "repo=$REPO"; do
   check_path_chars "${pair%%=*}" "${pair#*=}"
 done
 # Where the server looks for them by default (analytics.binary, .model, .audio_model and
@@ -105,6 +129,11 @@ daemon_dest="$data_dir/bin/dd-daemon"
 model_dest="$data_dir/models/rfdetr-n.onnx"
 audio_model_dest="$data_dir/models/yamnet.onnx"
 embed_model_dest="$data_dir/models/dinov2-s.onnx"
+# vlm.server_binary, .model and .mmproj defaults (VLM_MODEL_FILE / VLM_MMPROJ_FILE in
+# packages/shared).
+vlm_server_dest="$data_dir/bin/llama-server"
+vlm_model_dest="$data_dir/models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf"
+vlm_mmproj_dest="$data_dir/models/vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf"
 # cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in (the repo).
 daemon_build="$(cd "$REPO" && abs_path "${CARGO_TARGET_DIR:-target}")/release/dd-daemon"
 case "$log_dir" in
@@ -215,6 +244,25 @@ embed_model_sha="$(dinov2_s_sha256 "$REPO")" || exit 1
 embed_model="$(optional_model_source "$embed_model" "$embed_model_dest" "$embed_model_sha" \
   "$embed_model_required" "dog identity stays off (embeddings no_model) until it is installed; export it (tools/export-dinov2, models/MODELS.md) and re-run")" ||
   exit 1
+# The VLM (captions, off by default) is optional too: llama-server plus the GGUF and projector
+# from tools/fetch-vlm. Without them the VLM status is no_model. Checked before the build.
+vlm_missing="captions stay off (vlm no_model) until it is installed; fetch it (tools/fetch-vlm, models/MODELS.md) and re-run"
+if [ -f "$data_dir/bin/llama-$LLAMA_CPP_TAG/.archive-sha256" ] &&
+  [ "$(cat "$data_dir/bin/llama-$LLAMA_CPP_TAG/.archive-sha256")" = "$LLAMA_CPP_ARCHIVE_SHA256" ] &&
+  [ "$vlm_server_required" = 0 ]; then
+  vlm_server=""
+elif [ ! -f "$vlm_server" ]; then
+  [ "$vlm_server_required" = 0 ] || die "llama.cpp archive not found at $vlm_server"
+  log "warning: no llama.cpp archive at $vlm_server; $vlm_missing"
+  vlm_server=""
+else
+  [ "$(sha256_of "$vlm_server")" = "$LLAMA_CPP_ARCHIVE_SHA256" ] ||
+    die "sha256 mismatch for $vlm_server: refusing to install it (expected LLAMA_CPP_ARCHIVE_SHA256 $LLAMA_CPP_ARCHIVE_SHA256)"
+fi
+vlm_model="$(optional_model_source "$vlm_model" "$vlm_model_dest" "$VLM_MODEL_SHA256" \
+  "$vlm_model_required" "$vlm_missing")" || exit 1
+vlm_mmproj="$(optional_model_source "$vlm_mmproj" "$vlm_mmproj_dest" "$VLM_MMPROJ_SHA256" \
+  "$vlm_mmproj_required" "$vlm_missing")" || exit 1
 
 # ---- build ----
 if [ "$skip_build" -eq 0 ]; then
@@ -254,6 +302,27 @@ if [ -n "$embed_model" ]; then
   install_file "$embed_model" "$embed_model_dest" 644 "$embed_model_sha"
 elif [ -f "$embed_model_dest" ] && [ "$(sha256_of "$embed_model_dest")" = "$embed_model_sha" ]; then
   log "up to date: $embed_model_dest"
+fi
+if [ -n "$vlm_server" ]; then
+  install_llama_cpp "$vlm_server" "$data_dir/bin"
+elif [ -x "$vlm_server_dest" ]; then
+  log "up to date: $vlm_server_dest"
+fi
+(umask 077 && mkdir -p "$data_dir/models/vlm")
+for pair in "$vlm_model|$vlm_model_dest|$VLM_MODEL_SHA256" "$vlm_mmproj|$vlm_mmproj_dest|$VLM_MMPROJ_SHA256"; do
+  src="${pair%%|*}" rest="${pair#*|}"
+  dest="${rest%%|*}" sha="${rest#*|}"
+  if [ -n "$src" ]; then
+    install_file "$src" "$dest" 644 "$sha"
+  elif [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$sha" ]; then
+    log "up to date: $dest"
+  fi
+done
+# The hashes default to the installed files; a config from before they did sets them to null.
+if [ -f "$vlm_model_dest" ] && [ -f "$server_config" ] &&
+  grep -q '^  [a-z]*_sha256: null' <<<"$(sed -n '/^vlm:/,/^[a-z]/p' "$server_config")"; then
+  log "note: captions need vlm.model_sha256 and vlm.mmproj_sha256 in $(basename "$server_config")"
+  log "      (remove the null lines to use the defaults), then turn them on in Settings"
 fi
 rendered="$data_dir/deploy"
 rm -rf "$rendered"

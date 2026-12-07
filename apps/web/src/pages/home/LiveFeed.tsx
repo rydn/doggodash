@@ -10,6 +10,7 @@ import type {
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isTrackCaptionBlind } from "../../components/captions/caption-math.js";
 import {
   Card,
   CardHeader,
@@ -170,6 +171,11 @@ export function LiveFeed({
                     title={feedTitle(item, cameraName, dogs, spans, audioSpans)}
                     chip={identity ? identityChip(identity, dogs) : null}
                     blind={isBlindBark(item, audioSpans)}
+                    captionBlind={
+                      item.kind === "track"
+                        ? isTrackCaptionBlind(item.track, spans)
+                        : isBlindBark(item, audioSpans)
+                    }
                     isNew={fresh.has(item.key)}
                   />
                 );

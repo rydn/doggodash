@@ -52,6 +52,18 @@ separate because newsyslog cannot handle file names with spaces. Pass `--data-di
    (`uv run --project tools/export-dinov2 python tools/export-dinov2/export.py`, see
    `models/MODELS.md`), or copy it in and pass `--embed-model FILE`. It is optional too:
    without it dog identity stays off (embeddings `no_model`).
+   For auto captions (off by default) fetch llama.cpp and the VLM into `models/vlm/`
+   (`uv run --project tools/fetch-vlm python tools/fetch-vlm/fetch.py`, see `models/MODELS.md`),
+   or pass `--vlm-server ARCHIVE`, `--vlm-model FILE` and `--vlm-mmproj FILE`. `install.sh`
+   checks every sha256, installs the whole `llama-<tag>` directory as `<data dir>/bin/llama-<tag>/`
+   (llama-server needs its sibling dylibs) with `<data dir>/bin/llama-server` linked to it, and
+   the GGUF files under `<data dir>/models/vlm/`. `vlm.model_sha256` and `vlm.mmproj_sha256`
+   default to these files' hashes (a config that sets them to null keeps captions at
+   `no_model`); turn captions on in Settings. To caption events from before captions were on,
+   an admin can `POST /api/vlm/backfill` (`{from, to, limit}`, ms): it queues closed past events
+   whose footage still exists, under the queue cap and the hourly limit. The
+   server runs llama-server only on 127.0.0.1, `--offline`, with a new key per start, and only
+   while there are captions to write. Optional: without it captions stay off (VLM `no_model`).
 5. **Config**: copy `config/server.example.yaml` to `config/server.local.yaml` and
    `config/cameras.example.yaml` to `config/cameras.local.yaml`, fill them in, then
    `chmod 600 config/*.local.yaml`. Both are gitignored; the server refuses a cameras file

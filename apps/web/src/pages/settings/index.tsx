@@ -1,24 +1,40 @@
-// Settings: retention and free-space thresholds, notification toggles with a test button,
-// analytics (detection, event retention), change password and log out. Mobile first: one column
+// Settings: retention and free-space thresholds, footage retention rules per camera (saved via
+// /api/storage/retention after the settings), notification toggles with a test button,
+// analytics (detection, event retention), behaviour, auto captions (saved via /api/vlm/settings
+// last), change password and log out. Mobile first: one column
 // of section cards with 44px controls and a sticky Save bar above the tab bar; from 640px each
 // field is a label/control row.
 import {
   apiRoutes,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
+  type RetentionResponse,
+  type RetentionSettingsPatch,
   type Settings,
   type SettingsPatch,
+  type VlmSettingsPatch,
 } from "@doggodash/shared/api";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { ApiError, apiRequest, errorMessage } from "../../api/client.js";
 import { queryKeys } from "../../api/keys.js";
+import { camerasQuery } from "../../api/queries.js";
 import common from "../storage/Storage.module.css";
 import { AnalyticsFields, analyticsPatch, analyticsProblem } from "./AnalyticsFields.js";
+import { BehaviourFields, behaviourPatch, behaviourProblem } from "./BehaviourFields.js";
 import { IdentityFields, identityPatch, identityProblem } from "./IdentityFields.js";
+import {
+  effectiveRetention,
+  type RetentionDraft,
+  RetentionFields,
+  retentionPatch,
+  retentionProblem,
+  retentionQuery,
+} from "./RetentionFields.js";
 import styles from "./Settings.module.css";
 import { StatsFields, statsPatch, statsProblem } from "./StatsFields.js";
+import { VlmFields, vlmPatch, vlmProblem } from "./VlmFields.js";
 
 export const settingsQuery = () =>
   queryOptions({
@@ -46,7 +62,14 @@ export function settingsPatch(current: Settings, next: Settings): SettingsPatch 
   if (Object.keys(notify).length > 0) patch.notify = notify;
   const analytics = analyticsPatch(current.analytics, next.analytics);
   const identity = identityPatch(current.analytics.identity, next.analytics.identity);
-  if (analytics || identity) patch.analytics = { ...analytics, ...(identity && { identity }) };
+  const behaviour = behaviourPatch(current.analytics.behaviour, next.analytics.behaviour);
+  if (analytics || identity || behaviour) {
+    patch.analytics = {
+      ...analytics,
+      ...(identity && { identity }),
+      ...(behaviour && { behaviour }),
+    };
+  }
   const stats = statsPatch(current.stats, next.stats);
   if (stats) patch.stats = stats;
   return Object.keys(patch).length > 0 ? patch : null;
@@ -79,6 +102,7 @@ const NOTIFY_LABELS: Record<keyof Settings["notify"], string> = {
 
 export function SettingsPage() {
   const settings = useQuery(settingsQuery());
+  const retention = useQuery(retentionQuery());
   return (
     <div className={common["page"]}>
       <h1>Settings</h1>
@@ -88,7 +112,13 @@ export function SettingsPage() {
           Could not load settings: {errorMessage(settings.error)}
         </p>
       )}
-      {settings.data && <SettingsForm current={settings.data} />}
+      {settings.data && (
+        <SettingsForm
+          current={settings.data}
+          retention={retention.data}
+          retentionError={retention.isError ? errorMessage(retention.error) : null}
+        />
+      )}
       <PasswordForm />
       <section className={common["card"]} aria-label="Session">
         <h2>Session</h2>
@@ -98,28 +128,79 @@ export function SettingsPage() {
   );
 }
 
-function SettingsForm({ current }: { current: Settings }) {
+function SettingsForm({
+  current,
+  retention,
+  retentionError,
+}: {
+  current: Settings;
+  /** undefined while loading or when it failed. */
+  retention: RetentionResponse | undefined;
+  retentionError: string | null;
+}) {
   const client = useQueryClient();
+  const cameras = useQuery(camerasQuery());
+  const nameOf = (id: string) => cameras.data?.find((c) => c.id === id)?.name ?? id;
   const [draft, setDraft] = useState<Settings>(current);
   useEffect(() => setDraft(current), [current]);
+  const savedRetention: RetentionDraft = retention?.custom ? retention.settings : null;
+  const [retentionDraft, setRetentionDraft] = useState<RetentionDraft>(savedRetention);
+  useEffect(() => setRetentionDraft(retention?.custom ? retention.settings : null), [retention]);
+
   const patch = settingsPatch(current, draft);
+  // The defaults follow retentionDays, and the settings are saved first: compare with the draft's.
+  const retPatch = retention
+    ? retentionPatch(savedRetention, retentionDraft, draft.retentionDays)
+    : null;
+  // The VLM settings are not part of PATCH /api/settings: their own route, saved last.
+  const vlmChange = vlmPatch(current.vlm, draft.vlm);
+  const dirty = patch !== null || retPatch !== null || vlmChange !== null;
   const problem =
     identityProblem(draft.analytics.identity) ??
+    behaviourProblem(draft.analytics.behaviour) ??
+    vlmProblem(draft.vlm) ??
     analyticsProblem(draft.analytics) ??
-    statsProblem(draft.stats);
+    statsProblem(draft.stats) ??
+    // Saved rules too: lowering eventRetentionDays must not leave modeDays above it.
+    (retentionDraft !== null
+      ? retentionProblem(
+          effectiveRetention(retentionDraft, draft.retentionDays),
+          draft.analytics.eventRetentionDays,
+          nameOf,
+        )
+      : null);
 
+  // Settings first (eventRetentionDays bounds the retention rules), then the retention rules.
+  // Each step updates its query on success, so a failed second step keeps only its own draft.
   const save = useMutation({
-    mutationFn: (body: SettingsPatch) => apiRequest(apiRoutes.system.patchSettings, { body }),
-    onSuccess: (saved) => {
-      client.setQueryData(settingsQuery().queryKey, saved);
+    mutationFn: async (body: {
+      settings: SettingsPatch | null;
+      retention: RetentionSettingsPatch | null;
+      vlm: VlmSettingsPatch | null;
+    }) => {
+      if (body.settings) {
+        const saved = await apiRequest(apiRoutes.system.patchSettings, { body: body.settings });
+        client.setQueryData(settingsQuery().queryKey, saved);
+      }
+      if (body.retention) {
+        const saved = await apiRequest(apiRoutes.storage.patchRetention, { body: body.retention });
+        client.setQueryData(retentionQuery().queryKey, saved);
+      }
+      if (body.vlm) {
+        const vlm = await apiRequest(apiRoutes.vlm.patchSettings, { body: body.vlm });
+        client.setQueryData(settingsQuery().queryKey, (prev) => (prev ? { ...prev, vlm } : prev));
+      }
+    },
+    onSettled: () => {
       void client.invalidateQueries({ queryKey: queryKeys.storage.all() });
+      void client.invalidateQueries({ queryKey: queryKeys.vlm.status() });
     },
   });
   const test = useMutation({ mutationFn: () => apiRequest(apiRoutes.system.testNotification) });
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (patch && !problem) save.mutate(patch);
+    if (dirty && !problem) save.mutate({ settings: patch, retention: retPatch, vlm: vlmChange });
   };
   const number = (key: "retentionDays" | "minFreeGib" | "minFreePercent") => ({
     value: Number.isFinite(draft[key]) ? draft[key] : "",
@@ -159,6 +240,31 @@ function SettingsForm({ current }: { current: Settings }) {
           The oldest footage is deleted early when free space falls below the larger of the two
           limits.
         </p>
+      </section>
+
+      <section className={common["card"]} aria-label="Footage retention">
+        {retention ? (
+          <RetentionFields
+            value={retentionDraft}
+            custom={retention.custom}
+            retentionDays={draft.retentionDays}
+            eventRetentionDays={draft.analytics.eventRetentionDays}
+            protectBarkFootage={retention.protectBarkFootage}
+            cameras={cameras.data ?? []}
+            onChange={setRetentionDraft}
+          />
+        ) : (
+          <>
+            <h2>Footage retention</h2>
+            {retentionError ? (
+              <p className={common["error"]}>
+                Could not load the retention rules: {retentionError}
+              </p>
+            ) : (
+              <p className={common["muted"]}>Loading…</p>
+            )}
+          </>
+        )}
       </section>
 
       <section className={common["card"]} aria-label="Notifications">
@@ -205,6 +311,17 @@ function SettingsForm({ current }: { current: Settings }) {
           }
         />
       </section>
+      <section className={common["card"]} aria-label="Behaviour settings">
+        <BehaviourFields
+          value={draft.analytics.behaviour}
+          onChange={(behaviour) =>
+            setDraft((d) => ({ ...d, analytics: { ...d.analytics, behaviour } }))
+          }
+        />
+      </section>
+      <section className={common["card"]} aria-label="Auto caption settings">
+        <VlmFields value={draft.vlm} onChange={(vlm) => setDraft((d) => ({ ...d, vlm }))} />
+      </section>
       <section className={common["card"]} aria-label="Statistics settings">
         <StatsFields value={draft.stats} onChange={(stats) => setDraft((d) => ({ ...d, stats }))} />
       </section>
@@ -222,15 +339,22 @@ function SettingsForm({ current }: { current: Settings }) {
         )}
         <div className={styles["saveActions"]}>
           <span className={common["muted"]}>
-            {patch ? "Unsaved changes" : save.isSuccess ? "Saved." : "No changes"}
+            {dirty ? "Unsaved changes" : save.isSuccess ? "Saved." : "No changes"}
           </span>
-          <button type="button" disabled={!patch} onClick={() => setDraft(current)}>
+          <button
+            type="button"
+            disabled={!dirty}
+            onClick={() => {
+              setDraft(current);
+              setRetentionDraft(savedRetention);
+            }}
+          >
             Reset
           </button>
           <button
             type="submit"
             className="primary"
-            disabled={!patch || problem !== null || save.isPending}
+            disabled={!dirty || problem !== null || save.isPending}
           >
             Save
           </button>

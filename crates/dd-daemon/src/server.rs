@@ -27,11 +27,12 @@ use uuid::Uuid;
 
 use crate::audio::{AudioCommand, AudioHandle};
 use crate::auth::Auth;
+use crate::behaviour::BehaviourWorker;
 use crate::health::HealthState;
 use crate::pipeline::{Command, PipelineHandle};
 use crate::protocol::{
-    AudioModelInfo, DaemonEnvelope, DaemonFrame, DaemonMessage, EmbedModelInfo, Hello, ModelInfo,
-    NodeMessage, PROTOCOL_VERSION,
+    AudioModelInfo, BehaviourHeadInfo, BehaviourStatus, DaemonEnvelope, DaemonFrame, DaemonMessage,
+    EmbedModelInfo, Hello, ModelInfo, NodeMessage, PROTOCOL_VERSION,
 };
 use crate::spool::{Spool, SpoolLimits};
 
@@ -76,6 +77,12 @@ pub struct Hub {
     pub audio_model: Option<AudioModelInfo>,
     /// `Hello.embedModel`: `None` without an embedder config or when it failed to load.
     pub embed_model: Option<EmbedModelInfo>,
+    /// `Hello.poseModel`: `None` without a pose model or when it failed to load.
+    pub pose_model: Option<ModelInfo>,
+    /// `Hello.behaviourHead`: `None` while no behaviour head is loaded.
+    pub behaviour_head: Option<BehaviourHeadInfo>,
+    /// Scores `behaviour.score` requests off the hub; `None` without a behaviour head.
+    behaviour: Option<BehaviourWorker>,
     conn: Option<(u64, mpsc::Sender<Utf8Bytes>)>,
 }
 
@@ -96,6 +103,9 @@ impl Hub {
             audio: None,
             audio_model: None,
             embed_model: None,
+            pose_model: None,
+            behaviour_head: None,
+            behaviour: None,
             conn: None,
         }
     }
@@ -112,6 +122,14 @@ impl Hub {
     #[must_use]
     pub fn with_embed(mut self, model: Option<EmbedModelInfo>) -> Self {
         self.embed_model = model;
+        self
+    }
+
+    /// Scores `behaviour.score` requests with this worker's head, and announces it in `hello`.
+    #[must_use]
+    pub fn with_behaviour(mut self, worker: BehaviourWorker) -> Self {
+        self.behaviour_head = Some(worker.info().clone());
+        self.behaviour = Some(worker);
         self
     }
 
@@ -175,7 +193,7 @@ impl Hub {
     async fn handle(&mut self, msg: HubIn) {
         match msg {
             HubIn::Event(body) => self.event(body).await,
-            HubIn::Node(conn, msg) => self.node(conn, msg),
+            HubIn::Node(conn, msg) => self.node(conn, msg).await,
             HubIn::Connected(conn, tx) => self.connected(conn, tx).await,
             HubIn::Disconnected(conn) => {
                 if self.conn.as_ref().is_some_and(|(id, _)| *id == conn) {
@@ -197,7 +215,7 @@ impl Hub {
         }
     }
 
-    fn node(&mut self, conn: u64, msg: NodeMessage) {
+    async fn node(&mut self, conn: u64, msg: NodeMessage) {
         if self.conn.as_ref().is_none_or(|(id, _)| *id != conn) {
             return;
         }
@@ -225,6 +243,24 @@ impl Hub {
                 self.audio(|| AudioCommand::Resume(resume.camera_id.clone()));
                 self.pipeline.send(Command::Resume(resume));
             }
+            NodeMessage::BehaviourScore(request) => {
+                // Scored on the `dd-behaviour` thread, which answers through the hub channel;
+                // only refusals are answered here.
+                let refused = match &self.behaviour {
+                    Some(worker) => worker.submit(request).err(),
+                    None => Some(crate::behaviour::check(&request).unwrap_or_else(|| {
+                        crate::behaviour::refuse(
+                            &request,
+                            BehaviourStatus::NoHead,
+                            "no behaviour head loaded".to_owned(),
+                        )
+                    })),
+                };
+                if let Some(reply) = refused {
+                    self.send_live(vec![live(DaemonMessage::BehaviourResult(reply))])
+                        .await;
+                }
+            }
         }
     }
 
@@ -243,6 +279,8 @@ impl Hub {
             cameras: self.health.camera_states(),
             audio_model: self.audio_model.clone(),
             embed_model: self.embed_model.clone(),
+            pose_model: self.pose_model.clone(),
+            behaviour_head: self.behaviour_head.clone(),
         });
         if !self.send_live(vec![live(hello)]).await {
             return;

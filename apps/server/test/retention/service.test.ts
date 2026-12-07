@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { rollupDirty, tracks } from "@doggodash/db";
+import { analyticsCoverage, motionSpans, notifications, rollupDirty, tracks } from "@doggodash/db";
 import type { ServerEvent } from "@doggodash/shared";
 import { asc } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createNotify } from "../../src/notify/index.js";
 import { VOLUME_MISSING } from "../../src/recorder/index.js";
 import {
   createRetention,
@@ -13,6 +14,7 @@ import { HOLD_BACK_MAX_AGE_MS } from "../../src/retention/stats-guard.js";
 import type { Services } from "../../src/services.js";
 import { insertTrack } from "../analytics/tracks-fixture.js";
 import { tempDir, testServices } from "../helpers.js";
+import { ntfyYaml } from "../notify/fakes.js";
 import {
   addSegment,
   DAY,
@@ -140,6 +142,132 @@ describe("retention service", () => {
     expect(sent?.body).toContain("4 recordings");
     expect(sent?.body).not.toContain(dir);
     expect(r.status().state).toBe("running");
+  });
+
+  it("always sends disk_low when the guard reaches dog footage, and records the tier", async () => {
+    // Two-day-old dog footage only: younger than retention would also notify, so use old
+    // footage kept by the dog policy (eventRetentionDays 90 > retentionDays 14).
+    for (let i = 0; i < 3; i++) seg({ startMs: NOW - 20 * DAY + i * MIN, bytes: 1000 });
+    insertTrack(services.db.db, { startMs: NOW - 20 * DAY, endMs: NOW - 20 * DAY + 3 * MIN });
+    services.settings.patch({ minFreeGib: 0, minFreePercent: 5 });
+    const r = create({ statfs: fakeVolume(recDir, 100_000, 95_000), hysteresisBytes: 1000 });
+    const run = await r.runOnce();
+    expect(run.deletedSegments).toBe(3);
+    expect(run.guardTier).toBe("dog");
+    expect(r.lastGuard()).toEqual({ tier: "dog", atMs: NOW });
+    expect(notify.sent).toHaveLength(1);
+    expect(notify.sent[0]?.body).toContain("dog footage");
+  });
+
+  it("sends the dog-tier alert even right after an ordinary disk_low (review R4)", async () => {
+    // A real outbox over ntfy: the dedupe decision is made when the row is stored.
+    const { dir: ntfyDir, cleanup: ntfyCleanup } = tempDir("dd-retention-ntfy-");
+    const svc = testServices(ntfyDir, { extraServerYaml: ntfyYaml("http://127.0.0.1:9") });
+    try {
+      const rec = svc.config.recordings.dir;
+      mkdirSync(rec, { recursive: true });
+      insertCamera(svc.db.db, "fake-1");
+      let now = NOW;
+      const clock = { now: () => now };
+      const outbox = createNotify(
+        { ...svc, clock },
+        {
+          env: { DOGGODASH_NTFY_TOKEN: "token" },
+          fetch: async () => new Response('{"id":"x","event":"message"}', { status: 200 }),
+        },
+      );
+      // Young footage the guard takes first, then old footage the dog policy keeps.
+      for (let i = 0; i < 4; i++) {
+        addSegment(svc.db.db, rec, { startMs: NOW - 2 * DAY + i * MIN, bytes: 1000 });
+      }
+      for (let i = 0; i < 3; i++) {
+        addSegment(svc.db.db, rec, { startMs: NOW - 20 * DAY + i * MIN, bytes: 1000 });
+      }
+      insertTrack(svc.db.db, { startMs: NOW - 20 * DAY, endMs: NOW - 20 * DAY + 3 * MIN });
+      svc.settings.patch({ minFreeGib: 0, minFreePercent: 5 });
+      let other = 89_000;
+      const r = createRetention(
+        { ...svc, clock, recorder: fakeRecorder(), notify: outbox },
+        {
+          statfs: async (path) => fakeVolume(rec, 100_000, other)(path),
+          hysteresisBytes: 1000,
+        },
+      );
+      const first = await r.runOnce();
+      expect(first.deletedSegments).toBe(2);
+      expect(first.guardTier).toBe("motion");
+      // Five minutes later the disk is short again and only dog footage is left past the young.
+      now = NOW + 5 * MIN;
+      other = 92_000;
+      const second = await r.runOnce();
+      expect(second.guardTier).toBe("dog");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const rows = svc.db.db.select().from(notifications).orderBy(asc(notifications.id)).all();
+      expect(rows.map((row) => [row.kind, row.dedupeKey, row.error])).toEqual([
+        ["disk_low", "disk_low", null],
+        ["disk_low", "disk_low_dog", null],
+      ]);
+      expect(rows[1]?.body).toContain("dog footage");
+      await outbox.deliverDue();
+      const sent = svc.db.db.select().from(notifications).all();
+      expect(sent.every((row) => row.sentMs !== null)).toBe(true);
+      await svc.scheduler.stop();
+    } finally {
+      svc.db.sqlite.close();
+      ntfyCleanup();
+    }
+  });
+
+  it("never deletes segments a clip export reads", async () => {
+    const pinned = seg({ startMs: NOW - 15 * DAY });
+    const other = seg({ startMs: NOW - 15 * DAY + MIN });
+    retention = createRetention(
+      {
+        ...services,
+        clock: { now: () => NOW },
+        recorder: fakeRecorder(),
+        notify,
+        clipsInUse: () => new Set([pinned.id]),
+      },
+      { statfs: roomyVolume },
+    );
+    expect((await retention.runOnce()).deletedSegments).toBe(1);
+    expect(existsSync(pinned.abs)).toBe(true);
+    expect(existsSync(other.abs)).toBe(false);
+  });
+
+  it("applies saved retention profiles on the next pass; summarise() describes segments", async () => {
+    const t = NOW - 10 * DAY;
+    const quiet = seg({ startMs: t });
+    const unknown = seg({ startMs: t + MIN });
+    const r = create();
+    services.db.db
+      .insert(analyticsCoverage)
+      .values({ cameraId: "fake-1", startMs: t - MIN, endMs: t + 2 * MIN, state: "analysing" })
+      .run();
+    // The daemon has been sending motion since the day before.
+    services.db.db
+      .insert(motionSpans)
+      .values({
+        cameraId: "fake-1",
+        startMs: t - DAY,
+        endMs: t - DAY + 10_000,
+        activeMs: 1000,
+        peak: 0.1,
+      })
+      .run();
+    // Only the first segment gets facts (analysed, nothing happened): quiet.
+    services.db.sqlite.exec(`DELETE FROM recording_segments WHERE id = ${unknown.id}`);
+    expect((await r.summarise()).summarised).toBe(1);
+    const again = seg({ startMs: t + MIN });
+    services.settings.setRoot("retention", {
+      default: { continuousDays: 3, mode: "motion", modeDays: 30 },
+      cameras: {},
+      activeClasses: ["dog"],
+    });
+    expect((await r.runOnce()).deletedSegments).toBe(1);
+    expect(existsSync(quiet.abs)).toBe(false);
+    expect(existsSync(again.abs)).toBe(true); // unknown counts as motion
   });
 
   it("reports degraded when the guard runs out of footage to delete", async () => {

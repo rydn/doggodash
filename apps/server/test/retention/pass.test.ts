@@ -155,6 +155,30 @@ describe("retention pass", () => {
       expect(result.failed).toBe(1);
       expect(segmentIds(handle.db)).toEqual([s.id]);
     });
+
+    it("asks which segments clip exports read for every row, not once per pass (review R5)", async () => {
+      const first = seg({ startMs: CUTOFF - DAY });
+      const second = seg({ startMs: CUTOFF - DAY + MIN });
+      const third = seg({ startMs: CUTOFF - DAY + 2 * MIN });
+      // An export of the second segment is queued once the pass unlinked the first file.
+      const inUse = () => new Set(existsSync(first.abs) ? [] : [second.id]);
+      const result = await pass({ inUse });
+      expect(result.ageDeleted).toBe(2);
+      expect(result.skippedInUse).toBe(1);
+      expect(existsSync(second.abs)).toBe(true);
+      expect(existsSync(third.abs)).toBe(false);
+      expect(segmentIds(handle.db)).toEqual([second.id]);
+    });
+
+    it("re-checks the clip exports right before the unlink", async () => {
+      const s = seg({ startMs: CUTOFF - DAY });
+      // Not in use when the row is picked, in use by the time its file would be unlinked.
+      let calls = 0;
+      const result = await pass({ inUse: () => new Set(++calls > 1 ? [s.id] : []) });
+      expect(result.ageDeleted).toBe(0);
+      expect(result.skippedInUse).toBe(1);
+      expect(existsSync(s.abs)).toBe(true);
+    });
   });
 
   describe("free-space guard", () => {

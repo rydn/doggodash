@@ -13,6 +13,7 @@ import { registerActivityRoutes } from "../activity/routes.js";
 import { registerAnalyticsRoutes } from "../analytics/index.js";
 import { registerAudioRoutes } from "../audio/routes.js";
 import { registerAuthRoutes } from "../auth/index.js";
+import { registerBehaviourRoutes } from "../behaviour/routes.js";
 import { registerHealthRoutes } from "../health/index.js";
 import { registerIdentityRoutes } from "../identity/routes.js";
 import { registerLiveRoutes } from "../live/index.js";
@@ -24,6 +25,7 @@ import type { Services } from "../services.js";
 import { registerStatsRoutes, type StatsRoutesOptions } from "../stats/routes.js";
 import { registerSystemRoutes } from "../system/index.js";
 import { registerTalkbackRoutes } from "../talkback/index.js";
+import { registerVlmRoutes } from "../vlm/index.js";
 import { createClientAllowlist, trustLoopbackProxy } from "./allowlist.js";
 import { apiScope, checkOrigin } from "./csrf.js";
 import { errorHandler, sendError } from "./errors.js";
@@ -206,7 +208,9 @@ export async function buildHttpServer(
   registerAudioRoutes(app, services);
   registerIdentityRoutes(app, services);
   registerActivityRoutes(app, services);
+  registerBehaviourRoutes(app, services);
   registerStatsRoutes(app, services, options.stats);
+  registerVlmRoutes(app, services);
 
   return app;
 }

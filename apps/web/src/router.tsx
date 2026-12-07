@@ -19,6 +19,7 @@ import { type LabelSearch, parseLabelSearch } from "./pages/audio-label/label-ma
 import { LoginPage } from "./pages/auth/LoginPage.js";
 import { SetupPage } from "./pages/auth/SetupPage.js";
 import { BarkQueuePage, BarksPage } from "./pages/barks/index.js";
+import { BehaviourPage, BehaviourQueuePage } from "./pages/behaviour/index.js";
 import { CameraPage } from "./pages/camera/CameraPage.js";
 import { DogsPage } from "./pages/dogs/index.js";
 import { type EventsSearch, parseEventsSearch } from "./pages/events/filters.js";
@@ -205,6 +206,18 @@ const barkReviewRoute = createRoute({
   component: BarkQueuePage,
 });
 
+const behaviourRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/behaviour",
+  component: BehaviourPage,
+});
+
+const behaviourReviewRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/behaviour/review",
+  component: BehaviourQueuePage,
+});
+
 const identityLabelRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/identity/label",
@@ -250,6 +263,8 @@ const routeTree = rootRoute.addChildren([
     tagRoute,
     barksRoute,
     barkReviewRoute,
+    behaviourRoute,
+    behaviourReviewRoute,
     identityLabelRoute,
     identityReviewRoute,
     storageRoute,

@@ -169,6 +169,28 @@ describe("ClipExporter", () => {
     expect(() => ex.submit(request())).toThrow(/stopped/);
   });
 
+  it("inUse() lists the segments of queued and running exports (retention skips them)", async () => {
+    const { run, calls } = manualRunner();
+    const ex = exporter(run);
+    expect(ex.inUse()).toEqual(new Set());
+    const src = (segmentId: number) => ({
+      file: `/r/${segmentId}.mp4`,
+      startMs: T0,
+      endMs: T0 + 60_000,
+      segmentId,
+    });
+    ex.submit(request({ sources: [src(1), src(2)] }));
+    ex.submit(request({ sources: [src(2), src(3)] }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ex.inUse()).toEqual(new Set([1, 2, 3]));
+    calls[0]?.finish(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ex.inUse()).toEqual(new Set([2, 3]));
+    calls[1]?.finish(true);
+    await ex.idle();
+    expect(ex.inUse()).toEqual(new Set());
+  });
+
   it("times out a hung export", async () => {
     const { run } = manualRunner();
     const ex = exporter(run, 50);

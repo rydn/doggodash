@@ -51,6 +51,16 @@ export const embedStatus = {
   embedded: 1234,
   dropped: 2,
   cropWriteErrors: 0,
+  pose: {
+    state: "ready",
+    reason: null,
+    model: "rtmpose-m-ap10k:0123456789ab",
+    inferP50Ms: 18,
+    inferP95Ms: 27.5,
+    errors: 0,
+  },
+  behaviourQueued: 1,
+  behaviourDropped: 0,
 };
 
 export const trackIdentitySummary = { status: "dog", dogId: 1, corrected: false };
@@ -198,6 +208,8 @@ const segment = {
   state: "stationary",
   posture: "lying",
   meanSpeed: 0.05,
+  headDownRatio: 0.4,
+  poseCoverage: 0.9,
 };
 const zoneVisit = {
   id: 3,
@@ -244,14 +256,26 @@ export const IDENTITY_FIXTURES: Record<string, Sample[]> = {
   embedSettingsPatchSchema: same({}, { maxPerSecond: 1, minCropPx: 96 }),
   identitySettingsSchema: same(identitySettings),
   identitySettingsPatchSchema: same({ minScore: 0.6 }, { embed: { enabled: false } }),
-  embedStatusSchema: same(embedStatus, {
-    ...embedStatus,
-    state: "no_model",
-    reason: "model file missing",
-    model: null,
-    inferP50Ms: null,
-    inferP95Ms: null,
-  }),
+  embedStatusSchema: [
+    ...same(embedStatus, {
+      ...embedStatus,
+      state: "no_model",
+      reason: "model file missing",
+      model: null,
+      inferP50Ms: null,
+      inferP95Ms: null,
+      pose: null,
+    }),
+    // Servers before phase 6 send no pose or behaviour counters.
+    {
+      in: {
+        ...embedStatus,
+        pose: undefined,
+        behaviourQueued: undefined,
+        behaviourDropped: undefined,
+      },
+    },
+  ],
   // identity: dogs
   dogColorSchema: same("#e4572e", "#000000"),
   dogSchema: same(dog, { ...dog, id: 2, color: "#2e86ab", sortOrder: 1, archived: true }),
@@ -444,12 +468,20 @@ export const IDENTITY_FIXTURES: Record<string, Sample[]> = {
   // activity
   activityStateSchema: same("stationary", "walking", "running"),
   interactionKindSchema: same("playing"),
-  activitySegmentSchema: same(segment, {
-    ...segment,
-    dogId: null,
-    state: "running",
-    posture: null,
-  }),
+  activitySegmentSchema: [
+    ...same(segment, {
+      ...segment,
+      dogId: null,
+      state: "running",
+      posture: null,
+      headDownRatio: null,
+      poseCoverage: null,
+    }),
+    // Servers before phase 6 send no pose ratios.
+    {
+      in: { ...segment, headDownRatio: undefined, poseCoverage: undefined },
+    },
+  ],
   activitySegmentsQuerySchema: [
     {
       in: { dogId: "1", from: String(T0), to: String(T0 + DAY) },

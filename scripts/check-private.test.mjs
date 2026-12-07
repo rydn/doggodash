@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { candidateFiles, run, scanText, secretsFromConfig } from "./check-private.mjs";
+import { candidateFiles, run, scanPath, scanText, secretsFromConfig } from "./check-private.mjs";
 
 const ip = (...o) => o.join(".");
 const mac = (...o) => o.join(":");
@@ -55,6 +55,46 @@ describe("scanText pattern rules", () => {
   it("reports each rule once per line", () => {
     const line = `${ip(10, 1, 1, 1)} ${ip(10, 1, 1, 2)}`;
     assert.deepEqual(rules(line), ["1:private-ipv4-10"]);
+  });
+});
+
+describe("scanPath", () => {
+  it("refuses model weights, trained heads, exports and Python caches", () => {
+    const cases = {
+      "models/rtmpose-m-ap10k.onnx": ["model-weights"],
+      "models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf": ["model-weights", "vlm-model-dir"],
+      "models/vlm/README.txt": ["vlm-model-dir"],
+      "tools/behaviour-head/out/head.pt": ["model-weights"],
+      "x/weights.PTH": ["model-weights"],
+      "x/model.safetensors": ["model-weights"],
+      "x/arrays.npz": ["model-weights"],
+      "bin/llama-server": ["llama-server-binary"],
+      "models/behaviour-head.json": ["trained-head"],
+      "models/behaviour-head-2026-12-07.json": ["trained-head"],
+      "models/posture-head.json": ["trained-head"],
+      "models/bark-head.json": ["trained-head"],
+      "data/exports/behaviour-2026-12-07/windows.jsonl": ["behaviour-export", "exports-dir"],
+      "windows.jsonl": ["behaviour-export"],
+      "tools/x/__pycache__/m.cpython-312.pyc": ["python-cache"],
+      "tools/x/m.pyc": ["python-cache"],
+    };
+    for (const [file, expected] of Object.entries(cases)) {
+      assert.deepEqual(scanPath(file), expected, file);
+    }
+  });
+
+  it("allows synthetic fixtures, docs and source files", () => {
+    for (const file of [
+      "crates/dd-vision/tests/fixtures/behaviour_reference.json",
+      "crates/dd-vision/tests/fixtures/rtmpose_reference.json",
+      "models/MODELS.md",
+      "tools/behaviour-head/train.py",
+      "apps/server/src/behaviour/export.ts",
+      "tools/fetch-vlm/fetch_vlm.py",
+      "docs/onnx-notes.md",
+    ]) {
+      assert.deepEqual(scanPath(file), [], file);
+    }
   });
 });
 
@@ -141,6 +181,18 @@ describe("run over a git repository", () => {
     for (const v of [user, pass, ip(192, 168, 0, 1), ip(10, 9, 8, 7)]) {
       assert.ok(!out.includes(v), "output leaked a matched value");
     }
+  });
+
+  it("reports refused paths without a line number, even for binary files", () => {
+    mkdirSync(join(dir, "models"), { recursive: true });
+    writeFileSync(join(dir, "models/pose.onnx"), Buffer.from([0, 1, 2, 3]));
+    git("add", "models/pose.onnx");
+    const script = fileURLToPath(new URL("./check-private.mjs", import.meta.url));
+    const res = spawnSync(process.execPath, [script, "--root", dir], { encoding: "utf8" });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /^models\/pose\.onnx model-weights$/m);
+    git("rm", "-q", "--cached", "models/pose.onnx");
+    rmSync(join(dir, "models"), { recursive: true });
   });
 
   it("the CLI passes once the leaks are gone and works without a local config", () => {

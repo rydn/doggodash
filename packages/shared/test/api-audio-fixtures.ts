@@ -55,6 +55,12 @@ export const episodeSummary = {
   clipStartMs: T0 - 2_000,
   clipEndMs: T0 + 8_000,
   endReason: "quiet",
+  caption: {
+    id: 6,
+    text: "The dog barks at the gate.",
+    model: "qwen3-vl-2b-instruct-q4_k_m",
+    createdMs: T0 + 60_000,
+  },
 };
 
 export const openEpisode = {
@@ -70,6 +76,7 @@ export const openEpisode = {
   clipStartMs: null,
   clipEndMs: null,
   endReason: null,
+  caption: null,
 };
 
 export const label = {

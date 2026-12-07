@@ -1,0 +1,39 @@
+/* VLM captions: the drawers' "Auto caption" block and the one-line feed caption. */
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.block h3 {
+  margin: 0;
+}
+
+.block p {
+  margin: 0;
+}
+
+.text {
+  font-style: italic;
+}
+
+.note,
+.muted {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.error {
+  color: var(--danger);
+}
+
+/* One line under the feed row's title. */
+.feedLine {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-style: italic;
+}

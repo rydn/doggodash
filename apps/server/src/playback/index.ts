@@ -83,6 +83,11 @@ export function createPlayback(deps: PlaybackDeps): PlaybackService {
   return service;
 }
 
+/** Segment ids the clip exports of `service` read right now (retention skips them). */
+export function clipSegmentsInUse(service: PlaybackService): Set<number> {
+  return internals.get(service)?.clips.inUse() ?? new Set();
+}
+
 function requireCamera(services: Services, cameraId: string): void {
   if (!cameraExists(services.db.db, cameraId)) {
     throw new HttpError(404, "not_found", "unknown camera");
@@ -179,7 +184,9 @@ export function registerPlaybackRoutes(app: FastifyInstance, services: Services)
     requireCamera(services, cameraId);
     const sources = segmentsInRange(db, cameraId, fromMs, toMs).flatMap((row) => {
       const file = segmentPath(services, row);
-      return file === null ? [] : [{ file, startMs: row.startMs, endMs: row.endMs }];
+      return file === null
+        ? []
+        : [{ file, startMs: row.startMs, endMs: row.endMs, segmentId: row.id }];
     });
     if (sources.length === 0) {
       return sendError(reply, 404, "no_recordings", "nothing recorded in that range");

@@ -9,7 +9,8 @@
 #      models are optional unless --audio-model / --embed-model names them, a model with another
 #      sha256 is refused and leaves
 #      nothing behind, installs rename into place and are idempotent, and the linkage check
-#      refuses non-system libraries (and passes target/release/dd-daemon when it is built)
+#      refuses non-system libraries (and passes target/release/dd-daemon when it is built);
+#      llama.cpp (VLM) installs its whole directory with the pinned sha256 and build
 #   4. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
 #   5. install-go2rtc.sh installs the pinned release (downloaded, or the archive named by
 #      GO2RTC_TEST_ARCHIVE) and is idempotent; skipped with --offline
@@ -107,7 +108,8 @@ sha="$(rfdetr_n_sha256 "$repo")" || fail "RFDETR_N_SHA256 not found in packages/
 doc_sha="$(sed -n '/^### RF-DETR N$/,/^- \*\*sha256:\*\*/s/^- \*\*sha256:\*\* .\([0-9a-f]\{64\}\).$/\1/p' \
   "$repo/models/MODELS.md")"
 [ "$doc_sha" = "$sha" ] || fail "RFDETR_N_SHA256 differs from the RF-DETR N sha256 in models/MODELS.md"
-example_sha="$(sed -n 's/^  model_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")"
+# Only the analytics block: vlm has a model_sha256 of its own.
+example_sha="$(sed -n '/^analytics:/,/^[a-z]/ s/^  model_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")"
 [ "$example_sha" = "$sha" ] || fail "RFDETR_N_SHA256 differs from model_sha256 in config/server.example.yaml"
 ok "model sha256 agrees in packages/shared, models/MODELS.md and the example config"
 
@@ -260,6 +262,86 @@ if [ -x "$repo/target/release/dd-daemon" ]; then
 else
   printf 'skip release dd-daemon linkage (no target/release/dd-daemon)\n'
 fi
+
+# 3b. llama.cpp (the VLM server): the whole llama-<tag> directory, sha256-checked, linked as
+# <bin>/llama-server, idempotent; libraries must be macOS ones or siblings in that directory.
+mkdir -p "$tmp/llama-dir"
+: >"$tmp/llama-dir/libmtmd.1.dylib"
+otool_fixture "$tmp/otool-llama" /usr/lib/libSystem.B.dylib @rpath/libmtmd.1.dylib \
+  /System/Library/Frameworks/Metal.framework/Versions/A/Metal
+otool_fixture "$tmp/otool-llama-missing" /usr/lib/libSystem.B.dylib @rpath/libggml-cuda.dylib
+otool_fixture "$tmp/otool-llama-brew" @rpath/libmtmd.1.dylib /opt/homebrew/lib/libcurl.4.dylib
+bundle_ok() {
+  (
+    export PATH="$tmp/stub:$PATH" STUB_OTOOL_OUTPUT="$1"
+    check_bundle_linkage "$tmp/llama-dir" llama-server
+  ) 2>/dev/null
+}
+bundle_ok "$tmp/otool-llama" || fail "bundle linkage refused a sibling library"
+if bundle_ok "$tmp/otool-llama-missing"; then fail "bundle linkage accepted a missing sibling"; fi
+if bundle_ok "$tmp/otool-llama-brew"; then fail "bundle linkage accepted a Homebrew library"; fi
+# make_llama_archive <file> <build>: a stand-in release archive (script binary + one dylib)
+make_llama_archive() {
+  local d="$tmp/llama-src-$2"
+  mkdir -p "$d/llama-$LLAMA_CPP_TAG"
+  printf '#!/bin/sh\necho "version: 1.1.1-dev (build %s, commit 0000000)"\n' "$2" \
+    >"$d/llama-$LLAMA_CPP_TAG/llama-server"
+  chmod +x "$d/llama-$LLAMA_CPP_TAG/llama-server"
+  : >"$d/llama-$LLAMA_CPP_TAG/libmtmd.1.dylib"
+  tar -czf "$1" -C "$d" "llama-$LLAMA_CPP_TAG"
+}
+make_llama_archive "$tmp/llama.tar.gz" "${LLAMA_CPP_TAG#b}"
+make_llama_archive "$tmp/llama-other.tar.gz" 1
+llama_install() { # <archive> <bin dir> <pinned sha>
+  (
+    export PATH="$tmp/stub:$PATH" STUB_OTOOL_OUTPUT="$tmp/otool-llama"
+    LLAMA_CPP_ARCHIVE_SHA256="$3"
+    install_llama_cpp "$1" "$2"
+  )
+}
+llama_sha="$(sha256_of "$tmp/llama.tar.gz")"
+mkdir -p "$tmp/llama-bin"
+llama_install "$tmp/llama.tar.gz" "$tmp/llama-bin" "$llama_sha" 2>/dev/null || fail "install_llama_cpp"
+[ "$(readlink "$tmp/llama-bin/llama-server")" = "llama-$LLAMA_CPP_TAG/llama-server" ] ||
+  fail "llama-server is not linked into llama-$LLAMA_CPP_TAG"
+[ -e "$tmp/llama-bin/llama-$LLAMA_CPP_TAG/libmtmd.1.dylib" ] || fail "sibling dylibs not installed"
+grep -q "build ${LLAMA_CPP_TAG#b}," <<<"$("$tmp/llama-bin/llama-server")" ||
+  fail "linked llama-server does not run"
+again="$(llama_install "$tmp/llama.tar.gz" "$tmp/llama-bin" "$llama_sha" 2>&1)" || fail "second llama install"
+case "$again" in *"up to date"*) ;; *) fail "second llama install was not a no-op" ;; esac
+mkdir -p "$tmp/llama-bad"
+if llama_install "$tmp/llama.tar.gz" "$tmp/llama-bad" "$(printf '0%.0s' {1..64})" 2>/dev/null; then
+  fail "install_llama_cpp accepted an archive with another sha256"
+fi
+if llama_install "$tmp/llama-other.tar.gz" "$tmp/llama-bad" "$(sha256_of "$tmp/llama-other.tar.gz")" 2>/dev/null; then
+  fail "install_llama_cpp accepted another build"
+fi
+[ -z "$(ls -A "$tmp/llama-bad")" ] || fail "a refused llama install left files behind"
+# install.sh wires it, and the model files go where the server looks by default.
+grep -q -- '--vlm-server) need_arg' "$DEPLOY_DIR/install.sh" || fail "install.sh has no --vlm-server"
+# shellcheck disable=SC2016
+grep -q 'install_llama_cpp "$vlm_server" "$data_dir/bin"' "$DEPLOY_DIR/install.sh" ||
+  fail "install.sh does not install llama.cpp into <data dir>/bin"
+grep -q 'models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf' "$DEPLOY_DIR/install.sh" ||
+  fail "install.sh does not install the VLM to its default path"
+grep -q 'VLM_MODEL_FILE = "vlm/qwen3-vl-2b-instruct-q4_k_m.gguf"' "$repo/packages/shared/src/server-config.ts" ||
+  fail "VLM_MODEL_FILE changed: update install.sh"
+grep -q 'VLM_MMPROJ_FILE = "vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf"' "$repo/packages/shared/src/server-config.ts" ||
+  fail "VLM_MMPROJ_FILE changed: update install.sh"
+grep -q "$VLM_MODEL_SHA256" "$repo/models/MODELS.md" || fail "VLM_MODEL_SHA256 is not in models/MODELS.md"
+grep -q "$VLM_MMPROJ_SHA256" "$repo/models/MODELS.md" || fail "VLM_MMPROJ_SHA256 is not in models/MODELS.md"
+grep -q "$VLM_MODEL_SHA256" "$repo/config/server.example.yaml" || fail "VLM_MODEL_SHA256 is not in the example config"
+[ "$(shared_sha256 "$repo" QWEN3_VL_2B_Q4_K_M_SHA256)" = "$VLM_MODEL_SHA256" ] ||
+  fail "VLM_MODEL_SHA256 differs from QWEN3_VL_2B_Q4_K_M_SHA256 in packages/shared"
+[ "$(shared_sha256 "$repo" QWEN3_VL_2B_MMPROJ_F16_SHA256)" = "$VLM_MMPROJ_SHA256" ] ||
+  fail "VLM_MMPROJ_SHA256 differs from QWEN3_VL_2B_MMPROJ_F16_SHA256 in packages/shared"
+[ "$(sed -n '/^vlm:/,/^[a-z]/ s/^  model_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")" = \
+  "$VLM_MODEL_SHA256" ] || fail "vlm.model_sha256 in the example config is not VLM_MODEL_SHA256"
+[ "$(sed -n '/^vlm:/,/^[a-z]/ s/^  mmproj_sha256: "\([0-9a-f]\{64\}\)"$/\1/p' "$repo/config/server.example.yaml")" = \
+  "$VLM_MMPROJ_SHA256" ] || fail "vlm.mmproj_sha256 in the example config is not VLM_MMPROJ_SHA256"
+psha="$(rtmpose_sha256 "$repo")" || fail "RTMPOSE_M_AP10K_SHA256 not found in packages/shared"
+grep -q "$psha" "$repo/models/MODELS.md" || fail "RTMPOSE_M_AP10K_SHA256 is not in models/MODELS.md"
+ok "llama.cpp: whole directory installed and linked, sha256 and build checked, idempotent"
 
 # 4. tampered archive
 case "$(uname -m)" in arm64) member=go2rtc_darwin_arm64 ;; *) member=go2rtc_darwin_amd64 ;; esac

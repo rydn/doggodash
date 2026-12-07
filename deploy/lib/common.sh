@@ -109,10 +109,12 @@ install_file() {
   log "installed $dest"
 }
 
-# shared_sha256 <repo> <NAME>: the 64-hex constant NAME from packages/shared/src/server-config.ts.
+# shared_sha256 <repo> <NAME>: the 64-hex constant NAME from packages/shared/src/server-config.ts,
+# on one line or, as the formatter wraps a long one, with the value on the next line.
 shared_sha256() {
   local file="$1/packages/shared/src/server-config.ts" name="$2" sha
-  sha="$(sed -n "s/^export const $name = \"\([0-9a-f]\{64\}\)\";\$/\1/p" "$file" 2>/dev/null || true)"
+  sha="$(sed -n -e "s/^export const $name = \"\([0-9a-f]\{64\}\)\";\$/\1/p" \
+    -e "/^export const $name =\$/{n;s/^  \"\([0-9a-f]\{64\}\)\";\$/\1/p;}" "$file" 2>/dev/null || true)"
   case "$sha" in
   "" | *[!0-9a-f]*) die "cannot read $name from $file" ;;
   esac
@@ -130,6 +132,98 @@ yamnet_sha256() { shared_sha256 "$1" YAMNET_SHA256; }
 # dinov2_s_sha256 <repo>: DINOV2_S_SHA256 from packages/shared, the hash the server expects of
 # analytics.embed_model by default (the same value as models/MODELS.md and the example config).
 dinov2_s_sha256() { shared_sha256 "$1" DINOV2_S_SHA256; }
+
+# rtmpose_sha256 <repo>: RTMPOSE_M_AP10K_SHA256 from packages/shared, the hash the server expects
+# of the pose model (models/rtmpose-m-ap10k.onnx, written by tools/export-rtmpose) by default
+# (the same value as models/MODELS.md and the example config).
+rtmpose_sha256() { shared_sha256 "$1" RTMPOSE_M_AP10K_SHA256; }
+
+# The llama.cpp build that runs the VLM (llama-server, MIT, macOS arm64 with Metal), as pinned
+# in tools/fetch-vlm/fetch.py (its tests check that the two agree) and models/MODELS.md.
+# LLAMA_CPP_ARCHIVE_SHA256 is the sha256 of llama-<tag>-bin-macos-arm64.tar.gz.
+# shellcheck disable=SC2034 # used by the scripts that source this file
+LLAMA_CPP_TAG="b13040"
+# shellcheck disable=SC2034
+LLAMA_CPP_ARCHIVE_SHA256="49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e"
+
+# The VLM files install.sh puts under <data dir>/models/vlm/ (Qwen3-VL-2B-Instruct GGUF Q4_K_M and
+# its F16 projector, written by tools/fetch-vlm; models/MODELS.md). The server checks the same
+# hashes by default (vlm.model_sha256 / vlm.mmproj_sha256 default to QWEN3_VL_2B_Q4_K_M_SHA256 and
+# QWEN3_VL_2B_MMPROJ_F16_SHA256 in packages/shared; deploy/test.sh checks they agree).
+# shellcheck disable=SC2034
+VLM_MODEL_SHA256="089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae"
+# shellcheck disable=SC2034
+VLM_MMPROJ_SHA256="c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5"
+
+# check_bundle_linkage <dir> <binary name>: fails unless every library <dir>/<binary> loads ships
+# with macOS or sits in <dir> itself (@rpath/@loader_path/@executable_path, LC_RPATH
+# @loader_path), so the llama.cpp build cannot pick up a Homebrew library at run time.
+check_bundle_linkage() {
+  local dir="$1" bin="$2" out lib name bad=""
+  out="$(otool -L "$dir/$bin" 2>/dev/null)" ||
+    die "otool -L failed for $bin (Xcode command line tools: xcode-select --install)"
+  out="$(printf '%s\n' "$out" |
+    sed -n 's/^[[:space:]]\{1,\}\(.*[^[:space:]]\) (compatibility version .*/\1/p')"
+  [ -n "$out" ] || die "otool -L lists no libraries for $bin"
+  while IFS= read -r lib; do
+    case "$lib" in
+    /usr/lib/* | /System/Library/*) ;;
+    @rpath/* | @loader_path/* | @executable_path/*)
+      name="${lib#*/}"
+      case "$name" in
+      */*) bad="$bad $lib" ;;
+      *) [ -e "$dir/$name" ] || bad="$bad $lib" ;;
+      esac
+      ;;
+    *) bad="$bad $lib" ;;
+    esac
+  done <<<"$out"
+  [ -z "$bad" ] || die "$bin loads libraries that are neither in macOS nor next to it:$bad"
+}
+
+# install_llama_cpp <archive> <bin dir>
+# Installs the whole llama-<tag> directory of the pinned llama.cpp release archive (llama-server
+# needs its sibling dylibs) as <bin dir>/llama-<tag>/ and points <bin dir>/llama-server (the
+# server's default vlm.server_binary) at it. The archive must have LLAMA_CPP_ARCHIVE_SHA256, the
+# binary must report the pinned build and load only macOS libraries or its siblings; otherwise
+# nothing changes. An install of the same archive is left in place.
+install_llama_cpp() {
+  local archive="$1" bin="$2" tag="$LLAMA_CPP_TAG" staged dest version
+  dest="$bin/llama-$tag"
+  if [ -f "$dest/.archive-sha256" ] && [ "$(cat "$dest/.archive-sha256")" = "$LLAMA_CPP_ARCHIVE_SHA256" ] &&
+    [ -x "$dest/llama-server" ] && [ "$(readlink "$bin/llama-server" 2>/dev/null)" = "llama-$tag/llama-server" ]; then
+    log "up to date: $dest"
+    return 0
+  fi
+  [ -f "$archive" ] || die "not found: $archive"
+  [ "$(sha256_of "$archive")" = "$LLAMA_CPP_ARCHIVE_SHA256" ] ||
+    die "sha256 mismatch for $archive: refusing to install it (expected LLAMA_CPP_ARCHIVE_SHA256 $LLAMA_CPP_ARCHIVE_SHA256)"
+  staged="$bin/.llama-install.$$"
+  rm -rf "$staged"
+  mkdir -p "$staged"
+  (
+    trap 'rm -rf "$staged"' EXIT
+    tar -xzf "$archive" -C "$staged" || die "cannot unpack $archive"
+    [ -x "$staged/llama-$tag/llama-server" ] || die "$archive has no llama-$tag/llama-server"
+    check_bundle_linkage "$staged/llama-$tag" llama-server
+    version="$("$staged/llama-$tag/llama-server" --version 2>&1 || true)"
+    case "$version" in
+    *"build ${tag#b},"* | *"build ${tag#b})"*) ;;
+    *) die "llama-server in $archive does not report build ${tag#b}" ;;
+    esac
+    printf '%s\n' "$LLAMA_CPP_ARCHIVE_SHA256" >"$staged/llama-$tag/.archive-sha256"
+    chmod -R go-w "$staged/llama-$tag"
+    rm -rf "$dest.old"
+    [ ! -e "$dest" ] || mv "$dest" "$dest.old"
+    mv "$staged/llama-$tag" "$dest"
+    rm -rf "$dest.old"
+  ) || exit 1
+  if ! { ln -sfn "llama-$tag/llama-server" "$bin/llama-server.new.$$" &&
+    mv -fh "$bin/llama-server.new.$$" "$bin/llama-server"; }; then
+    die "cannot link $bin/llama-server"
+  fi
+  log "installed $dest (llama-server -> llama-$tag/llama-server)"
+}
 
 # optional_model_source <src> <dest> <sha256> <required 0|1> <what is missing without it>
 # Prints the file to install at dest: nothing when dest already holds that sha256, or when src

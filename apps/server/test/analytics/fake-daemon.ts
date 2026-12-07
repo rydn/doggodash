@@ -5,6 +5,8 @@
 // not acked, then live messages. Every frame it sends is a JSON array of envelopes checked with
 // daemonFrameSchema (seq only on spooled bodies); every Node message is parsed with
 // nodeMessageSchema. fakeDaemonSpawn() plugs it into the ProcessSupervisor's spawn seam.
+// Protocol v5: `behaviour.score` is answered with `behaviour.result` (no_head without a
+// behaviourHead, otherwise scored by `behaviourScorer`); motion() builds a `motion` body.
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -22,6 +24,10 @@ import {
   type AudioState,
   type BarkEnd,
   type BarkKind,
+  type BehaviourHeadInfo,
+  type BehaviourResult,
+  type BehaviourWindow,
+  type BodyPose,
   type CameraState,
   type DaemonEnvelope,
   type DaemonMessage,
@@ -32,8 +38,10 @@ import {
   type Hello,
   isSpooled,
   type MainHealth,
+  type ModelInfo,
   type NodeMessage,
   nodeMessageSchema,
+  POSE_KEYPOINTS,
   PROTOCOL_VERSION,
   type Sample,
   type TrackClass,
@@ -56,7 +64,18 @@ export interface FakeDaemonOptions {
   audioModel?: AudioModelInfo | null;
   /** The hello's embedder (default null: no embedder block). */
   embedModel?: EmbedModelInfo | null;
+  /** The hello's pose model (default null). */
+  poseModel?: ModelInfo | null;
+  /** The hello's behaviour head (default null: `behaviour.score` is answered no_head). */
+  behaviourHead?: BehaviourHeadInfo | null;
 }
+
+/** Scores of one window in the head's class order, or null when it cannot be scored. */
+export type BehaviourScorer = (window: BehaviourWindow, head: BehaviourHeadInfo) => number[] | null;
+
+/** The default scorer: every class equally likely. */
+export const uniformScorer: BehaviourScorer = (_window, head) =>
+  head.classes.map(() => 1 / head.classes.length);
 
 type NodeMessageOf<T extends NodeMessage["type"]> = Extract<NodeMessage, { type: T }>;
 
@@ -90,6 +109,14 @@ export class FakeDaemon {
   audioModel: AudioModelInfo | null;
   /** The hello's embedder (null: no embedder block or it failed to load). */
   embedModel: EmbedModelInfo | null;
+  /** The hello's pose model (null: none or it failed to load). */
+  poseModel: ModelInfo | null;
+  /** The hello's behaviour head (null: `behaviour.score` is answered no_head). */
+  behaviourHead: BehaviourHeadInfo | null;
+  /** Scores `behaviour.score` windows while a behaviourHead is set. */
+  behaviourScorer: BehaviourScorer = uniformScorer;
+  /** false: `behaviour.score` gets no reply (a stuck daemon). */
+  answerBehaviour = true;
   bootId: string = randomUUID();
   /** false: like a dead process, every connection is reset. */
   running = true;
@@ -117,6 +144,8 @@ export class FakeDaemon {
     this.pauseReplyMs = options.pauseReplyMs === undefined ? 0 : options.pauseReplyMs;
     this.audioModel = options.audioModel ?? null;
     this.embedModel = options.embedModel ?? null;
+    this.poseModel = options.poseModel ?? null;
+    this.behaviourHead = options.behaviourHead ?? null;
     this.wss = new WebSocketServer({ noServer: true, autoPong: options.autoPong ?? true });
     this.server = createServer((req, res) => {
       if (!this.running) {
@@ -209,6 +238,34 @@ export class FakeDaemon {
             postureHead: this.embedModel.postureHead ? { ...this.embedModel.postureHead } : null,
           }
         : null,
+      poseModel: this.poseModel ? { ...this.poseModel, input: { ...this.poseModel.input } } : null,
+      behaviourHead: this.behaviourHead
+        ? { ...this.behaviourHead, classes: [...this.behaviourHead.classes] }
+        : null,
+    };
+  }
+
+  /** The `behaviour.result` this daemon answers a `behaviour.score` with. */
+  behaviourResult(requestId: string, windows: readonly BehaviourWindow[]): BehaviourResult {
+    const head = this.behaviourHead;
+    if (head === null) {
+      return {
+        requestId,
+        status: "no_head",
+        reason: "no behaviour head loaded",
+        headSha256: null,
+        results: [],
+      };
+    }
+    return {
+      requestId,
+      status: "ok",
+      reason: null,
+      headSha256: head.sha256,
+      results: windows.map((w) => ({
+        windowId: w.windowId,
+        scores: this.behaviourScorer(w, head),
+      })),
     };
   }
 
@@ -305,6 +362,14 @@ export class FakeDaemon {
       }
       case "resume":
         this.send(cameraState(message.cameraId, "analysing"));
+        break;
+      case "behaviour.score":
+        if (this.answerBehaviour) {
+          this.send({
+            type: "behaviour.result",
+            ...this.behaviourResult(message.requestId, message.windows),
+          });
+        }
         break;
       default:
         break;
@@ -509,7 +574,7 @@ export function embedModelInfo(overrides: Partial<EmbedModelInfo> = {}): EmbedMo
   return { name: "fake", sha256: "e".repeat(64), dim: 384, postureHead: null, ...overrides };
 }
 
-/** The daemon's embed health (ready by default). */
+/** The daemon's embed health (ready by default, no pose model). */
 export function embedHealth(overrides: Partial<EmbedHealth> = {}): EmbedHealth {
   return {
     state: "ready",
@@ -519,7 +584,64 @@ export function embedHealth(overrides: Partial<EmbedHealth> = {}): EmbedHealth {
     dropped: 1,
     cropWriteErrors: 0,
     inferMs: [10, 20, 30, 40],
+    pose: null,
+    behaviourQueued: 0,
+    behaviourDropped: 0,
     ...overrides,
+  };
+}
+
+/** A pose model as the hello reports it. */
+export function poseModelInfo(overrides: Partial<ModelInfo> = {}): ModelInfo {
+  return {
+    name: "fake-pose",
+    sha256: "f".repeat(64),
+    input: { width: 256, height: 256 },
+    ...overrides,
+  };
+}
+
+/** A behaviour head as the hello reports it (the design's four classes, 6 steps at 2 Hz). */
+export function behaviourHeadInfo(overrides: Partial<BehaviourHeadInfo> = {}): BehaviourHeadInfo {
+  return {
+    version: 1,
+    sha256: "b".repeat(64),
+    classes: ["eating", "digging", "toileting", "other"],
+    windowSteps: 6,
+    stepHz: 2,
+    ...overrides,
+  };
+}
+
+/** Deterministic keypoints inside `box` (`[x, y, w, h]`), scores 0.9. */
+export function bodyPose(
+  box: readonly [number, number, number, number] = [0.25, 0.5, 0.125, 0.25],
+  model = "fake-pose",
+): BodyPose {
+  const [x, y, w, h] = box;
+  return {
+    model,
+    keypoints: Array.from({ length: POSE_KEYPOINTS }, (_, i) => [
+      x + (w * (i % 5)) / 4,
+      y + (h * Math.floor(i / 5)) / 3,
+      0.9,
+    ]),
+  };
+}
+
+/** A `motion` bucket (10 s from startMs, half of it active by default). */
+export function motion(
+  cameraId: string,
+  startMs: number,
+  overrides: { endMs?: number; activeMs?: number; peak?: number } = {},
+): DaemonMessage {
+  return {
+    type: "motion",
+    cameraId,
+    startMs,
+    endMs: overrides.endMs ?? startMs + 10_000,
+    activeMs: overrides.activeMs ?? 5000,
+    peak: overrides.peak ?? 0.05,
   };
 }
 

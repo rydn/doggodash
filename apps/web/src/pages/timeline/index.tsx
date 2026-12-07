@@ -1,7 +1,13 @@
 // Recorded footage of one camera: day picker, canvas scrubber over the day (zoom to one hour)
 // with the analytics marker lane and the bark lane, player (HLS VOD around the chosen time), +/-10 s, previous /
 // next event, speed, and clip export.
-import { apiPath, apiRoutes, type BarkKind, type DetectionClass } from "@doggodash/shared/api";
+import {
+  apiPath,
+  apiRoutes,
+  type BarkKind,
+  type Behaviour,
+  type DetectionClass,
+} from "@doggodash/shared/api";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,6 +15,7 @@ import { apiRequest, errorMessage } from "../../api/client.js";
 import { cameraQuery } from "../../api/queries.js";
 import { Button, IconButton, Sheet } from "../../components/ui/index.js";
 import { BARK_KIND_COLORS, BARK_KIND_LABELS } from "../audio-label/labels.js";
+import { behaviourSegmentsQuery } from "../behaviour/queries.js";
 import { CLASS_COLORS, CLASS_LABELS } from "../events/labels.js";
 import { PlaybackPlayer, type SeekRequest } from "./PlaybackPlayer.js";
 import { usePlaybackAudio } from "./PlayerControls.js";
@@ -26,6 +33,7 @@ import { Scrubber } from "./Scrubber.js";
 import styles from "./Timeline.module.css";
 import { type ActivityLane, activityLanes } from "./timeline-activity-math.js";
 import { barkKindsPresent, barkSeekMs } from "./timeline-bark-math.js";
+import { BEHAVIOUR_COLORS, BEHAVIOUR_NAMES, behavioursPresent } from "./timeline-behaviour-math.js";
 import {
   adjacentMarker,
   clipRange,
@@ -55,6 +63,7 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
   const markers = useQuery(markersQuery(cameraId, bounds));
   const barks = useQuery(barkMarkersQuery(cameraId, bounds));
   const activity = useQuery(activityLanesQuery(cameraId, bounds));
+  const behaviourSegments = useQuery(behaviourSegmentsQuery(cameraId, bounds));
   const dogs = useQuery(timelineDogsQuery());
 
   const [zoomed, setZoomed] = useState(false);
@@ -83,6 +92,12 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
     .reverse()
     .filter((c) => trackMarkers.some((m) => m.class === c));
   const barkKinds = barkKindsPresent(barks.data?.episodes ?? []);
+  // The behaviour lane shows only on days with a segment (most cameras and days have none).
+  const behaviours =
+    behaviourSegments.data && behaviourSegments.data.length > 0
+      ? behaviourSegments.data
+      : undefined;
+  const behaviourKinds = behavioursPresent(behaviours ?? []);
   const dogLanes = useMemo(
     () => (activity.data ? activityLanes(activity.data, dogs.data?.dogs ?? []) : []),
     [activity.data, dogs.data],
@@ -199,12 +214,24 @@ export function TimelinePage({ cameraId, t }: { cameraId: string; t?: number | u
         activity={activity.data ?? null}
         dogs={dogs.data?.dogs}
         onActivity={(block) => goTo(markerSeekMs(block.startMs, bounds))}
+        behaviours={behaviours}
+        onBehaviour={(block) => goTo(markerSeekMs(block.startMs, bounds))}
       />
       <div className={styles["legendInline"]}>
-        <Legend classes={markerClasses} barkKinds={barkKinds} dogLanes={dogLanes} />
+        <Legend
+          classes={markerClasses}
+          barkKinds={barkKinds}
+          dogLanes={dogLanes}
+          behaviours={behaviourKinds}
+        />
       </div>
       <Sheet open={legendOpen} onClose={() => setLegendOpen(false)} title="Legend">
-        <Legend classes={markerClasses} barkKinds={barkKinds} dogLanes={dogLanes} />
+        <Legend
+          classes={markerClasses}
+          barkKinds={barkKinds}
+          dogLanes={dogLanes}
+          behaviours={behaviourKinds}
+        />
       </Sheet>
       {markers.isError && (
         <p className={styles["muted"]}>Events could not be loaded: {errorMessage(markers.error)}</p>
@@ -381,10 +408,12 @@ function Legend({
   classes,
   barkKinds,
   dogLanes,
+  behaviours,
 }: {
   classes: readonly DetectionClass[];
   barkKinds: readonly BarkKind[];
   dogLanes: readonly ActivityLane[];
+  behaviours: readonly Behaviour[];
 }) {
   return (
     <ul className={styles["legend"]} aria-label="Legend">
@@ -417,6 +446,11 @@ function Legend({
         <li key={l.key}>
           <i style={{ background: l.color }} /> {l.label} activity (light: resting, mid: walking,
           dark: running)
+        </li>
+      ))}
+      {behaviours.map((b) => (
+        <li key={b}>
+          <i style={{ background: BEHAVIOUR_COLORS[b] }} /> {BEHAVIOUR_NAMES[b]} (behaviour lane)
         </li>
       ))}
     </ul>

@@ -10,6 +10,15 @@ import {
   identitySettings,
   trackIdentitySummary,
 } from "./api-identity-fixtures.js";
+import {
+  behaviourSegment,
+  behaviourSettings,
+  captionSummary,
+  motionStatus,
+  PHASE6_FIXTURES,
+  retentionSettings,
+  vlmSettings,
+} from "./api-phase6-fixtures.js";
 import { STATS_FIXTURES, statsSettings } from "./api-stats-fixtures.js";
 
 const T0 = 1_764_000_000_000;
@@ -114,6 +123,7 @@ const analyticsSettings = {
   spoolMaxMb: 256,
   audio: audioSettings,
   identity: identitySettings,
+  behaviour: behaviourSettings,
 };
 const notifyToggles = {
   cameraOffline: true,
@@ -130,6 +140,8 @@ const settings = {
   notify: notifyToggles,
   analytics: analyticsSettings,
   stats: statsSettings,
+  retention: null,
+  vlm: vlmSettings,
 };
 const box = { x: 0.1, y: 0.2, w: 0.25, h: 0.3 };
 const trackSummary = {
@@ -148,6 +160,7 @@ const trackSummary = {
   thumbState: "done",
   thumbnailUrl: "/api/analytics/tracks/11/thumbnail",
   identity: trackIdentitySummary,
+  caption: captionSummary,
 };
 const openTrack = {
   ...trackSummary,
@@ -160,6 +173,7 @@ const openTrack = {
   thumbState: "pending",
   thumbnailUrl: null,
   identity: null,
+  caption: null,
 };
 const trackSample = { tsMs: T0, box, score: 0.93, stationary: false, speed: 1.2 };
 const zoneVisit = { zoneId: 2, name: "Lawn", enterMs: T0, exitMs: T0 + MIN };
@@ -173,6 +187,7 @@ const trackDetail = {
   samples: [trackSample, { ...trackSample, tsMs: T0 + 1000, stationary: true, speed: null }],
   zones: [zoneVisit, { ...zoneVisit, exitMs: null }],
   segments: [segment],
+  behaviours: [behaviourSegment],
 };
 const polygon = [
   [0, 0.5],
@@ -222,6 +237,7 @@ const cameraAnalytics = {
   },
   coverageToday: 0.98,
   audio: audioHealth,
+  motion: motionStatus,
 };
 const idleCameraAnalytics = {
   cameraId: "garden-2",
@@ -232,6 +248,7 @@ const idleCameraAnalytics = {
   health: null,
   coverageToday: null,
   audio: null,
+  motion: null,
 };
 
 /** One entry per exported schema; the coverage test fails when a schema has none. */
@@ -346,7 +363,13 @@ const FIXTURES: Record<string, Sample[]> = {
       retentionDays: 14,
       cameras: [{ cameraId: "garden-1", bytes: 5e11, oldestMs: T0, gbPerDay7d: 33.5 }],
       projectedDaysLeft: 58.2,
-      lastRetentionRun: { atMs: T0, deletedSegments: 12, freedBytes: 9_000_000 },
+      lastRetentionRun: {
+        atMs: T0,
+        deletedSegments: 12,
+        freedBytes: 9_000_000,
+        guardTier: "motion",
+      },
+      summariserBacklog: 3,
     },
     {
       volume: {
@@ -360,6 +383,7 @@ const FIXTURES: Record<string, Sample[]> = {
       cameras: [],
       projectedDaysLeft: null,
       lastRetentionRun: null,
+      summariserBacklog: null,
     },
   ),
   storageDailyQuerySchema: [
@@ -427,8 +451,17 @@ const FIXTURES: Record<string, Sample[]> = {
       minFreePercent: 0,
       analytics: { ...analyticsSettings, classes: ["dog"], protectedClasses: [] },
     }),
+    {
+      in: {
+        ...settings,
+        retention: { ...retentionSettings },
+        vlm: { ...vlmSettings, enabled: true },
+      },
+    },
     // Settings stored before phase 5 get the default stats settings.
     { in: { ...settings, stats: undefined }, out: settings },
+    // ... and before phase 6 retention null (follow retentionDays) and the VLM off.
+    { in: { ...settings, retention: undefined, vlm: undefined }, out: settings },
   ],
   settingsPatchSchema: same(
     { retentionDays: 30 },
@@ -444,6 +477,7 @@ const FIXTURES: Record<string, Sample[]> = {
     "stats_anomaly",
     "long_bark",
     "unknown_animal",
+    "vlm_failed",
   ),
   notificationSchema: same(notification, {
     ...notification,
@@ -500,12 +534,15 @@ const FIXTURES: Record<string, Sample[]> = {
     { in: { ...analyticsSettings, audio: undefined }, out: analyticsSettings },
     // ... and before phase 4 the default identity settings.
     { in: { ...analyticsSettings, identity: undefined }, out: analyticsSettings },
+    // ... and before phase 6 the default behaviour settings.
+    { in: { ...analyticsSettings, behaviour: undefined }, out: analyticsSettings },
   ],
   analyticsSettingsPatchSchema: same(
     { minArea: 0.001, maxArea: 0.5 },
     { classes: ["dog", "cat"] },
     { audio: { thresholds: { bark: 0.5 } } },
     { identity: { minMargin: 0.1, embed: { maxPerSecond: 1 } } },
+    { behaviour: { sampleHz: 0 } },
   ),
   trackEndReasonSchema: same("lost", "ptz_move", "paused", "daemon_restart"),
   thumbStateSchema: same("pending", "done", "failed", "none"),
@@ -514,6 +551,8 @@ const FIXTURES: Record<string, Sample[]> = {
     ...same(trackSummary, openTrack),
     // Servers before phase 4 send no identity.
     { in: { ...openTrack, identity: undefined }, out: openTrack },
+    // ... and before phase 6 no caption.
+    { in: { ...trackSummary, caption: undefined } },
   ],
   trackSampleSchema: [
     ...same(trackSample),
@@ -706,6 +745,7 @@ const FIXTURES: Record<string, Sample[]> = {
   ...AUDIO_FIXTURES,
   ...IDENTITY_FIXTURES,
   ...STATS_FIXTURES,
+  ...PHASE6_FIXTURES,
 };
 
 const exportedSchemas = Object.entries(api as Record<string, unknown>).filter(

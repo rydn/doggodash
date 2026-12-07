@@ -1,13 +1,17 @@
-// Detail drawer of one event (track): thumbnail, play link, timing, scores, zones visited and
-// whether recordings still cover it. A Sheet: a bottom sheet on phones, a side drawer from 1024px;
-// Escape, the scrim or the close button closes it.
+// Detail drawer of one event (track): thumbnail, play link, timing, scores, zones visited,
+// whether recordings still cover it, and the VLM's auto caption (hidden in held-out spans). A
+// Sheet: a bottom sheet on phones, a side drawer from 1024px; Escape, the scrim or the close
+// button closes it.
 import { TRACK_PLAY_PREROLL_MS, type TrackDetail } from "@doggodash/shared/api";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useRef } from "react";
 import { errorMessage } from "../../api/client.js";
 import { ptzStateQuery } from "../../api/queries.js";
+import { CaptionBlock } from "../../components/captions/CaptionBlock.js";
+import { isTrackCaptionBlind } from "../../components/captions/caption-math.js";
 import { Icon, Sheet } from "../../components/ui/index.js";
+import { spansQuery } from "../identity-review/queries.js";
 import { formatDuration } from "../storage/format.js";
 import { formatClock } from "../timeline/timeline-math.js";
 import styles from "./Events.module.css";
@@ -71,6 +75,10 @@ function EventDetail({
   blind: boolean;
 }) {
   const ptz = useQuery({ ...ptzStateQuery(track.cameraId), enabled: track.presetId !== null });
+  // Held-out identity spans: the caption of a track in one stays hidden (blind review).
+  const spans = useQuery(spansQuery());
+  const captionBlind =
+    blind || isTrackCaptionBlind(track, spans.isSuccess ? spans.data : undefined);
   const preset = ptz.data?.presets.find((p) => p.id === track.presetId);
   const label = `${CLASS_LABELS[track.class]} at ${formatEventTime(track.startMs)}`;
 
@@ -102,6 +110,7 @@ function EventDetail({
         </p>
       )}
       <IdentityBlock track={track} blind={blind} />
+      <CaptionBlock kind="track" id={track.id} blind={captionBlind} />
       <dl className={styles["facts"]}>
         <dt>Class</dt>
         <dd>

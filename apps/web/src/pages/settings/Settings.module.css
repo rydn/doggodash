@@ -139,3 +139,36 @@
     bottom: 0;
   }
 }
+
+/* Retention profiles (RetentionFields): one fieldset per profile, a camera override per row. */
+.profile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.profile legend {
+  padding: 0 var(--space-1);
+  font-weight: var(--weight-medium);
+}
+
+.help {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.overrides {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.override > .profile {
+  margin: var(--space-1) 0 0;
+}

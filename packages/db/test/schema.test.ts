@@ -81,6 +81,15 @@ describe("migrations", () => {
         "tracks",
         "users",
         "zones",
+        // Phase 6.
+        "segment_activity",
+        "motion_spans",
+        "behaviour_samples",
+        "behaviour_windows",
+        "behaviour_segments",
+        "behaviour_labels",
+        "vlm_jobs",
+        "captions",
       ].sort(),
     );
     for (const t of user)

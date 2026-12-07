@@ -45,6 +45,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { HttpError } from "../http/errors.js";
+import { captionSummariesOf } from "../vlm/queries.js";
 
 const summaryColumns = {
   id: barkEpisodes.id,
@@ -70,8 +71,21 @@ export type EpisodeListQuery = Omit<EpisodesQuery, "cursor"> & {
   after: { startMs: number; id: number } | null;
 };
 
+export interface EpisodeListOptions {
+  /**
+   * Embed each episode's caption (null without one or in held-out time) in one batched query, so
+   * the home feed never asks per row. False (the VLM is off) skips all caption work: caption null.
+   * A caption never hides or filters an episode.
+   */
+  captions: boolean;
+}
+
 /** Newest first, keyset paged on (start_ms, id); from/to select episodes STARTING in [from, to). */
-export function listEpisodes(db: Db, q: EpisodeListQuery): EpisodeList {
+export function listEpisodes(
+  db: Db,
+  q: EpisodeListQuery,
+  opts: EpisodeListOptions = { captions: false },
+): EpisodeList {
   const t = barkEpisodes;
   const where: (SQL | undefined)[] = [
     q.cameraId === undefined ? undefined : eq(t.cameraId, q.cameraId),
@@ -96,8 +110,15 @@ export function listEpisodes(db: Db, q: EpisodeListQuery): EpisodeList {
     .all();
   const page = rows.slice(0, q.limit);
   const last = page.at(-1);
+  const captions = opts.captions
+    ? captionSummariesOf(
+        db,
+        "bark",
+        page.map((r) => r.id),
+      )
+    : null;
   return {
-    items: page,
+    items: page.map((row) => ({ ...row, caption: captions?.get(row.id) ?? null })),
     nextCursor: rows.length > q.limit && last ? encodeEpisodeCursor(last) : null,
   };
 }

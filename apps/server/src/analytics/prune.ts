@@ -9,6 +9,7 @@
 // Statistics (phase 5): `holdBackMs` keeps the raw rows of a day still waiting for its rollup
 // rebuild (samples, tracks, coverage), every big-table delete is batched, and the cutoffs are
 // recorded first as the pruned-through watermark (retention/stats-guard.ts) of the horizons.
+// Retention (phase 6): motion spans go with trackRetentionDays, like coverage.
 import { readdir, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { type DbHandle, eventsIn, tracks } from "@doggodash/db";
@@ -54,6 +55,8 @@ export interface PruneResult {
   tracks: number;
   eventsIn: number;
   coverage: number;
+  /** motion_spans rows deleted (phase 6). */
+  motionSpans: number;
   dirsRemoved: number;
   /** Identity embeddings deleted (0 without a cropsDir). */
   embeddings: number;
@@ -248,6 +251,15 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
     "DELETE FROM analytics_coverage WHERE id IN (SELECT id FROM analytics_coverage WHERE end_ms < ? LIMIT ?)",
   );
   const coverage = await batched(batch, () => deleteCoverage.run(trackCutoff, batch).changes);
+  const deleteMotion = sqlite.prepare(
+    // motion_spans_start serves the scan; a span ends after it starts.
+    `DELETE FROM motion_spans WHERE id IN (
+       SELECT id FROM motion_spans WHERE start_ms < @cutoff AND end_ms < @cutoff LIMIT @batch)`,
+  );
+  const motionSpans = await batched(
+    batch,
+    () => deleteMotion.run({ cutoff: trackCutoff, batch }).changes,
+  );
   const dirsRemoved = await removeEmptyThumbnailDirs(input.thumbnailsDir, nowMs);
 
   const result: PruneResult = {
@@ -256,11 +268,12 @@ export async function pruneAnalytics(input: PruneInput): Promise<PruneResult> {
     tracks: trackCount,
     eventsIn: eventsInCount,
     coverage,
+    motionSpans,
     dirsRemoved,
     embeddings: identity.embeddings,
     orphanCrops: identity.orphanCrops,
   };
-  const changed = samples + thumbnails + trackCount + eventsInCount + coverage;
+  const changed = samples + thumbnails + trackCount + eventsInCount + coverage + motionSpans;
   if (changed + identity.embeddings + identity.orphanCrops > 0) {
     input.log.info(result, "analytics prune");
   }

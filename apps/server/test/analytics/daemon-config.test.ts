@@ -1,8 +1,14 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { defaultAnalyticsSettings, serverDataPaths } from "@doggodash/shared";
+import {
+  defaultAnalyticsSettings,
+  defaultBehaviourSettings,
+  RTMPOSE_M_AP10K_SHA256,
+  serverDataPaths,
+} from "@doggodash/shared";
 import {
   configUpdateSchema,
+  DEFAULT_BEHAVIOUR_SETTINGS,
   DEFAULT_EMBED_SETTINGS,
   PROTOCOL_VERSION,
 } from "@doggodash/shared/daemon";
@@ -79,6 +85,22 @@ function build(
 }
 
 describe("buildRuntimeConfig", () => {
+  it("maps the behaviour sampling settings, globally and for cameras with overrides", () => {
+    const behaviour = { ...defaultBehaviourSettings(), sampleHz: 0.5, maxPerSecond: 3 };
+    const { config } = build([camera("fake-1", { overrides: { minScore: 0.4 } })], [], {
+      behaviour,
+    });
+    const want = { sampleHz: 0.5, maxPerSecond: 3, maxSpeed: DEFAULT_BEHAVIOUR_SETTINGS.maxSpeed };
+    expect(config.settings.behaviour).toEqual(want);
+    expect(config.cameras[0]?.detection?.behaviour).toEqual(want);
+    // sampleHz 0 turns sampling off.
+    const off = build([camera("fake-1")], [], {
+      behaviour: { ...defaultBehaviourSettings(), sampleHz: 0 },
+    });
+    expect(off.config.settings.behaviour.sampleHz).toBe(0);
+    expect(configUpdateSchema.safeParse(off.config).success).toBe(true);
+  });
+
   it("maps the global settings, cameras and zones into a valid config message", () => {
     const { config, warnings } = build(
       [
@@ -108,6 +130,7 @@ describe("buildRuntimeConfig", () => {
         ...AUDIO_EPISODE_DEFAULTS,
       },
       embed: DEFAULT_EMBED_SETTINGS,
+      behaviour: DEFAULT_BEHAVIOUR_SETTINGS,
       spoolMaxMb: 256,
       spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
     });
@@ -456,6 +479,12 @@ describe("the config file", () => {
           sha256: server.analytics.embed_model_sha256,
         },
         postureHead: null,
+        pose: {
+          kind: "rtmpose",
+          path: join(dir, "models", "rtmpose-m-ap10k.onnx"),
+          sha256: RTMPOSE_M_AP10K_SHA256,
+        },
+        behaviourHead: null,
         cropDir: join(dir, "analytics", "crops"),
         ep: "cpu",
         intraThreads: 1,
@@ -512,6 +541,12 @@ describe("the config file", () => {
     expect(file.embedder).toEqual({
       embedder: { kind: "fake" },
       postureHead: { path: join(dir, "posture.json"), sha256: sha },
+      pose: {
+        kind: "rtmpose",
+        path: join(dir, "models", "rtmpose-m-ap10k.onnx"),
+        sha256: RTMPOSE_M_AP10K_SHA256,
+      },
+      behaviourHead: null,
       cropDir: join(dir, "analytics", "crops"),
       ep: "auto",
       intraThreads: 1,
@@ -520,6 +555,32 @@ describe("the config file", () => {
     expect(
       buildDaemonConfigFile(off, serverDataPaths(off), build([camera("fake-1")]).config).embedder,
     ).toBeNull();
+  });
+
+  it("carries the fake pose, no pose when off, and a behaviour head", () => {
+    const sha = "e".repeat(64);
+    const { config: fake } = testConfigs(
+      dir,
+      `analytics:\n  embedder: fake\n  pose: fake\n  behaviour_head: ${dir}/behaviour.json\n  behaviour_head_sha256: "${sha}"\n`,
+    );
+    const file = buildDaemonConfigFile(
+      fake,
+      serverDataPaths(fake),
+      build([camera("fake-1")]).config,
+    );
+    expect(file.embedder?.pose).toEqual({ kind: "fake" });
+    expect(file.embedder?.behaviourHead).toEqual({
+      path: join(dir, "behaviour.json"),
+      sha256: sha,
+    });
+    const { config: off } = testConfigs(dir, 'analytics:\n  embedder: fake\n  pose: "off"\n');
+    const offFile = buildDaemonConfigFile(
+      off,
+      serverDataPaths(off),
+      build([camera("fake-1")]).config,
+    );
+    expect(offFile.embedder?.pose).toBeNull();
+    expect(offFile.embedder?.behaviourHead).toBeNull();
   });
 
   it("is written 0600 through a temp file", () => {

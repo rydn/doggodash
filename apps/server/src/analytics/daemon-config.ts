@@ -22,6 +22,7 @@ import {
   type AudioSettings as DaemonAudioSettings,
   type CameraConfig as DaemonCamera,
   type Zone as DaemonZone,
+  DEFAULT_BEHAVIOUR_SETTINGS,
   type DetectionSettings,
   zoneSchema as daemonZoneSchema,
   type EmbedSettings,
@@ -113,6 +114,13 @@ export interface DaemonAudioConfig {
 export interface DaemonEmbedderConfig {
   embedder: { kind: "dinov2"; path: string; sha256: string } | { kind: "fake" };
   postureHead: { path: string; sha256: string } | null;
+  /**
+   * Pose keypoints on every embedded crop (phase 6). A missing file or another hash is the
+   * daemon's to report (pose state no_model / wrong_model); embeddings continue.
+   */
+  pose: { kind: "rtmpose"; path: string; sha256: string } | { kind: "fake" } | null;
+  /** The behaviour head behaviour.score uses (tools/behaviour-head JSON), or null. */
+  behaviourHead: { path: string; sha256: string } | null;
   /** Absolute; <cropDir>/<camera>/<YYYY-MM-DD>/<embeddingId>.jpg. */
   cropDir: string;
   ep: ServerConfig["analytics"]["embed_ep"];
@@ -179,12 +187,34 @@ export interface RuntimeConfigResult {
 
 type DetectionValues = Pick<
   AnalyticsSettings,
-  "classes" | "minScore" | "threshold" | "minArea" | "maxArea" | "spoolMaxMb" | "audio" | "identity"
+  | "classes"
+  | "minScore"
+  | "threshold"
+  | "minArea"
+  | "maxArea"
+  | "spoolMaxMb"
+  | "audio"
+  | "identity"
+  | "behaviour"
 >;
 
 /** The daemon's embed settings: embeddings run only while identity and embed are both on. */
 function daemonEmbedSettings(identity: AnalyticsSettings["identity"]): EmbedSettings {
   return { ...identity.embed, enabled: identity.enabled && identity.embed.enabled };
+}
+
+/**
+ * The daemon's behaviour sampling: the user's rate and cap; the speed gate stays the protocol
+ * default (design-6 s2.3, 0.5 body lengths per second). sampleHz 0 turns sampling off.
+ */
+export function daemonBehaviourSettings(
+  behaviour: AnalyticsSettings["behaviour"],
+): DetectionSettings["behaviour"] {
+  return {
+    sampleHz: behaviour.sampleHz,
+    maxPerSecond: behaviour.maxPerSecond,
+    maxSpeed: DEFAULT_BEHAVIOUR_SETTINGS.maxSpeed,
+  };
 }
 
 /**
@@ -223,6 +253,7 @@ export function daemonDetectionSettings(
       ...episode,
     },
     embed: daemonEmbedSettings(values.identity),
+    behaviour: daemonBehaviourSettings(values.behaviour),
     spoolMaxMb: values.spoolMaxMb,
     spoolMaxAgeDays: SPOOL_MAX_AGE_DAYS,
   };
@@ -244,6 +275,7 @@ function withOverrides(settings: DetectionValues, overrides: DetectionOverrides)
     minArea: overrides.minArea ?? settings.minArea,
     maxArea: overrides.maxArea ?? settings.maxArea,
     spoolMaxMb: settings.spoolMaxMb,
+    behaviour: settings.behaviour,
     audio: {
       ...settings.audio,
       enabled: settings.audio.enabled && (overrides.audioEnabled ?? true),
@@ -456,7 +488,10 @@ export function daemonAudioConfig(analytics: ServerConfig["analytics"]): DaemonA
   };
 }
 
-/** The `embedder` block from the server config (analytics.embedder, embed_*, posture_head*). */
+/**
+ * The `embedder` block from the server config (analytics.embedder, embed_*, posture_head*,
+ * pose*, behaviour_head*).
+ */
 export function daemonEmbedderConfig(
   analytics: ServerConfig["analytics"],
   paths: Pick<ServerDataPaths, "cropsDir">,
@@ -470,6 +505,16 @@ export function daemonEmbedderConfig(
     postureHead:
       analytics.posture_head !== null && analytics.posture_head_sha256 !== null
         ? { path: analytics.posture_head, sha256: analytics.posture_head_sha256 }
+        : null,
+    pose:
+      analytics.pose === "off"
+        ? null
+        : analytics.pose === "fake"
+          ? { kind: "fake" }
+          : { kind: "rtmpose", path: analytics.pose_model, sha256: analytics.pose_model_sha256 },
+    behaviourHead:
+      analytics.behaviour_head !== null && analytics.behaviour_head_sha256 !== null
+        ? { path: analytics.behaviour_head, sha256: analytics.behaviour_head_sha256 }
         : null,
     cropDir: paths.cropsDir,
     ep: analytics.embed_ep,

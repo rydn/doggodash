@@ -1,5 +1,12 @@
 import { mkdirSync } from "node:fs";
-import { storageDailySchema, storageSchema } from "@doggodash/shared";
+import { auditLog } from "@doggodash/db";
+import {
+  retentionResponseSchema,
+  storageDailySchema,
+  storageSchema,
+  storageTiersSchema,
+} from "@doggodash/shared";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAuth } from "../../src/auth/index.js";
@@ -72,7 +79,12 @@ describe("storage routes", () => {
     app.inject({ method: "GET", url, headers: { cookie: "dd_session=good" } });
 
   it("needs a session", async () => {
-    for (const url of ["/api/storage", "/api/storage/daily"]) {
+    for (const url of [
+      "/api/storage",
+      "/api/storage/daily",
+      "/api/storage/retention",
+      "/api/storage/tiers",
+    ]) {
       expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
     }
   });
@@ -102,7 +114,11 @@ describe("storage routes", () => {
       // (215 GB used + 2000 GB free - 400 GB threshold) / 30 GB a day.
       projectedDaysLeft: 60.5,
       lastRetentionRun: { atMs: NOW, deletedSegments: 0, freedBytes: 0 },
+      // Nothing summarised yet (phase 6): every closed segment waits.
+      summariserBacklog: 15,
     });
+    await services.retention.summarise();
+    expect(storageSchema.parse((await get("/api/storage")).json()).summariserBacklog).toBe(0);
   });
 
   it("GET /api/storage/daily returns bytes per day and camera for the last N days", async () => {
@@ -116,5 +132,110 @@ describe("storage routes", () => {
     const all = storageDailySchema.parse((await get("/api/storage/daily")).json());
     expect(all).toHaveLength(15);
     expect((await get("/api/storage/daily?days=0")).statusCode).toBe(400);
+  });
+
+  const patch = (body: unknown, cookie = "dd_session=good") =>
+    app.inject({
+      method: "PATCH",
+      url: "/api/storage/retention",
+      headers: { cookie, "x-doggodash": "1", "content-type": "application/json" },
+      payload: JSON.stringify(body),
+    });
+
+  it("GET /api/storage/retention follows retentionDays until something is saved", async () => {
+    const body = retentionResponseSchema.parse((await get("/api/storage/retention")).json());
+    expect(body).toEqual({
+      settings: {
+        default: { continuousDays: 14, mode: "all", modeDays: 14 },
+        cameras: {},
+        activeClasses: ["person", "dog", "cat"],
+      },
+      custom: false,
+      retentionDays: 14,
+      eventRetentionDays: 90,
+      protectBarkFootage: false,
+    });
+  });
+
+  it("PATCH /api/storage/retention stores the merged settings and audits them", async () => {
+    expect((await patch({ cameras: {} }, "")).statusCode).toBe(401);
+    const res = await patch({
+      default: { continuousDays: 3, mode: "active_objects", modeDays: 30 },
+      cameras: { "fake-2": { continuousDays: 7, mode: "motion", modeDays: 14 } },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = retentionResponseSchema.parse(res.json());
+    expect(body.custom).toBe(true);
+    expect(body.settings.default).toEqual({
+      continuousDays: 3,
+      mode: "active_objects",
+      modeDays: 30,
+    });
+    expect(services.settings.get().retention).toEqual(body.settings);
+    // A camera override is removed with null; the rest stays.
+    const removed = retentionResponseSchema.parse(
+      (await patch({ cameras: { "fake-2": null } })).json(),
+    );
+    expect(removed.settings.cameras).toEqual({});
+    expect(removed.settings.default.mode).toBe("active_objects");
+    const audits = services.db.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "retention.update"))
+      .all();
+    expect(audits).toHaveLength(2);
+    expect(JSON.parse(audits[0]?.detail ?? "{}").before).toBeNull();
+  });
+
+  it("PATCH /api/storage/retention refuses invalid profiles and days above the dog days", async () => {
+    // modeDays below continuousDays (schema refine).
+    expect(
+      (await patch({ default: { continuousDays: 10, mode: "motion", modeDays: 5 } })).statusCode,
+    ).toBe(400);
+    // modeDays above eventRetentionDays (90).
+    const res = await patch({
+      cameras: { "fake-1": { continuousDays: 10, mode: "motion", modeDays: 120 } },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).toContain("modeDays");
+    expect((await patch({})).statusCode).toBe(400);
+    expect(services.settings.get().retention).toBeNull();
+  });
+
+  it("GET /api/storage/tiers reports bytes per tier and age, unsummarised as motion", async () => {
+    const res = await get("/api/storage/tiers");
+    expect(res.statusCode).toBe(200);
+    const body = storageTiersSchema.parse(res.json());
+    expect(body.cameras.map((c) => c.cameraId)).toEqual(["fake-1", "fake-2"]);
+    const cam1 = body.cameras[0];
+    // No summaries yet: everything is "motion" (unknown) and unsummarised.
+    expect(cam1?.tiers.find((t) => t.tier === "motion")).toEqual({
+      tier: "motion",
+      bytes: 145 * GB,
+      segments: 8,
+    });
+    expect(cam1?.unsummarised).toEqual({ bytes: 145 * GB, segments: 8 });
+    // Age buckets: [0,1) holds today's 5 GB and the 1-day-old segment's end is 23 h 59 ago.
+    expect(cam1?.byAge.map((b) => [b.fromDays, b.toDays])).toEqual([
+      [0, 1],
+      [1, 7],
+      [7, 30],
+      [30, 90],
+      [90, 365],
+      [365, null],
+    ]);
+    const bytesOf = (b: { tiers: { bytes: number }[] } | undefined) =>
+      b?.tiers.reduce((sum, t) => sum + t.bytes, 0);
+    expect(bytesOf(cam1?.byAge[0])).toBe(5 * GB);
+    expect(bytesOf(cam1?.byAge[1])).toBe(120 * GB);
+    expect(bytesOf(cam1?.byAge[2])).toBe(20 * GB);
+    expect(cam1?.bytesPerDay7d).toBeGreaterThan(0);
+    // Default profile: everything kept 14 days; plenty of space.
+    expect(cam1?.projectedDays).toBe(14);
+    expect(body.guard).toEqual({ reachedTier: null, atMs: null });
+
+    const one = storageTiersSchema.parse((await get("/api/storage/tiers?cameraId=fake-2")).json());
+    expect(one.cameras.map((c) => c.cameraId)).toEqual(["fake-2"]);
+    expect(one.cameras[0]?.tiers.reduce((s, t) => s + t.bytes, 0)).toBe(70 * GB);
   });
 });
