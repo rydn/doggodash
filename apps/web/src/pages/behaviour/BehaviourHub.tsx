@@ -87,6 +87,15 @@ function StatusFacts({ status }: { status: BehaviourStatus }) {
         <Chip tone={STATE_TONE[status.state]}>{BEHAVIOUR_STATE_TEXT[status.state]}</Chip>
         {status.reason && <span className={styles["muted"]}> {status.reason}</span>}
       </dd>
+      {status.state === "no_head" && (
+        <>
+          <dt>Next step</dt>
+          <dd className={styles["muted"]}>
+            The first model is trained from your labels: label windows in the review, then export
+            them below and train with tools/behaviour-head.
+          </dd>
+        </>
+      )}
       {status.head && (
         <>
           <dt>Model</dt>

@@ -8,6 +8,9 @@ export {
 } from "./backup.js";
 export { CONNECTION_PRAGMAS, type Db, type DbHandle, openDb } from "./db.js";
 export {
+  assertMigrationsUnchanged,
+  type ChangedMigration,
+  changedMigrations,
   MIGRATIONS_DIR,
   type MigrateOptions,
   type MigrateResult,

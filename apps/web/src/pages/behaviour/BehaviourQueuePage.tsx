@@ -196,7 +196,7 @@ export function BehaviourQueuePage() {
           title={noHead ? "Nothing to review yet" : "All caught up"}
           body={
             noHead
-              ? "Windows to review appear once a behaviour model is installed and scoring."
+              ? "Windows appear once a dog is seen moving slowly (eating, sniffing, digging). Your labels train the first model."
               : state.remaining > 0
                 ? "Only windows you skipped are left."
                 : "Every candidate window has been labelled."

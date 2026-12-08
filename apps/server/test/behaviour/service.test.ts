@@ -359,6 +359,39 @@ describe("behaviour export", () => {
 });
 
 describe("behaviour review and evaluation", () => {
+  it("without a head serves every 3 s slice of the samples, unscored, so the first labels can be made", () => {
+    const h = behaviourHarness();
+    const db = h.db.db;
+    const seen = insertTrack(db, { startMs: T0, endMs: T0 + 60_000 });
+    const held = insertTrack(db, { startMs: T0 + DAY, endMs: T0 + DAY + 60_000 });
+    // 12 s of samples at 2 Hz each; a lone sample is not a window.
+    insertSamples(db, seen.id, T0, 24);
+    insertSamples(db, held.id, T0 + DAY, 24);
+    insertSamples(db, seen.id, T0 + 40_000, 1);
+    insertSpan(db, T0 + DAY - 1000, T0 + DAY + 60_000, { heldOut: true });
+    label(db, seen.id, T0 - 3000, T0 + 15_000, "other");
+    insertSamples(db, seen.id, T0 + 20_000, 24);
+
+    const q = reviewQueue(h.db, { limit: 100 }, null, 0.8);
+    const visible = q.items.filter((i) => i.trackId === seen.id);
+    const blind = q.items.filter((i) => i.trackId === held.id);
+    // 12 s from T0 + 20 s: four or five 3 s slices depending on alignment, none labelled.
+    expect(visible.length).toBeGreaterThanOrEqual(4);
+    expect(visible.every((i) => i.startMs >= T0 + 18_000 && i.startMs < T0 + 33_000)).toBe(true);
+    for (const item of q.items) {
+      expect(item.endMs - item.startMs).toBe(3000);
+      expect(item.startMs % 3000).toBe(0);
+      expect(item.scores).toBeNull();
+    }
+    expect(visible.every((i) => i.reason === "random" && !i.blind)).toBe(true);
+    expect(blind.length).toBeGreaterThan(0);
+    expect(blind.every((i) => i.blind && i.caption === null && i.dogId === null)).toBe(true);
+    // No head never reads the windows of an old one.
+    insertWindow(db, seen.id, T0 + 50_000, { eating: 0.5 });
+    expect(reviewQueue(h.db, { limit: 100 }, null, 0.8).items).toHaveLength(q.items.length);
+    h.db.sqlite.close();
+  });
+
   it("serves candidates, blind inside held-out spans, and evaluates there", () => {
     const h = behaviourHarness();
     const db = h.db.db;
@@ -403,7 +436,6 @@ describe("behaviour review and evaluation", () => {
     const page = reviewQueue(h.db, { limit: 1 }, SHA_A, 0.8);
     expect(page.items).toHaveLength(1);
     expect(page.remaining).toBe(q.items.length - 1);
-    expect(reviewQueue(h.db, { limit: 10 }, null, 0.8)).toEqual({ items: [], remaining: 0 });
 
     // Evaluation: the held-out track's windows against the user's labels there.
     db.insert(behaviourSegments)
