@@ -348,7 +348,11 @@ function SettingsForm({
         />
       </section>
       <section className={common["card"]} aria-label="Auto caption settings">
-        <VlmFields value={draft.vlm} onChange={(vlm) => setDraft((d) => ({ ...d, vlm }))} />
+        <VlmFields
+          value={draft.vlm}
+          savedAcknowledged={current.vlm.gemini.acknowledgedMs !== null}
+          onChange={(vlm) => setDraft((d) => ({ ...d, vlm }))}
+        />
       </section>
       <section className={common["card"]} aria-label="Statistics settings">
         <StatsFields value={draft.stats} onChange={(stats) => setDraft((d) => ({ ...d, stats }))} />

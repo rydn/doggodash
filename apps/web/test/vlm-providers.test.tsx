@@ -95,13 +95,22 @@ function renderWith(node: ReactNode) {
 }
 
 /** VlmFields with its own draft; the latest draft is readable through `latest`. */
-function Harness({ initial, latest }: { initial: VlmSettings; latest: { v: VlmSettings } }) {
+function Harness({
+  initial,
+  latest,
+  savedAcknowledged,
+}: {
+  initial: VlmSettings;
+  latest: { v: VlmSettings };
+  savedAcknowledged?: boolean;
+}) {
   const [value, setValue] = useState(initial);
   latest.v = value;
   return (
     <form>
       <VlmFields
         value={value}
+        {...(savedAcknowledged === undefined ? {} : { savedAcknowledged })}
         onChange={(v) => {
           latest.v = v;
           setValue(v);
@@ -207,7 +216,7 @@ describe("provider picker and notice", () => {
       m === "GET" && p === "/api/vlm/status" ? { status: 200, body: statusFixture() } : null,
     );
     const latest = { v: defaultVlmSettings() };
-    renderWith(<Harness initial={latest.v} latest={latest} />);
+    renderWith(<Harness initial={latest.v} latest={latest} savedAcknowledged={false} />);
     fireEvent.click(await screen.findByRole("radio", { name: "Google Gemini" }));
     const dialog = await screen.findByRole("dialog", { name: /Send frames to Google Gemini/ });
     const text = dialog.textContent ?? "";
@@ -229,6 +238,10 @@ describe("provider picker and notice", () => {
     expect(latest.v.enabled).toBe(true);
     expect(latest.v.gemini.acknowledgedMs).not.toBeNull();
     expect(await screen.findByRole("region", { name: "Google Gemini" })).toBeTruthy();
+    // Accepted in the draft only: the server would refuse a test (409) until the form is saved.
+    const test = screen.getByRole("button", { name: "Test connection" }) as HTMLButtonElement;
+    expect(test.disabled).toBe(true);
+    expect(screen.getByText("Save the settings first to test Google Gemini.")).toBeTruthy();
     expect(writes(calls)).toEqual([]);
   });
 

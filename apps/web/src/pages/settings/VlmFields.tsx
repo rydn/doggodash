@@ -253,16 +253,26 @@ function GeminiKeyField({ keySet }: { keySet: boolean | null }) {
 }
 
 /** "Test connection": one synthetic-image call to the chosen provider (never footage). */
-function TestButton({ provider }: { provider: "local" | "gemini" }) {
+function TestButton({
+  provider,
+  needsSave,
+}: {
+  provider: "local" | "gemini";
+  /** The notice is accepted in the draft only: the server refuses a Gemini test until saved. */
+  needsSave: boolean;
+}) {
   const test = useMutation({
     mutationFn: () => apiRequest(apiRoutes.vlm.test, { body: { provider } }),
   });
   const result = test.data && test.data.provider === provider ? test.data : null;
   return (
     <div className={styles["actions"]}>
-      <Button disabled={test.isPending} onClick={() => test.mutate()}>
+      <Button disabled={test.isPending || needsSave} onClick={() => test.mutate()}>
         {test.isPending ? "Testing…" : "Test connection"}
       </Button>
+      {needsSave && (
+        <span className={common["muted"]}>Save the settings first to test Google Gemini.</span>
+      )}
       {result && (
         <span role="status" className={result.ok ? undefined : common["error"]}>
           {vlmTestText(result)}
@@ -279,9 +289,12 @@ function TestButton({ provider }: { provider: "local" | "gemini" }) {
 
 export function VlmFields({
   value,
+  savedAcknowledged = true,
   onChange,
 }: {
   value: VlmSettings;
+  /** Whether the saved settings (not the draft) hold the Gemini notice acknowledgement. */
+  savedAcknowledged?: boolean;
   onChange: (next: VlmSettings) => void;
 }) {
   const status = useQuery(vlmStatusQuery());
@@ -442,7 +455,12 @@ export function VlmFields({
         </section>
       )}
 
-      {!off && <TestButton provider={picked === "gemini" ? "gemini" : "local"} />}
+      {!off && (
+        <TestButton
+          provider={picked === "gemini" ? "gemini" : "local"}
+          needsSave={picked === "gemini" && !savedAcknowledged}
+        />
+      )}
 
       <div className={styles["checks"]}>
         {check("captionTracks", "Caption dog events", off)}
