@@ -9,12 +9,18 @@
 //! model cache. The cache lives under cargo's target tmp dir, so only the very first run on a
 //! machine is cold; `DD_COREML_COLD=1` clears it first to measure a cold start again.
 //! Run with `cargo test -p dd-vision --test rfdetr -- --nocapture` to see the timings.
+//!
+//! The CUDA test needs an NVIDIA GPU, a `cuda` feature build and the runtime libraries, so it
+//! only runs with `DD_TEST_CUDA=1` (`ORT_DYLIB_PATH` names the CUDA 12 `libonnxruntime.so`,
+//! `LD_LIBRARY_PATH` the CUDA and cuDNN libraries; see `deploy/README.md`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use dd_vision::classes::ObjectClass;
-use dd_vision::detector::{CoremlState, Detection, Detector, EpActive, EpPreference, Rgb24Frame};
+use dd_vision::detector::{
+    CoremlState, CudaState, Detection, Detector, EpActive, EpPreference, Rgb24Frame,
+};
 use dd_vision::rfdetr::{RfDetr, RfDetrConfig};
 
 fn repo_root() -> PathBuf {
@@ -260,6 +266,79 @@ fn coreml_hot_swaps_and_starts_from_the_cache() {
     );
 }
 
+/// `ep: cuda` in a build without the `cuda` feature: the CPU serves and the reason is reported
+/// (state failed), never a silent CPU run.
+#[cfg(not(feature = "cuda"))]
+#[test]
+fn cuda_without_the_feature_is_reported() {
+    let Some(model) = model_path() else {
+        eprintln!("cuda_without_the_feature_is_reported: skipped, no model");
+        return;
+    };
+    let mut config = RfDetrConfig::new(&model);
+    config.ep = EpPreference::Cuda;
+    let mut detector = RfDetr::load(&config).expect("loading the model");
+    assert!(!detector.wait_for_accel(Duration::from_millis(10)));
+    let ep = detector.info().ep;
+    assert_eq!(ep.active, EpActive::Cpu);
+    assert_eq!(ep.cuda, CudaState::Failed);
+    assert_eq!(ep.coreml, CoremlState::Off);
+    assert!(
+        ep.error
+            .as_deref()
+            .is_some_and(|e| e.contains("without CUDA support")),
+        "{:?}",
+        ep.error
+    );
+}
+
+/// CPU first, the CUDA session built in the background and swapped in at a frame boundary; the
+/// dog is found on both with nearly the same score. Needs `DD_TEST_CUDA=1` and a GPU.
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_hot_swaps_and_matches_the_cpu() {
+    const BUILD_TIMEOUT: Duration = Duration::from_secs(120);
+
+    if std::env::var_os("DD_TEST_CUDA").is_none() {
+        eprintln!("cuda_hot_swaps_and_matches_the_cpu: skipped, DD_TEST_CUDA is not set");
+        return;
+    }
+    let Some((model, image)) = inputs("cuda_hot_swaps_and_matches_the_cpu") else {
+        return;
+    };
+    let mut config = RfDetrConfig::new(&model);
+    config.ep = EpPreference::Cuda;
+    let mut detector = RfDetr::load(&config).expect("loading the model");
+    assert_eq!(detector.info().ep.active, EpActive::Cpu);
+    assert_eq!(detector.info().ep.cuda, CudaState::Building);
+    let data = rgb24(&image, detector.input_size());
+    let frame = Rgb24Frame::new(384, 384, &data).unwrap();
+    // One CPU frame only: detect() swaps CUDA in by itself as soon as it is built.
+    let first = Instant::now();
+    let cpu = detector.detect(&frame).expect("cpu inference");
+    let cpu_ms = first.elapsed().as_secs_f64() * 1000.0;
+
+    assert!(
+        detector.wait_for_accel(BUILD_TIMEOUT),
+        "CUDA failed: {:?}",
+        detector.info().ep
+    );
+    let ep = detector.info().ep;
+    assert_eq!((ep.active, ep.cuda), (EpActive::Cuda, CudaState::Ready));
+    assert!(detector.poll_ep(), "the swap was not reported");
+    let cuda = detector.detect(&frame).expect("cuda inference");
+    let (a, b) = (best_dog(&cpu).unwrap(), best_dog(&cuda).unwrap());
+    assert!((a.score - b.score).abs() < 0.01, "cpu {a:?} cuda {b:?}");
+    assert!(a.bbox.iou(&b.bbox) > 0.98, "cpu {a:?} cuda {b:?}");
+    let (p50, p95) = time_inferences(&mut detector, &frame, 50);
+    println!(
+        "cuda start {} ms; first cpu frame {cpu_ms:.1} ms; cuda p50 {p50:.1} ms p95 {p95:.1} ms; dog cpu {:.4} cuda {:.4}",
+        ep.cuda_start_ms.unwrap_or_default(),
+        a.score,
+        b.score
+    );
+}
+
 /// `ep: cpu` never builds `CoreML`.
 #[test]
 fn cpu_preference_never_compiles_coreml() {
@@ -273,6 +352,7 @@ fn cpu_preference_never_compiles_coreml() {
     let mut detector = RfDetr::load(&config).expect("loading the model");
     assert!(!detector.wait_for_coreml(Duration::from_millis(10)));
     assert_eq!(detector.info().ep.coreml, CoremlState::Off);
+    assert_eq!(detector.info().ep.cuda, CudaState::Off);
     assert!(!detector.poll_ep());
     let root = config.coreml_cache_root.unwrap();
     assert!(

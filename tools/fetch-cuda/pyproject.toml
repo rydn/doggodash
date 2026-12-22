@@ -1,0 +1,14 @@
+[project]
+name = "fetch-cuda"
+version = "0.0.0"
+description = "Offline tool: download the pinned CUDA 12 ONNX Runtime build and NVIDIA CUDA 12 / cuDNN 9 libraries for dd-daemon on Linux NVIDIA hosts"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "pytest==9.0.2",
+]
+
+[tool.uv]
+package = false

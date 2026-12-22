@@ -11,6 +11,7 @@ import {
   dbIdSchema,
   defineRoutes,
   fromText,
+  modelEpSchema,
   msSchema,
   queryMsSchema,
   timeRangeQuerySchema,
@@ -233,6 +234,8 @@ export const audioModelStatusSchema = z.object({
   name: z.string(),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   headVersion: z.number().int().min(1).nullable(),
+  /** Where the tagger runs; absent from servers before CUDA support. */
+  ep: modelEpSchema.nullish(),
 });
 
 // ---------------------------------------------------------------------------------------------

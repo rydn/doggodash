@@ -46,8 +46,10 @@ pub const HEALTH_EVERY: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const OUT_CHANNEL: usize = 64;
 
-/// Everything the hub handles, in arrival order.
+/// Everything the hub handles, in arrival order. Each message moves through the channel once,
+/// so the size of the largest body (a `health` with every block) is not worth a box.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum HubIn {
     /// From the pipeline: spooled or live body.
     Event(DaemonMessage),

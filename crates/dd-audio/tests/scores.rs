@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use dd_audio::dsp::{MelSpec, MelStream, Patch, Patcher};
 use dd_audio::model::{EMBEDDING_DIM, HeadConfig, TagError, Tagger, YamnetConfig, YamnetTagger};
+use dd_vision::session::Ep;
 use sha2::{Digest, Sha256};
 
 fn fixtures() -> PathBuf {
@@ -52,6 +53,7 @@ fn load(path: &Path, sha: &str, head: Option<HeadConfig>) -> Result<YamnetTagger
         sha256: sha.to_owned(),
         head,
         intra_threads: 1,
+        ep: Ep::Cpu,
     })
 }
 

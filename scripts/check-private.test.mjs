@@ -31,8 +31,11 @@ describe("scanText pattern rules", () => {
       `too many octets ${ip(10, 0, 0, 1, 5)}`,
       "subnet 192.168.x.x and 10.x are prose",
       "timestamps 12:34:56 and hashes deadbeefcafe",
+      `pinned wheel nvidia_curand_cu12-${ip(10, 3, 10, 19)}-py3-none-manylinux_2_27_x86_64.whl`,
     ];
     for (const line of ok) assert.deepEqual(rules(line), [], line);
+    // Only that exact version: a neighbouring address is still flagged.
+    assert.deepEqual(rules(`host ${ip(10, 3, 10, 20)}`), ["1:private-ipv4-10"]);
   });
 
   it("flags MAC addresses in either separator style, but not reserved ones", () => {

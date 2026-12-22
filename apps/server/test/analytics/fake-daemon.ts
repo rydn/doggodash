@@ -140,7 +140,7 @@ export class FakeDaemon {
     this.token = options.token ?? null;
     this.protocolVersion = options.protocolVersion ?? PROTOCOL_VERSION;
     this.cameras = (options.cameras ?? []).map((c) => ({ ...c }));
-    this.ep = options.ep ?? { active: "cpu", coreml: "off", error: null };
+    this.ep = options.ep ?? { active: "cpu", coreml: "off", cuda: "off", error: null };
     this.pauseReplyMs = options.pauseReplyMs === undefined ? 0 : options.pauseReplyMs;
     this.audioModel = options.audioModel ?? null;
     this.embedModel = options.embedModel ?? null;
@@ -478,6 +478,7 @@ export function audioModelInfo(overrides: Partial<AudioModelInfo> = {}): AudioMo
     name: "tone",
     sha256: "c".repeat(64),
     headVersion: null,
+    ep: { active: "cpu", error: null },
     headSha256: null,
     ...overrides,
   };
@@ -579,6 +580,7 @@ export function embedHealth(overrides: Partial<EmbedHealth> = {}): EmbedHealth {
   return {
     state: "ready",
     reason: null,
+    ep: { active: "cpu", error: null },
     queued: 0,
     embedded: 10,
     dropped: 1,
@@ -653,7 +655,7 @@ export function health(
     main?: MainHealth | null;
     audio?: AudioHealth | null;
   }[],
-  ep: EpStatus = { active: "cpu", coreml: "off", error: null },
+  ep: EpStatus = { active: "cpu", coreml: "off", cuda: "off", error: null },
   embed: EmbedHealth | null = null,
 ): DaemonMessage {
   return {

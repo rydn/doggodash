@@ -78,12 +78,12 @@ export interface DaemonConfigFile {
   /** The daemon's HTTP + WebSocket listener (GET /v1/health, GET /v1/ws). */
   listen: { host: "127.0.0.1"; port: number };
   model: { path: string; sha256: string };
-  /** auto: CPU first, CoreML swapped in once compiled; cpu: never CoreML. */
+  /** auto: CPU first, CoreML swapped in once compiled; cuda: the same with CUDA; cpu: neither. */
   ep: ServerConfig["analytics"]["execution_provider"];
   hwaccel: ServerConfig["analytics"]["hwaccel"];
   /** Decoder of the main stream reader (small dogs). */
   mainHwaccel: ServerConfig["analytics"]["main_hwaccel"];
-  /** Run the main stream pass on the CPU EP too (normally CoreML only). */
+  /** Run the main stream pass on the CPU EP too (normally CoreML or CUDA only). */
   mainOnCpu: boolean;
   /** The ffmpeg binary (a bare name is looked up in PATH). */
   ffmpeg: string;
@@ -97,6 +97,12 @@ export interface DaemonConfigFile {
   audio: DaemonAudioConfig;
   /** Identity embeddings (design-3); null when analytics.embedder is off. */
   embedder: DaemonEmbedderConfig | null;
+  /**
+   * The CUDA runtime (crates/dd-daemon/src/config.rs CudaDaemonConfig). Always written: a
+   * dd-daemon built with the cuda feature loads ONNX Runtime from libDir even for the CPU, and
+   * other builds ignore it.
+   */
+  cuda: DaemonCudaConfig;
   /** Same content as the latest `config` message. */
   runtime: ConfigUpdate;
 }
@@ -105,6 +111,17 @@ export interface DaemonConfigFile {
 export interface DaemonAudioConfig {
   tagger: { kind: "yamnet"; path: string; sha256: string } | { kind: "tone"; markerHz: number };
   head: { path: string; sha256: string } | null;
+  /** cuda with execution_provider cuda, else cpu (CoreML gains nothing on YAMNet). */
+  ep: "cpu" | "cuda";
+}
+
+/** The `cuda` block of dd-daemon.json. */
+export interface DaemonCudaConfig {
+  /** Absolute; libonnxruntime.so and the CUDA/cuDNN libraries (tools/fetch-cuda). */
+  libDir: string;
+  deviceId: number;
+  /** Arena cap of each CUDA session in MiB. */
+  memLimitMb: number;
 }
 
 /**
@@ -485,6 +502,16 @@ export function daemonAudioConfig(analytics: ServerConfig["analytics"]): DaemonA
       analytics.audio_head !== null && analytics.audio_head_sha256 !== null
         ? { path: analytics.audio_head, sha256: analytics.audio_head_sha256 }
         : null,
+    ep: analytics.execution_provider === "cuda" ? "cuda" : "cpu",
+  };
+}
+
+/** The `cuda` block from the server config (analytics.cuda). */
+export function daemonCudaConfig(analytics: ServerConfig["analytics"]): DaemonCudaConfig {
+  return {
+    libDir: analytics.cuda.lib_dir,
+    deviceId: analytics.cuda.device_id,
+    memLimitMb: analytics.cuda.mem_limit_mb,
   };
 }
 
@@ -544,6 +571,7 @@ export function buildDaemonConfigFile(
     spoolDir: paths.analyticsSpoolDir,
     audio: daemonAudioConfig(config.analytics),
     embedder: daemonEmbedderConfig(config.analytics, paths),
+    cuda: daemonCudaConfig(config.analytics),
     runtime,
   };
 }

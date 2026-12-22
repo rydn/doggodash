@@ -22,10 +22,16 @@ const ipv4 = (prefix) =>
     `(?<![\\d.])${prefix}(?:\\.${OCTET}){${4 - prefix.split("\\.").length}}(?![\\d]|\\.\\d)`,
   );
 
+/**
+ * Pinned version numbers that look like a 10.x address: the NVIDIA cuRAND wheel tools/fetch-cuda
+ * fetches (models/MODELS.md). Exact strings only, so a real address is still caught.
+ */
+const VERSION_LOOKALIKES = new Set(["10.3.10.19"]);
+
 /** Pattern rules applied to every line. */
 export const RULES = [
   { name: "private-ipv4-192.168", re: ipv4("192\\.168") },
-  { name: "private-ipv4-10", re: ipv4("10") },
+  { name: "private-ipv4-10", re: ipv4("10"), allow: (m) => VERSION_LOOKALIKES.has(m) },
   { name: "private-ipv4-172.16-31", re: ipv4("172\\.(?:1[6-9]|2\\d|3[01])") },
   {
     name: "mac-address",

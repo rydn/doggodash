@@ -9,6 +9,7 @@ import {
   dbIdSchema,
   defineRoutes,
   fromText,
+  modelEpSchema,
   msSchema,
   queryMsSchema,
 } from "./common.js";
@@ -327,6 +328,8 @@ export const poseStatusSchema = z.object({
   reason: z.string().nullable(),
   /** "rtmpose-m-ap10k:<sha12>" or "fake"; null without a loaded model. */
   model: z.string().nullable(),
+  /** Where the pose model runs; absent from servers before CUDA support. */
+  ep: modelEpSchema.nullish(),
   inferP50Ms: z.number().min(0).nullable(),
   inferP95Ms: z.number().min(0).nullable(),
   errors: countSchema,
@@ -338,6 +341,8 @@ export const embedStatusSchema = z.object({
   reason: z.string().nullable(),
   /** "dinov2-s:<sha12>" or "fake"; null without a loaded embedder. */
   model: z.string().nullable(),
+  /** Where the embedder runs; absent from servers before CUDA support. */
+  ep: modelEpSchema.nullish(),
   postureHead: z.boolean(),
   inferP50Ms: z.number().min(0).nullable(),
   inferP95Ms: z.number().min(0).nullable(),

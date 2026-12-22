@@ -14,7 +14,7 @@ use super::{
     EMBED_DIM, EMBED_INPUT_LEN, EMBED_SIZE, EmbedError, Embedder, EmbedderInfo, PAD_RGB,
     check_input, l2_normalise,
 };
-use crate::detector::{EpActive, Rgb24Frame};
+use crate::detector::Rgb24Frame;
 use crate::preprocess::Preprocessor;
 use crate::session::{Ep, LoadError, SessionOptions, build_session, verify_model};
 
@@ -99,28 +99,31 @@ fn check_contract(session: &Session) -> Result<String, LoadError> {
 }
 
 impl Dinov2Embedder {
-    /// Verifies the model hash, builds the session on `config.ep` (falling back to the CPU when
-    /// `CoreML` fails), checks the contract and runs one warm-up crop.
+    /// Verifies the model hash, builds the session on `config.ep` (falling back to the CPU, with
+    /// the reason in the info, when `CoreML` or CUDA fails to build or to warm up), checks the contract and runs one warm-up crop.
     pub fn load(config: &Dinov2Config) -> Result<Self, LoadError> {
         let sha256 = verify_model(&config.model_path, Some(&config.sha256))?;
-        let (session, ep) = match &config.ep {
-            Ep::Cpu => (
-                build_session(&config.model_path, &Ep::Cpu, config.session)?,
-                EpActive::Cpu,
-            ),
-            coreml @ Ep::Coreml { .. } => {
-                match build_session(&config.model_path, coreml, config.session) {
-                    Ok(session) => (session, EpActive::Coreml),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "DINOv2 CoreML session failed; using the CPU");
-                        (
-                            build_session(&config.model_path, &Ep::Cpu, config.session)?,
-                            EpActive::Cpu,
-                        )
-                    }
-                }
+        if config.ep == Ep::Cpu {
+            return Self::load_on(config, &Ep::Cpu, sha256, None);
+        }
+        match Self::load_on(config, &config.ep, sha256.clone(), None) {
+            Ok(loaded) => Ok(loaded),
+            Err(e) => {
+                let ep = config.ep.active();
+                tracing::warn!(error = %e, ?ep, "DINOv2 accelerated session failed; using the CPU");
+                Self::load_on(config, &Ep::Cpu, sha256, Some(e.to_string()))
             }
-        };
+        }
+    }
+
+    /// Builds the session on `ep`, checks the contract and runs one warm-up crop.
+    fn load_on(
+        config: &Dinov2Config,
+        ep: &Ep,
+        sha256: String,
+        ep_error: Option<String>,
+    ) -> Result<Self, LoadError> {
+        let session = build_session(&config.model_path, ep, config.session)?;
         let input_name = check_contract(&session)?;
         let mut embedder = Self {
             session,
@@ -130,7 +133,8 @@ impl Dinov2Embedder {
                 name: DINOV2_NAME.to_owned(),
                 sha256,
                 dim: EMBED_DIM,
-                ep,
+                ep: ep.active(),
+                ep_error,
             },
         };
         let blank = PAD_RGB.repeat(EMBED_INPUT_LEN / 3);

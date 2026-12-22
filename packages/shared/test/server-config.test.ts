@@ -20,7 +20,12 @@ import {
   serverDataPaths,
   settingsFromServerConfig,
 } from "../src/index.js";
-import { DINOV2_S_SHA256, RFDETR_N_SHA256, YAMNET_SHA256 } from "../src/server-config.js";
+import {
+  DEFAULT_CUDA_MEM_LIMIT_MB,
+  DINOV2_S_SHA256,
+  RFDETR_N_SHA256,
+  YAMNET_SHA256,
+} from "../src/server-config.js";
 
 const CONFIG_DIR = fileURLToPath(new URL("../../../config/", import.meta.url));
 const read = (name: string) => readFileSync(join(CONFIG_DIR, name), "utf8");
@@ -307,6 +312,32 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     expect(
       parse(`${MINIMAL}analytics: { main_hwaccel: videotoolbox }\n`, "linux").analytics,
     ).toMatchObject({ main_hwaccel: "videotoolbox" });
+  });
+
+  it("takes CUDA for the detector and the embedder, with the runtime under data_dir", () => {
+    const defaults = parse("version: 1\ndata_dir: /data/dd\nrecordings: { dir: /data/rec }\n");
+    expect(defaults.analytics.cuda).toEqual({
+      lib_dir: "/data/dd/lib/cuda",
+      device_id: 0,
+      mem_limit_mb: DEFAULT_CUDA_MEM_LIMIT_MB,
+    });
+    const cuda = parse(
+      `${MINIMAL}analytics:\n  execution_provider: cuda\n  embed_ep: cuda\n  cuda: { lib_dir: ~/cuda, device_id: 1, mem_limit_mb: 2560 }\n`,
+      "linux",
+    );
+    expect(cuda.analytics).toMatchObject({
+      execution_provider: "cuda",
+      embed_ep: "cuda",
+      cuda: { lib_dir: `${HOME}/cuda`, device_id: 1, mem_limit_mb: 2560 },
+    });
+    for (const bad of [
+      "cuda: { mem_limit_mb: 32 }",
+      "cuda: { device_id: -1 }",
+      "cuda: { gpu: 0 }",
+      "execution_provider: tensorrt",
+    ]) {
+      expect(() => parse(`${MINIMAL}analytics: { ${bad} }\n`), bad).toThrow(/analytics\./);
+    }
   });
 
   it("accepts the analytics options", () => {

@@ -46,6 +46,8 @@ const DAEMON_TYPES = [
   "behaviour.result",
   "behaviour.result",
   "hello",
+  "health",
+  "hello",
 ];
 const NODE_TYPES = ["ack", "config", "pose", "pause", "resume", "behaviour.score"];
 
@@ -341,10 +343,11 @@ describe("daemon protocol", () => {
     const hellos = bodies.filter((b) => b.type === "hello");
     expect(
       hellos.map((h) => (h.type === "hello" ? (h.embedModel?.postureHead?.version ?? null) : -1)),
-    ).toEqual([1, null, null, 1]);
+    ).toEqual([1, null, null, 1, 1]);
     expect(hellos.map((h) => h.type === "hello" && h.embedModel === null)).toEqual([
       false,
       true,
+      false,
       false,
       false,
     ]);
@@ -353,18 +356,35 @@ describe("daemon protocol", () => {
       false,
       false,
       true,
+      false,
     ]);
     const healths = bodies.filter((b) => b.type === "health");
     expect(healths.map((h) => h.type === "health" && h.embed?.state)).toEqual([
       "ready",
       undefined,
       "no_model",
+      "ready",
     ]);
     expect(healths.map((h) => h.type === "health" && h.embed?.pose?.state)).toEqual([
       "ready",
       undefined,
       "wrong_model",
+      "ready",
     ]);
+  });
+
+  it("carries the CUDA states and where every model runs (protocol 6)", () => {
+    const bodies = fixtures.daemon.map((e) => e.body);
+    const eps = bodies.flatMap((b) => (b.type === "health" || b.type === "hello" ? [b.ep] : []));
+    expect(eps.map((ep) => `${ep.active}/${ep.cuda}`)).toContain("cuda/ready");
+    expect(eps.some((ep) => ep.cuda === "failed" && ep.active === "cpu" && ep.error)).toBe(true);
+    const hello = bodies.find((b) => b.type === "hello");
+    expect(hello?.type === "hello" && hello.audioModel?.ep.active).toBe("cuda");
+    const health = bodies.find((b) => b.type === "health");
+    if (health?.type !== "health") throw new Error("no health fixture");
+    expect(health.embed?.ep).toEqual({ active: "cuda", error: null });
+    expect(health.embed?.pose?.ep.active).toBe("cpu");
+    expect(health.embed?.pose?.ep.error).toMatch(/CUDA/);
   });
 
   it("decodes the Rust-encoded embedding vector", () => {

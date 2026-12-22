@@ -1,4 +1,4 @@
-//! The one ort session builder (`PreferCPU` policy, `CoreML` `MLProgram`, model cache).
+//! The one ort session builder (`PreferCPU` policy, `CoreML` `MLProgram`, model cache, CUDA).
 //!
 //! Every ort session in `DoggoDash` is created by [`build_session`] (a unit test checks that no
 //! other file of this crate creates one). It always sets `AutoDevicePolicy::PreferCPU`: ort
@@ -6,6 +6,12 @@
 //! `NeuralNetwork` format, and RF-DETR does not compile in that format (memory
 //! `vision/ort-auto-device-policy`, `spikes/inference-bench/results.md`). `CoreML` is then
 //! registered explicitly, `MLProgram` on all compute units, with `error_on_failure`.
+//!
+//! CUDA (Linux, NVIDIA): only with the `cuda` cargo feature. That build does not link the
+//! ONNX Runtime pyke ships (its Linux GPU build is CUDA 13, which has no Pascal support) but
+//! loads a pinned CUDA 12 build at run time (`load-dynamic`, [`set_runtime_library`]); the CUDA
+//! and cuDNN libraries it needs are loaded from their directory by [`preload_cuda_libraries`]
+//! (`deploy/README.md`, Linux GPU).
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -40,6 +46,8 @@ pub enum LoadError {
     Session(String),
     #[error("CoreML: {0}")]
     Coreml(String),
+    #[error("CUDA: {0}")]
+    Cuda(String),
     #[error("model does not match the RF-DETR contract: {0}")]
     Contract(String),
 }
@@ -53,6 +61,42 @@ pub enum Ep {
     Coreml {
         cache_dir: Option<PathBuf>,
     },
+    /// CUDA on an NVIDIA GPU (`cuda` feature builds only, see [`cuda_supported`]).
+    Cuda(CudaOptions),
+}
+
+impl Ep {
+    /// The provider a session built for this EP runs on.
+    pub const fn active(&self) -> crate::detector::EpActive {
+        use crate::detector::EpActive;
+        match self {
+            Self::Cpu => EpActive::Cpu,
+            Self::Coreml { .. } => EpActive::Coreml,
+            Self::Cuda(_) => EpActive::Cuda,
+        }
+    }
+}
+
+/// Default cap of one session's CUDA memory arena, in MiB.
+pub const DEFAULT_CUDA_MEM_LIMIT_MB: u32 = 1024;
+
+/// How a CUDA session uses the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CudaOptions {
+    /// CUDA device ordinal (0 for the first GPU).
+    pub device_id: u32,
+    /// Cap of this session's device memory arena in MiB (ONNX Runtime's `gpu_mem_limit`; every
+    /// session has its own arena). cuDNN workspaces and the CUDA context come on top.
+    pub mem_limit_mb: u32,
+}
+
+impl Default for CudaOptions {
+    fn default() -> Self {
+        Self {
+            device_id: 0,
+            mem_limit_mb: DEFAULT_CUDA_MEM_LIMIT_MB,
+        }
+    }
 }
 
 /// Options shared by every session.
@@ -70,19 +114,56 @@ impl Default for SessionOptions {
     }
 }
 
+static RUNTIME_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
+
+/// Sets the ONNX Runtime shared library a `cuda` feature build loads (`libonnxruntime.so` of
+/// the pinned CUDA 12 build). Must be called before the first session; returns false when the
+/// library was already chosen. Builds without the feature link ONNX Runtime and ignore it.
+/// Unset, the library comes from `ORT_DYLIB_PATH`, else the loader's search path.
+pub fn set_runtime_library(path: PathBuf) -> bool {
+    RUNTIME_LIBRARY.set(path).is_ok()
+}
+
+/// The ONNX Runtime library a `cuda` feature build loads (see [`set_runtime_library`]).
+pub fn runtime_library() -> PathBuf {
+    RUNTIME_LIBRARY.get().cloned().unwrap_or_else(|| {
+        std::env::var_os("ORT_DYLIB_PATH")
+            .map_or_else(|| PathBuf::from("libonnxruntime.so"), PathBuf::from)
+    })
+}
+
 /// The process-wide ONNX Runtime environment. ort allows one per process and it must outlive
 /// every session, so it is created once here and never dropped.
 pub fn environment() -> Result<&'static Environment, LoadError> {
     static ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
     ENVIRONMENT
         .get_or_init(|| {
-            ort::init()
+            init_environment()?
                 .with_name("dd-vision")
                 .build()
                 .map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(|e| LoadError::Environment(e.clone()))
+}
+
+#[cfg(not(feature = "cuda"))]
+#[allow(clippy::unnecessary_wraps)] // the `cuda` variant can fail
+fn init_environment() -> Result<ort::environment::EnvironmentBuilder, String> {
+    Ok(ort::init())
+}
+
+/// Loads the ONNX Runtime library first, so a missing or wrong library is an error here and
+/// not a panic at the first ort call.
+#[cfg(feature = "cuda")]
+fn init_environment() -> Result<ort::environment::EnvironmentBuilder, String> {
+    let library = runtime_library();
+    ort::init_from(&library).map_err(|e| {
+        format!(
+            "loading the ONNX Runtime library {}: {e}",
+            library.display()
+        )
+    })
 }
 
 /// The session builder every session starts from: `PreferCPU` (never ort's default
@@ -104,27 +185,123 @@ fn session_builder(options: SessionOptions) -> Result<SessionBuilder, LoadError>
 }
 
 /// Builds a session for `model` on `ep`. The only function in `DoggoDash` that creates ort
-/// sessions. With [`Ep::Coreml`] any `CoreML` problem is an error (no silent CPU fallback): the
-/// caller decides what to fall back to.
+/// sessions. With [`Ep::Coreml`] or [`Ep::Cuda`] any problem of that provider is an error (no
+/// silent CPU fallback): the caller decides what to fall back to.
 pub fn build_session(model: &Path, ep: &Ep, options: SessionOptions) -> Result<Session, LoadError> {
     if !model.is_file() {
         return Err(LoadError::ModelMissing(model.to_owned()));
     }
     let mut builder = session_builder(options)?;
-    let coreml = match ep {
-        Ep::Cpu => false,
+    let wrap: fn(String) -> LoadError = match ep {
+        Ep::Cpu => LoadError::Session,
         Ep::Coreml { cache_dir } => {
             register_coreml(&mut builder, cache_dir.as_deref())?;
-            true
+            LoadError::Coreml
+        }
+        Ep::Cuda(cuda) => {
+            register_cuda(&mut builder, *cuda)?;
+            LoadError::Cuda
         }
     };
-    builder.commit_from_file(model).map_err(|e| {
-        if coreml {
-            LoadError::Coreml(e.to_string())
-        } else {
-            LoadError::Session(e.to_string())
+    builder
+        .commit_from_file(model)
+        .map_err(|e| wrap(e.to_string()))
+}
+
+/// The CUDA 12 and cuDNN 9 libraries [`preload_cuda_libraries`] loads, in dependency order.
+/// cuDNN loads its sub-libraries (`libcudnn_graph.so.9`, ...) from its own directory, cuFFT
+/// its JIT linker. Only these need to be found: ONNX Runtime's CUDA provider has no `RUNPATH`.
+pub const CUDA_LIBRARIES: &[&str] = &[
+    "libcudart.so.12",
+    "libcublasLt.so.12",
+    "libcublas.so.12",
+    "libcurand.so.10",
+    "libcufft.so.11",
+    "libcudnn.so.9",
+];
+
+/// Why [`preload_cuda_libraries`] failed; every later CUDA session reports it.
+#[cfg(feature = "cuda")]
+static CUDA_PRELOAD_ERROR: OnceLock<String> = OnceLock::new();
+
+/// Loads [`CUDA_LIBRARIES`] from `dir` (`<data_dir>/lib/cuda`), so the CUDA provider finds
+/// them without `LD_LIBRARY_PATH` (which would leak into every ffmpeg the daemon starts). Call
+/// before the first CUDA session; loading twice is harmless. A failure is remembered: CUDA
+/// sessions then fail with it instead of a less clear provider error.
+#[cfg(feature = "cuda")]
+pub fn preload_cuda_libraries(dir: &Path) -> Result<(), LoadError> {
+    for name in CUDA_LIBRARIES {
+        let path = dir.join(name);
+        if let Err(e) = ort::util::preload_dylib(&path) {
+            let error = format!(
+                "loading {}: {e} (install the CUDA libraries: deploy/README.md, Linux GPU)",
+                path.display()
+            );
+            let _ = CUDA_PRELOAD_ERROR.set(error.clone());
+            return Err(LoadError::Cuda(error));
         }
-    })
+    }
+    Ok(())
+}
+
+/// Without the `cuda` feature there is nothing to load CUDA into.
+#[cfg(not(feature = "cuda"))]
+pub fn preload_cuda_libraries(_dir: &Path) -> Result<(), LoadError> {
+    Err(LoadError::Cuda(
+        cuda_unsupported_reason().unwrap_or_default().to_owned(),
+    ))
+}
+
+/// Whether this build can use CUDA at all (the `cuda` cargo feature).
+pub const fn cuda_supported() -> bool {
+    cfg!(feature = "cuda")
+}
+
+/// Why CUDA cannot be used by this build (`None` for a `cuda` feature build).
+pub const fn cuda_unsupported_reason() -> Option<&'static str> {
+    if cuda_supported() {
+        None
+    } else {
+        Some("this dd-daemon was built without CUDA support (cargo feature `cuda`, Linux only)")
+    }
+}
+
+/// CUDA with a capped arena that grows only by what is requested, and the heuristic cuDNN
+/// convolution search (the default exhaustive one benchmarks every algorithm with large
+/// workspaces, too much for a 4 GB card).
+#[cfg(feature = "cuda")]
+fn register_cuda(builder: &mut SessionBuilder, cuda: CudaOptions) -> Result<(), LoadError> {
+    use ort::ep::cuda::ConvAlgorithmSearch;
+    use ort::ep::{ArenaExtendStrategy, CUDA, ExecutionProvider};
+
+    let device_id = i32::try_from(cuda.device_id)
+        .map_err(|_| LoadError::Cuda(format!("device id {} is too large", cuda.device_id)))?;
+    if let Some(error) = CUDA_PRELOAD_ERROR.get() {
+        return Err(LoadError::Cuda(error.clone()));
+    }
+    if !CUDA::is_available().unwrap_or(false) {
+        return Err(LoadError::Cuda(format!(
+            "the CUDA execution provider is not in the ONNX Runtime library {}",
+            runtime_library().display()
+        )));
+    }
+    CUDA::default()
+        .with_device_id(device_id)
+        .with_memory_limit(cuda.mem_limit_mb as usize * 1024 * 1024)
+        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+        .with_conv_algorithm_search(ConvAlgorithmSearch::Heuristic)
+        .with_conv_max_workspace(false)
+        .build()
+        .error_on_failure()
+        .register(builder)
+        .map_err(|e| LoadError::Cuda(e.to_string()))
+}
+
+#[cfg(not(feature = "cuda"))]
+fn register_cuda(_builder: &mut SessionBuilder, _cuda: CudaOptions) -> Result<(), LoadError> {
+    Err(LoadError::Cuda(
+        cuda_unsupported_reason().unwrap_or_default().to_owned(),
+    ))
 }
 
 /// Whether this build can use `CoreML` at all (macOS only).
@@ -357,6 +534,38 @@ mod tests {
             register_coreml(&mut builder, None),
             Err(LoadError::Coreml(_))
         ));
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn cuda_is_refused_without_the_feature() {
+        assert!(!cuda_supported());
+        assert!(cuda_unsupported_reason().is_some());
+        let mut builder = session_builder(SessionOptions::default()).unwrap();
+        let err = register_cuda(&mut builder, CudaOptions::default()).unwrap_err();
+        assert!(matches!(err, LoadError::Cuda(_)));
+        assert!(err.to_string().contains("without CUDA support"), "{err}");
+        assert!(matches!(
+            preload_cuda_libraries(Path::new("/nonexistent")),
+            Err(LoadError::Cuda(_))
+        ));
+    }
+
+    #[test]
+    fn ep_reports_the_provider_it_runs_on() {
+        use crate::detector::EpActive;
+        assert_eq!(Ep::Cpu.active(), EpActive::Cpu);
+        assert_eq!(Ep::Coreml { cache_dir: None }.active(), EpActive::Coreml);
+        assert_eq!(Ep::Cuda(CudaOptions::default()).active(), EpActive::Cuda);
+    }
+
+    #[test]
+    fn cuda_options_default_to_the_first_gpu_and_a_capped_arena() {
+        let c = CudaOptions::default();
+        assert_eq!(
+            (c.device_id, c.mem_limit_mb),
+            (0, DEFAULT_CUDA_MEM_LIMIT_MB)
+        );
     }
 
     /// Every ort session must come from `build_session` (`PreferCPU`). Scans this crate's

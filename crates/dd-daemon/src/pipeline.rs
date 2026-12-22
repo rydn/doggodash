@@ -14,7 +14,7 @@
 //! Phase 2b: each camera can have a second ingest, the main stream decoded to the
 //! [`dd_ingest::MAIN_CANVAS`], with its own mailbox, sampler control, generation and feed. It
 //! runs only while the sub ingest runs, Node has given a `mainInputUrl`, `tileFps` > 0 and the
-//! active execution provider is `CoreML` (or [`PipelineOptions::main_on_cpu`]). Its state shows
+//! active execution provider is accelerated, `CoreML` or CUDA (or [`PipelineOptions::main_on_cpu`]). Its state shows
 //! only in `health.main`; a main stream error never changes the camera's state. Its frames run
 //! tile passes and follow crops (see [`crate::smalldog`]) after the sub frames, all feeding the
 //! camera's one tracker; a busy-ratio governor sheds them before the sub stream suffers.
@@ -36,7 +36,7 @@ use dd_ingest::{
     ffmpeg_command, main_canvas_command,
 };
 use dd_vision::classes::ObjectClass;
-use dd_vision::detector::{Detection, Detector, EpActive, Rgb24Frame};
+use dd_vision::detector::{Detection, Detector, Rgb24Frame};
 use dd_vision::motion::{MotionBuckets, MotionDetector, MotionSpan};
 use dd_vision::track::{
     self, CameraTracker, Observation, SUB_MIN_VISIBLE_H, Source, TrackEvent, TrackState,
@@ -881,8 +881,9 @@ struct Worker {
     /// Whether main frames go first in the next [`Self::infer_one`].
     main_turn: bool,
     detect_errors: u64,
-    /// Whether the detector's active execution provider is `CoreML` (gates the main pass).
-    coreml: bool,
+    /// Whether the detector's active execution provider is accelerated, `CoreML` or CUDA (gates
+    /// the main pass).
+    accelerated: bool,
     /// The thread's busy ratio: sheds tile passes, then crops.
     governor: Governor,
     passes: Passes,
@@ -922,7 +923,7 @@ impl Worker {
             next_main: 0,
             main_turn: false,
             detect_errors: 0,
-            coreml: false,
+            accelerated: false,
             governor: Governor::new(),
             passes: Passes::new(),
             embed,
@@ -932,7 +933,7 @@ impl Worker {
     fn run(&mut self, runtime: ConfigUpdate, rx: &Receiver<Command>, wakeup: &Arc<Wakeup>) {
         if let Some(d) = &self.detector {
             let info = d.info();
-            self.coreml = info.ep.active == EpActive::Coreml;
+            self.accelerated = info.ep.active.is_accelerated();
             self.health.set_ep(ep_status(&info.ep));
         }
         self.apply_config(runtime);
@@ -965,10 +966,10 @@ impl Worker {
                 && d.poll_ep()
             {
                 let ep = ep_status(&d.info().ep);
-                tracing::info!(active = ?ep.active, coreml = ?ep.coreml, error = ?ep.error, "execution provider changed");
+                tracing::info!(active = ?ep.active, coreml = ?ep.coreml, cuda = ?ep.cuda, error = ?ep.error, "execution provider changed");
                 self.health.set_ep(ep);
             }
-            self.check_coreml();
+            self.check_accelerated();
             if Instant::now() >= next_publish {
                 let now = now_ms();
                 for cam in &mut self.cams {
@@ -983,15 +984,15 @@ impl Worker {
         }
     }
 
-    /// Re-gates every main ingest when the active execution provider changed (`CoreML` compiles
-    /// in the background and can also fall back to the CPU).
-    fn check_coreml(&mut self) {
-        let coreml = self
+    /// Re-gates every main ingest when the active execution provider changed (`CoreML` and CUDA
+    /// are built in the background and can also fall back to the CPU).
+    fn check_accelerated(&mut self) {
+        let accelerated = self
             .detector
             .as_ref()
-            .is_some_and(|d| d.info().ep.active == EpActive::Coreml);
-        if coreml != self.coreml {
-            self.coreml = coreml;
+            .is_some_and(|d| d.info().ep.active.is_accelerated());
+        if accelerated != self.accelerated {
+            self.accelerated = accelerated;
             for i in 0..self.cams.len() {
                 self.sync_main(i);
             }
@@ -1286,7 +1287,7 @@ impl Worker {
         if self.options.main_input.is_none() {
             return Some((MainState::Off, Some("no main input".to_owned())));
         }
-        if !self.coreml && !self.options.main_on_cpu {
+        if !self.accelerated && !self.options.main_on_cpu {
             return Some((MainState::CpuEp, None));
         }
         None

@@ -36,7 +36,7 @@ use dd_ingest::{
     PcmChunk, SupervisorTiming, audio_command,
 };
 
-use crate::health::{HealthState, percentile};
+use crate::health::{HealthState, model_ep, percentile};
 use crate::pipeline::Outbox;
 use crate::protocol::{
     AudioHealth, AudioModelInfo, AudioSettings, AudioState, AudioStateChange, BarkEnd,
@@ -91,6 +91,7 @@ pub fn audio_model_info(info: &TaggerInfo) -> AudioModelInfo {
         sha256: info.sha256.clone(),
         head_version: info.head.as_ref().map(|h| h.version),
         head_sha256: info.head.as_ref().map(|h| h.sha256.clone()),
+        ep: model_ep(info.ep, info.ep_error.clone()),
     }
 }
 
@@ -856,8 +857,10 @@ pub fn bark_end(s: EpisodeSummary, tagger: &str, head_version: Option<u32>) -> B
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::ActiveEp;
     use crate::protocol::KindThresholds;
     use dd_audio::model::HeadInfo;
+    use dd_vision::detector::EpActive;
     use uuid::Uuid;
 
     #[test]
@@ -983,8 +986,12 @@ mod tests {
                 version: 3,
                 sha256: "b".repeat(64),
             }),
+            ep: EpActive::Cpu,
+            ep_error: Some("CUDA: no device".into()),
         };
         let m = audio_model_info(&info);
+        assert_eq!(m.ep.active, ActiveEp::Cpu);
+        assert_eq!(m.ep.error.as_deref(), Some("CUDA: no device"));
         assert_eq!(m.name, "yamnet");
         assert_eq!(m.head_version, Some(3));
         assert_eq!(m.head_sha256, Some("b".repeat(64)));

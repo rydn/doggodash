@@ -26,6 +26,10 @@ tracing-subscriber.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
 
+[features]
+# CUDA execution provider (Linux/NVIDIA); see dd-vision's `cuda` feature.
+cuda = ["dd-vision/cuda"]
+
 [dev-dependencies]
 http-body-util.workspace = true
 tempfile.workspace = true

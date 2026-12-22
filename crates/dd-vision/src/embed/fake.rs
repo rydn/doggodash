@@ -134,6 +134,7 @@ impl Embedder for FakeEmbedder {
             sha256: FAKE_NAME.to_owned(),
             dim: EMBED_DIM,
             ep: EpActive::Cpu,
+            ep_error: None,
         }
     }
 }

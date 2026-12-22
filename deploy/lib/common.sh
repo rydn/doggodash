@@ -237,6 +237,92 @@ VLM_MODEL_SHA256="089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2
 # shellcheck disable=SC2034
 VLM_MMPROJ_SHA256="c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5"
 
+# The CUDA runtime of a dd-daemon built with the cuda feature (Linux, NVIDIA): the CUDA 12 build
+# of ONNX Runtime 1.31.0 (Microsoft's release; pyke's is CUDA 13, which has no Pascal GPUs) with
+# the CUDA 12.9 libraries and cuDNN 9.10.2.21 from NVIDIA's PyPI wheels (cuDNN 9.11+ has no
+# Pascal either), as pinned in tools/fetch-cuda/fetch.py (its tests check ORT_CUDA_VERSION and
+# CUDNN_VERSION agree) and models/MODELS.md. tools/fetch-cuda extracts the libraries into one
+# directory with a MANIFEST.sha256 of every file; the manifest's own sha256 is pinned here, so the
+# whole set is (the extraction is deterministic). CUDA_LIBS_REQUIRED are the files dd-daemon loads
+# (CUDA_LIBRARIES in crates/dd-vision/src/session.rs, plus ONNX Runtime and its providers).
+# shellcheck disable=SC2034
+ORT_CUDA_VERSION="1.31.0"
+# shellcheck disable=SC2034
+CUDNN_VERSION="9.10.2.21"
+CUDA_LIBS_MANIFEST_SHA256="c46a9b2274d8ae1efd84e8ec0296ee3e0d20e23f29cac1078f1a3a5247360050"
+CUDA_LIBS_REQUIRED="libonnxruntime.so.1.31.0 libonnxruntime_providers_shared.so libonnxruntime_providers_cuda.so libcudart.so.12 libcublasLt.so.12 libcublas.so.12 libcurand.so.10 libcufft.so.11 libcudnn.so.9"
+
+# check_cuda_libs <dir>: true when dir holds the pinned CUDA runtime: MANIFEST.sha256 has
+# CUDA_LIBS_MANIFEST_SHA256, names every CUDA_LIBS_REQUIRED file, and every file it lists exists
+# with its sha256 (a few GB are hashed: seconds). Prints why not on stderr.
+check_cuda_libs() {
+  local dir="$1" sha name line file
+  [ -f "$dir/MANIFEST.sha256" ] || {
+    log "no MANIFEST.sha256 in $dir"
+    return 1
+  }
+  [ "$(sha256_of "$dir/MANIFEST.sha256")" = "$CUDA_LIBS_MANIFEST_SHA256" ] || {
+    log "$dir/MANIFEST.sha256 is not the pinned one (CUDA_LIBS_MANIFEST_SHA256 $CUDA_LIBS_MANIFEST_SHA256)"
+    return 1
+  }
+  for name in $CUDA_LIBS_REQUIRED; do
+    grep -q "^[0-9a-f]\{64\}  $name\$" "$dir/MANIFEST.sha256" || {
+      log "MANIFEST.sha256 in $dir does not list $name"
+      return 1
+    }
+  done
+  while IFS= read -r line; do
+    sha="${line%%  *}" file="${line#*  }"
+    case "$file" in
+    "" | */* | .*) log "unexpected entry in $dir/MANIFEST.sha256: $file" && return 1 ;;
+    esac
+    if [ ! -f "$dir/$file" ] || [ -L "$dir/$file" ]; then
+      log "missing in $dir: $file"
+      return 1
+    fi
+    [ "$(sha256_of "$dir/$file")" = "$sha" ] || {
+      log "sha256 mismatch for $dir/$file"
+      return 1
+    }
+  done <"$dir/MANIFEST.sha256"
+}
+
+# install_cuda_libs <src dir> <dest dir>
+# Installs the CUDA runtime tools/fetch-cuda extracted (src) as dest (<data dir>/lib/cuda): only the
+# files its pinned manifest lists (plus the manifest, VERSION and the libonnxruntime.so links
+# dd-daemon opens), checked before and after the copy, staged next to dest and swapped in, so a
+# running daemon keeps the old files and a refused set changes nothing. A dest that already holds
+# the pinned set is left in place.
+install_cuda_libs() {
+  local src="$1" dest="$2" staged file
+  if [ -d "$dest" ] && check_cuda_libs "$dest" 2>/dev/null; then
+    log "up to date: $dest"
+    return 0
+  fi
+  [ -d "$src" ] || die "CUDA libraries not found at $src; run tools/fetch-cuda (deploy/README.md)"
+  check_cuda_libs "$src" || die "refusing to install the CUDA libraries from $src"
+  staged="$(dirname "$dest")/.$(basename "$dest").install.$$"
+  rm -rf "$staged"
+  mkdir -p "$staged"
+  (
+    trap 'rm -rf "$staged"' EXIT
+    while IFS= read -r file; do
+      install -m 644 "$src/${file#*  }" "$staged/${file#*  }" || die "cannot copy ${file#*  }"
+    done <"$src/MANIFEST.sha256"
+    install -m 644 "$src/MANIFEST.sha256" "$staged/MANIFEST.sha256"
+    [ ! -f "$src/VERSION" ] || install -m 644 "$src/VERSION" "$staged/VERSION"
+    ln -s "libonnxruntime.so.$ORT_CUDA_VERSION" "$staged/libonnxruntime.so.1"
+    ln -s libonnxruntime.so.1 "$staged/libonnxruntime.so"
+    check_cuda_libs "$staged" || die "the copied CUDA libraries do not verify"
+    chmod 755 "$staged"
+    rm -rf "$dest.old"
+    [ ! -e "$dest" ] || mv "$dest" "$dest.old"
+    mv "$staged" "$dest"
+    rm -rf "$dest.old"
+  ) || exit 1
+  log "installed $dest (ONNX Runtime $ORT_CUDA_VERSION CUDA 12, cuDNN $CUDNN_VERSION)"
+}
+
 # ldd_libraries <binary>: what ldd resolves each library the binary loads to, one per line: a path,
 # or "not found:<name>" (Linux). The kernel's vDSO has no file and is left out.
 ldd_libraries() {

@@ -25,6 +25,7 @@ use dd_vision::embed::{
     EMBED_DIM, EmbedError, Embedder, EmbedderInfo, FakeEmbedder, FakePose, decode_vector,
 };
 use dd_vision::fake::FakeDetector;
+use dd_vision::session::CudaOptions;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -96,6 +97,7 @@ fn health() -> HealthState {
         EpStatus {
             active: ActiveEp::Cpu,
             coreml: CoremlState::Off,
+            cuda: dd_daemon::protocol::CudaState::Off,
             error: None,
         },
         Uuid::now_v7(),
@@ -461,7 +463,7 @@ fn a_missing_or_invalid_model_reports_no_model_or_error() {
         path: dir.path().join("dinov2-s.onnx"),
         sha256: sha.clone(),
     });
-    let Err((state, reason)) = load_embedder(&missing, dir.path()) else {
+    let Err((state, reason)) = load_embedder(&missing, dir.path(), CudaOptions::default()) else {
         panic!("a missing model loads")
     };
     assert_eq!(state, EmbedState::NoModel);
@@ -473,14 +475,14 @@ fn a_missing_or_invalid_model_reports_no_model_or_error() {
         path: bad_file,
         sha256: sha,
     });
-    let Err((state, _)) = load_embedder(&mismatch, dir.path()) else {
+    let Err((state, _)) = load_embedder(&mismatch, dir.path(), CudaOptions::default()) else {
         panic!("a hash mismatch loads")
     };
     assert_eq!(state, EmbedState::Error);
 
     let mut invalid = config(EmbedderKind::Fake);
     invalid.crop_dir = "relative".into();
-    let Err((state, reason)) = load_embedder(&invalid, dir.path()) else {
+    let Err((state, reason)) = load_embedder(&invalid, dir.path(), CudaOptions::default()) else {
         panic!("an invalid block loads")
     };
     assert_eq!(state, EmbedState::Error);
@@ -491,7 +493,8 @@ fn a_missing_or_invalid_model_reports_no_model_or_error() {
         path: dir.path().join("head.json"),
         sha256: "1".repeat(64),
     });
-    let loaded = load_embedder(&head, dir.path()).expect("fake loads without its head");
+    let loaded = load_embedder(&head, dir.path(), CudaOptions::default())
+        .expect("fake loads without its head");
     assert!(loaded.head.is_none());
     assert!(loaded.head_error.is_some());
     let info = loaded.model_info();
@@ -518,7 +521,8 @@ fn a_missing_or_wrong_pose_model_leaves_embeddings_on() {
         path: dir.path().join("rtmpose-m-ap10k.onnx"),
         sha256: "0".repeat(64),
     });
-    let loaded = load_embedder(&missing, dir.path()).expect("the embedder loads");
+    let loaded =
+        load_embedder(&missing, dir.path(), CudaOptions::default()).expect("the embedder loads");
     assert!(loaded.pose.is_none());
     let (state, reason) = loaded.pose_status.clone().unwrap();
     assert_eq!(state, PoseState::NoModel);
@@ -531,7 +535,8 @@ fn a_missing_or_wrong_pose_model_leaves_embeddings_on() {
         path: bad_file,
         sha256: "0".repeat(64),
     });
-    let loaded = load_embedder(&wrong, dir.path()).expect("the embedder loads");
+    let loaded =
+        load_embedder(&wrong, dir.path(), CudaOptions::default()).expect("the embedder loads");
     assert!(loaded.pose.is_none());
     assert_eq!(
         loaded.pose_status.as_ref().unwrap().0,
@@ -545,7 +550,7 @@ fn a_missing_or_wrong_pose_model_leaves_embeddings_on() {
     assert_eq!(h.state, EmbedState::Ready);
     assert_eq!(h.pose.unwrap().state, PoseState::WrongModel);
 
-    let fake = load_embedder(&config(PoseKind::Fake), dir.path()).unwrap();
+    let fake = load_embedder(&config(PoseKind::Fake), dir.path(), CudaOptions::default()).unwrap();
     assert_eq!(fake.pose_status, Some((PoseState::Ready, None)));
     let info = fake.pose_model_info().unwrap();
     assert_eq!(info.name, "fake");
@@ -555,7 +560,7 @@ fn a_missing_or_wrong_pose_model_leaves_embeddings_on() {
     let mut none = config(PoseKind::Fake);
     none.pose = None;
     assert!(
-        load_embedder(&none, dir.path())
+        load_embedder(&none, dir.path(), CudaOptions::default())
             .unwrap()
             .pose_status
             .is_none()

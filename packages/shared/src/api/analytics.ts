@@ -24,6 +24,7 @@ import {
   countSchema,
   dbIdSchema,
   defineRoutes,
+  EXECUTION_PROVIDERS,
   fromText,
   msSchema,
   queryMsSchema,
@@ -570,11 +571,13 @@ export const analyticsStatusSchema = z.object({
       connectedSinceMs: msSchema,
     })
     .nullable(),
-  /** Execution provider: CPU first, CoreML swapped in once compiled. */
+  /** The detector's execution provider: CPU first, CoreML or CUDA swapped in once built. */
   ep: z
     .object({
-      active: z.enum(["coreml", "cpu", "none"]),
+      active: z.enum(EXECUTION_PROVIDERS),
       coreml: z.enum(["compiling", "ready", "failed", "off"]),
+      /** Absent from servers before CUDA support: off. */
+      cuda: z.enum(["building", "ready", "failed", "off"]).default("off"),
       error: z.string().nullable(),
     })
     .nullable(),

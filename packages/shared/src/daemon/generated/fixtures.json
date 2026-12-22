@@ -3,6 +3,10 @@
     {
       "body": {
         "audioModel": {
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
           "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
           "headVersion": 2,
           "name": "yamnet",
@@ -40,6 +44,7 @@
         "ep": {
           "active": "cpu",
           "coreml": "compiling",
+          "cuda": "off",
           "error": null
         },
         "model": {
@@ -58,7 +63,7 @@
           "name": "rtmpose-m-ap10k",
           "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
         },
-        "protocolVersion": 5,
+        "protocolVersion": 6,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000064",
@@ -281,12 +286,20 @@
           "cropWriteErrors": 0,
           "dropped": 2,
           "embedded": 120,
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
           "inferMs": [
             41.5,
             39.25,
             44.0
           ],
           "pose": {
+            "ep": {
+              "active": "cpu",
+              "error": "CUDA: no CUDA-capable device is detected"
+            },
             "errors": 1,
             "inferMs": [
               18.5,
@@ -302,6 +315,7 @@
         "ep": {
           "active": "none",
           "coreml": "failed",
+          "cuda": "off",
           "error": "model hash mismatch"
         },
         "rssBytes": 250000000,
@@ -538,6 +552,10 @@
     {
       "body": {
         "audioModel": {
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
           "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
           "headVersion": 2,
           "name": "yamnet",
@@ -567,6 +585,7 @@
         "ep": {
           "active": "cpu",
           "coreml": "compiling",
+          "cuda": "off",
           "error": null
         },
         "model": {
@@ -585,7 +604,7 @@
           "name": "rtmpose-m-ap10k",
           "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
         },
-        "protocolVersion": 5,
+        "protocolVersion": 6,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-00000000006f",
@@ -595,6 +614,10 @@
     {
       "body": {
         "audioModel": {
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
           "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
           "headVersion": 2,
           "name": "yamnet",
@@ -629,6 +652,7 @@
         "ep": {
           "active": "cpu",
           "coreml": "compiling",
+          "cuda": "off",
           "error": null
         },
         "model": {
@@ -647,7 +671,7 @@
           "name": "rtmpose-m-ap10k",
           "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
         },
-        "protocolVersion": 5,
+        "protocolVersion": 6,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000070",
@@ -747,6 +771,7 @@
         "ep": {
           "active": "none",
           "coreml": "failed",
+          "cuda": "off",
           "error": "model hash mismatch"
         },
         "rssBytes": 250000000,
@@ -856,8 +881,16 @@
           "cropWriteErrors": 3,
           "dropped": 0,
           "embedded": 0,
+          "ep": {
+            "active": "cpu",
+            "error": null
+          },
           "inferMs": [],
           "pose": {
+            "ep": {
+              "active": "cpu",
+              "error": null
+            },
             "errors": 0,
             "inferMs": [],
             "reason": "pose model hash mismatch",
@@ -870,6 +903,7 @@
         "ep": {
           "active": "none",
           "coreml": "failed",
+          "cuda": "off",
           "error": "model hash mismatch"
         },
         "rssBytes": 250000000,
@@ -968,6 +1002,10 @@
     {
       "body": {
         "audioModel": {
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
           "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
           "headVersion": 2,
           "name": "yamnet",
@@ -994,6 +1032,7 @@
         "ep": {
           "active": "cpu",
           "coreml": "compiling",
+          "cuda": "off",
           "error": null
         },
         "model": {
@@ -1005,12 +1044,221 @@
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
         },
         "poseModel": null,
-        "protocolVersion": 5,
+        "protocolVersion": 6,
         "type": "hello"
       },
       "id": "01930000-0000-7000-8000-000000000077",
       "seq": null,
       "tsMs": 1764000000019
+    },
+    {
+      "body": {
+        "cameras": [
+          {
+            "audio": {
+              "chunksDropped": 1,
+              "chunksIn": 900,
+              "floorDbfs": -58.0,
+              "inferMsP50": 9.5,
+              "inferMsP95": 14.25,
+              "lastChunkMs": 1764000000000,
+              "levelDbfsP50": -52.5,
+              "openEpisode": "01930000-0000-7000-8000-000000000009",
+              "restarts": 0,
+              "state": "listening",
+              "windows": 1800,
+              "windowsGated": 1500
+            },
+            "cameraId": "garden",
+            "decodeRestarts": 1,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 3,
+            "inferMsP50": 16.5,
+            "inferMsP95": 32.25,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 2.5,
+              "fpsIn": 5.0,
+              "inferPerS": 6.5,
+              "reason": null,
+              "staleFrames": 1,
+              "state": "analysing",
+              "staticMasked": 1,
+              "tilePassesPerS": 1.0,
+              "tilePassesSkipped": 2
+            },
+            "state": "analysing"
+          },
+          {
+            "audio": null,
+            "cameraId": "porch",
+            "decodeRestarts": 4,
+            "fpsIn": 0.0,
+            "fpsInferred": 0.0,
+            "framesDropped": 0,
+            "inferMsP50": null,
+            "inferMsP95": null,
+            "lastFrameMs": null,
+            "main": null,
+            "state": "stream_error"
+          },
+          {
+            "audio": {
+              "chunksDropped": 0,
+              "chunksIn": 0,
+              "floorDbfs": null,
+              "inferMsP50": null,
+              "inferMsP95": null,
+              "lastChunkMs": null,
+              "levelDbfsP50": null,
+              "openEpisode": null,
+              "restarts": 0,
+              "state": "no_model",
+              "windows": 0,
+              "windowsGated": 0
+            },
+            "cameraId": "drive",
+            "decodeRestarts": 0,
+            "fpsIn": 10.0,
+            "fpsInferred": 5.0,
+            "framesDropped": 0,
+            "inferMsP50": 35.0,
+            "inferMsP95": 41.5,
+            "lastFrameMs": 1764000000000,
+            "main": {
+              "cropsPerS": 0.0,
+              "fpsIn": 0.0,
+              "inferPerS": 0.0,
+              "reason": "recorder not on main",
+              "staleFrames": 0,
+              "state": "gated",
+              "staticMasked": 0,
+              "tilePassesPerS": 0.0,
+              "tilePassesSkipped": 0
+            },
+            "state": "analysing"
+          }
+        ],
+        "embed": {
+          "behaviourDropped": 5,
+          "behaviourQueued": 2,
+          "cropWriteErrors": 0,
+          "dropped": 2,
+          "embedded": 120,
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
+          "inferMs": [
+            41.5,
+            39.25,
+            44.0
+          ],
+          "pose": {
+            "ep": {
+              "active": "cpu",
+              "error": "CUDA: no CUDA-capable device is detected"
+            },
+            "errors": 1,
+            "inferMs": [
+              18.5,
+              21.25
+            ],
+            "reason": null,
+            "state": "ready"
+          },
+          "queued": 1,
+          "reason": null,
+          "state": "ready"
+        },
+        "ep": {
+          "active": "cuda",
+          "coreml": "off",
+          "cuda": "ready",
+          "error": null
+        },
+        "rssBytes": 250000000,
+        "spool": {
+          "bytes": 4096,
+          "droppedUpdates": 0,
+          "oldestMs": 1764000000000
+        },
+        "type": "health"
+      },
+      "id": "01930000-0000-7000-8000-000000000078",
+      "seq": null,
+      "tsMs": 1764000000020
+    },
+    {
+      "body": {
+        "audioModel": {
+          "ep": {
+            "active": "cuda",
+            "error": null
+          },
+          "headSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "headVersion": 2,
+          "name": "yamnet",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "behaviourHead": {
+          "classes": [
+            "eating",
+            "digging",
+            "toileting",
+            "other"
+          ],
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "stepHz": 2.0,
+          "version": 1,
+          "windowSteps": 6
+        },
+        "bootId": "01930000-0000-7000-8000-000000000002",
+        "cameras": [
+          {
+            "cameraId": "garden",
+            "state": "starting"
+          }
+        ],
+        "daemonVersion": "0.1.0",
+        "embedModel": {
+          "dim": 384,
+          "name": "dinov2-s",
+          "postureHead": {
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+            "version": 1
+          },
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        "ep": {
+          "active": "cpu",
+          "coreml": "off",
+          "cuda": "failed",
+          "error": "this dd-daemon was built without CUDA support"
+        },
+        "model": {
+          "input": {
+            "height": 384,
+            "width": 384
+          },
+          "name": "rfdetr-n",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "poseModel": {
+          "input": {
+            "height": 256,
+            "width": 256
+          },
+          "name": "rtmpose-m-ap10k",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        "protocolVersion": 6,
+        "type": "hello"
+      },
+      "id": "01930000-0000-7000-8000-000000000079",
+      "seq": null,
+      "tsMs": 1764000000021
     }
   ],
   "node": [
@@ -1576,5 +1824,5 @@
       ]
     }
   ],
-  "protocolVersion": 5
+  "protocolVersion": 6
 }

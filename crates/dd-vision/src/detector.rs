@@ -168,7 +168,10 @@ pub enum EpPreference {
     Auto,
     /// `CoreML`; still falls back to CPU (and reports the error) when it fails.
     Coreml,
-    /// CPU only; `CoreML` is never built.
+    /// CUDA (`cuda` feature builds on Linux/NVIDIA); the CPU serves until the CUDA session is
+    /// built and keeps serving (with the error reported) when it fails.
+    Cuda,
+    /// CPU only; no accelerated session is ever built.
     Cpu,
 }
 
@@ -177,9 +180,18 @@ pub enum EpPreference {
 #[serde(rename_all = "lowercase")]
 pub enum EpActive {
     Coreml,
+    Cuda,
     Cpu,
     /// No detector (model missing or invalid).
     None,
+}
+
+impl EpActive {
+    /// A GPU or neural-engine provider (`CoreML` or CUDA), which can afford the main-stream
+    /// pass.
+    pub const fn is_accelerated(self) -> bool {
+        matches!(self, Self::Coreml | Self::Cuda)
+    }
 }
 
 /// Where the `CoreML` session is.
@@ -196,17 +208,35 @@ pub enum CoremlState {
     Off,
 }
 
+/// Where the CUDA session is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CudaState {
+    /// Being built (and warmed up) on a background thread; the CPU session serves meanwhile.
+    Building,
+    /// Built and swapped in.
+    Ready,
+    /// Failed to build or to run, or this build has no CUDA; the CPU session stays (see
+    /// `EpStatus::error`).
+    Failed,
+    /// Not requested (`ep` is not `cuda`).
+    Off,
+}
+
 /// Execution provider status, reported in `hello` and `health`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EpStatus {
     pub active: EpActive,
     pub coreml: CoremlState,
-    /// Why `CoreML` failed (or why there is no detector).
+    pub cuda: CudaState,
+    /// Why `CoreML` or CUDA failed (or why there is no detector).
     pub error: Option<String>,
     /// Wall time from the start of the `CoreML` build to the session being ready to swap in
     /// (session creation plus one warm-up inference), once known.
     pub coreml_start_ms: Option<u64>,
+    /// The same for the CUDA session.
+    pub cuda_start_ms: Option<u64>,
 }
 
 impl EpStatus {
@@ -214,8 +244,10 @@ impl EpStatus {
         Self {
             active: EpActive::Cpu,
             coreml: CoremlState::Off,
+            cuda: CudaState::Off,
             error: None,
             coreml_start_ms: None,
+            cuda_start_ms: None,
         }
     }
 
@@ -224,8 +256,10 @@ impl EpStatus {
         Self {
             active: EpActive::None,
             coreml: CoremlState::Off,
+            cuda: CudaState::Off,
             error: Some(error.into()),
             coreml_start_ms: None,
+            cuda_start_ms: None,
         }
     }
 }
@@ -272,7 +306,7 @@ pub trait Detector: Send {
 
     fn info(&self) -> DetectorInfo;
 
-    /// Applies a pending execution provider change (the `CoreML` hot-swap) without waiting for
+    /// Applies a pending execution provider change (the `CoreML` or CUDA hot-swap) without waiting for
     /// a frame, so health is current while every camera is paused. `detect` does the same at
     /// each frame boundary. Returns true when the info changed.
     fn poll_ep(&mut self) -> bool {
@@ -377,7 +411,14 @@ mod tests {
         let status = EpStatus::cpu_only();
         assert_eq!(
             serde_json::to_string(&status).unwrap(),
-            r#"{"active":"cpu","coreml":"off","error":null,"coremlStartMs":null}"#
+            r#"{"active":"cpu","coreml":"off","cuda":"off","error":null,"coremlStartMs":null,"cudaStartMs":null}"#
         );
+        assert_eq!(
+            serde_json::from_str::<EpPreference>("\"cuda\"").unwrap(),
+            EpPreference::Cuda
+        );
+        assert_eq!(serde_json::to_string(&EpActive::Cuda).unwrap(), "\"cuda\"");
+        assert!(EpActive::Cuda.is_accelerated() && EpActive::Coreml.is_accelerated());
+        assert!(!EpActive::Cpu.is_accelerated() && !EpActive::None.is_accelerated());
     }
 }

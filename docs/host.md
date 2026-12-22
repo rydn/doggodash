@@ -151,7 +151,8 @@ Footage is not backed up (14-day rolling window, too large). Everything else is.
 ## Linux host (systemd)
 
 The same services run on a Linux machine (tested target: Ubuntu 26.04 on x86_64, 8 threads,
-14 GB RAM, an NVIDIA GPU with 4 GB and the proprietary driver; no CUDA toolkit needed) as systemd
+14 GB RAM, an NVIDIA GPU with 4 GB and the proprietary driver; no CUDA toolkit needed, the
+CUDA runtime for the vision daemon is installed per user) as systemd
 **user** units of a service user. Install steps are in `deploy/README.md` (Linux); this is the
 host side. Fill in the blanks as you go, placeholders only in anything committed.
 
@@ -182,10 +183,21 @@ host side. Fill in the blanks as you go, placeholders only in anything committed
 - [ ] **GPU for captions**: `vulkaninfo --summary` lists the NVIDIA GPU (the driver's Vulkan
       ICD); llama.cpp's Vulkan build offloads `vlm.gpu_layers` to it. The 2B caption model and
       its projector fit in 4 GB. Without a GPU it runs on the CPU, slower.
-- [ ] **Vision daemon on the CPU**: there is no CoreML on Linux, so RF-DETR runs on the CPU
-      execution provider (the health page shows `CPU`), and the small-dog main stream pass stays
-      off. The CPU figures above are from an Apple M4 Pro: measure here with both cameras (the
-      health page's inference p95 and dropped frames) and note it: _fill in_.
+- [ ] **Vision daemon on the GPU (CUDA)**: there is no CoreML on Linux; with an NVIDIA GPU
+      install the CUDA runtime (`deploy/README.md`, NVIDIA GPU) and set
+      `analytics.execution_provider: cuda` and `embed_ep: cuda`. The health page then shows
+      `CUDA` for the detector, `on CUDA` for the embedder, pose model and audio tagger, and the
+      small-dog main stream pass runs. Needs the proprietary driver only (580+; no toolkit).
+      Pascal cards (GTX 10xx) work with the pinned CUDA 12 / cuDNN 9.10 stack, not with CUDA 13.
+      Measured on a GTX 1050 Ti (4 GB) and a 4-core / 8-thread laptop CPU, ms per inference,
+      CPU vs CUDA: RF-DETR N 430 vs 37, DINOv2-S 155 vs 14, RTMPose-m 61 vs 8, YAMNet 2.7 vs 1.1
+      (outputs within 1e-4). Two cameras with the small-dog pass: dd-daemon about 0.7 of a core
+      (3.3 cores on the CPU execution provider, without the small-dog pass), each 2K main stream
+      decoder 0.33 of a core in software and 0.17 with `main_hwaccel: cuda` (NVDEC), each sub
+      stream decoder 0.04; about 0.65 GB of VRAM (1.1 GB with NVDEC). Measure here: _fill in_.
+- [ ] **Vision daemon on the CPU** (no NVIDIA GPU): RF-DETR runs on the CPU execution provider
+      (the health page shows `CPU`), and the small-dog main stream pass stays off. Measure with
+      both cameras (the health page's inference p95 and dropped frames) and note it: _fill in_.
 - [ ] **Remote access**: `tailscale status` shows the host; key expiry disabled for it in the
       admin console. `tailscale serve --bg --https=443 http://127.0.0.1:8080` gives the app
       HTTPS on `https://<host>.<tailnet>.ts.net` (add that to `http.public_origins`, and set

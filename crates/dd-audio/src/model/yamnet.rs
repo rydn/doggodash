@@ -2,12 +2,15 @@
 //!
 //! Contract (`models/MODELS.md`): input `patches` f32 `[N, 96, 64]` (log-mel from
 //! [`crate::dsp`]), outputs `scores` `[N, 521]` (sigmoid) and `embeddings` `[N, 1024]`.
-//! The session comes from `dd_vision::session::build_session` (CPU EP, `PreferCPU`, graph
-//! optimisation level 3): ort allows one environment per process and `dd-vision` owns it.
+//! The session comes from `dd_vision::session::build_session` (CPU EP unless `ep` says CUDA,
+//! `PreferCPU`, graph optimisation level 3): ort allows one environment per process and
+//! `dd-vision` owns it. A CUDA session that fails to build or to run one warm-up batch is
+//! replaced by a CPU one, with the reason in [`TaggerInfo::ep_error`].
 //! The model sha256 is checked before the session is built.
 
 use std::path::PathBuf;
 
+use dd_vision::detector::EpActive;
 use dd_vision::session::{Ep, SessionOptions, build_session, verify_model};
 use ort::session::Session;
 use ort::value::TensorRef;
@@ -33,6 +36,8 @@ pub struct YamnetConfig {
     pub head: Option<HeadConfig>,
     /// ONNX Runtime intra-op threads (design: 1).
     pub intra_threads: usize,
+    /// [`Ep::Cpu`], or [`Ep::Cuda`] (falls back to the CPU, with the reason reported).
+    pub ep: Ep,
 }
 
 /// `YAMNet` (and optionally the bark head) over one CPU session.
@@ -49,15 +54,26 @@ impl YamnetTagger {
         let classes = ClassMap::yamnet()?;
         let sha256 = verify_model(&config.path, Some(&config.sha256))
             .map_err(|e| TagError::Model(e.to_string()))?;
-        let session = build_session(
-            &config.path,
-            &Ep::Cpu,
-            SessionOptions {
-                intra_threads: config.intra_threads,
+        let options = SessionOptions {
+            intra_threads: config.intra_threads,
+        };
+        let (session, ep_error) = match &config.ep {
+            Ep::Cpu => (build_session(&config.path, &Ep::Cpu, options), None),
+            accel => match build_and_warm_up(&config.path, accel, options) {
+                Ok(session) => (Ok(session), None),
+                Err(e) => {
+                    tracing::warn!(error = %e, "YAMNet accelerated session failed; using the CPU");
+                    (build_session(&config.path, &Ep::Cpu, options), Some(e))
+                }
             },
-        )
-        .map_err(|e| TagError::Model(e.to_string()))?;
+        };
+        let session = session.map_err(|e| TagError::Model(e.to_string()))?;
         check_contract(&session)?;
+        let ep = if ep_error.is_some() {
+            EpActive::Cpu
+        } else {
+            config.ep.active()
+        };
         let head = config
             .head
             .as_ref()
@@ -67,6 +83,8 @@ impl YamnetTagger {
             name: "yamnet".to_owned(),
             sha256,
             head: head.as_ref().map(|h| h.info().clone()),
+            ep,
+            ep_error,
         };
         Ok(Self {
             session,
@@ -130,6 +148,23 @@ impl YamnetTagger {
         }
         Ok(())
     }
+}
+
+/// A session on `ep` that passed the contract check and one silent batch.
+fn build_and_warm_up(
+    path: &std::path::Path,
+    ep: &Ep,
+    options: SessionOptions,
+) -> Result<Session, String> {
+    let mut session = build_session(path, ep, options).map_err(|e| e.to_string())?;
+    check_contract(&session).map_err(|e| e.to_string())?;
+    let silent = vec![0f32; PATCH_LEN];
+    let tensor = TensorRef::from_array_view(([1, PATCH_FRAMES, MEL_BANDS], &silent[..]))
+        .map_err(|e| e.to_string())?;
+    session
+        .run(ort::inputs![INPUT_PATCHES => tensor])
+        .map_err(|e| format!("warm-up: {e}"))?;
+    Ok(session)
 }
 
 /// Checks the input `patches [N,96,64]` and the outputs `scores [N,521]` and

@@ -64,7 +64,10 @@ analytics:
   # sha256 of the model file (models/MODELS.md); the daemon refuses a file with another hash.
   # Quote it: YAML reads an all-digit hash as a number.
   model_sha256: "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633fb9fc1dd81db1334"
-  execution_provider: auto # auto (CPU, then CoreML once compiled; CPU only off macOS), coreml or cpu
+  # auto (CPU, then CoreML once compiled; CPU only off macOS), coreml, cuda (CPU, then CUDA once
+  # built: Linux with an NVIDIA GPU, deploy/linux/install.sh --cuda; the audio tagger runs on CUDA
+  # too) or cpu. A failed CoreML or CUDA session shows on the health page while the CPU runs.
+  execution_provider: auto
   hwaccel: none # none (software decode), videotoolbox (macOS) or cuda (NVDEC on Linux)
   # Frames analysed per second, normally and while a dog is tracked: 2, 2.5, 5 or 10.
   idle_fps: 5
@@ -73,7 +76,7 @@ analytics:
   # session, never an extra one; only after the recorder has recorded the main stream for 30 s)
   # and looks at it in 2x2 tiles tile_fps times a second (0, 0.5, 1 or 2; 0 turns it off),
   # then follows a small dog with crop_fps crops a second (2, 2.5 or 5). Cameras can override
-  # both in their detection settings. It runs only on CoreML unless main_on_cpu is true.
+  # both in their detection settings. It runs only on CoreML or CUDA unless main_on_cpu is true.
   tile_fps: 1
   crop_fps: 5
   # none (software decode), videotoolbox (macOS) or cuda (NVDEC: Linux, NVIDIA GPU, an ffmpeg
@@ -100,10 +103,19 @@ analytics:
   # embed_model: ~/Library/Application Support/DoggoDash/models/dinov2-s.onnx # default: <data_dir>/models/dinov2-s.onnx
   # sha256 of the embedding model (models/MODELS.md). Quote it.
   embed_model_sha256: "94cdb0269ffe47a00758ce59b8f1b2bf59116f0aa64fedbbac1ded6e497b48b8"
-  embed_ep: cpu # cpu, or auto (CoreML where available)
+  embed_ep: cpu # cpu, auto (CoreML where available) or cuda (with the pose model; see cuda below)
   # An optional posture head trained with tools/posture-head; set both or neither.
   posture_head: null
   posture_head_sha256: null
+  # The CUDA runtime of a dd-daemon built with the cuda feature (Linux, NVIDIA): the pinned CUDA 12
+  # ONNX Runtime and CUDA/cuDNN libraries that tools/fetch-cuda fetches and
+  # deploy/linux/install.sh --cuda-libs installs. Other builds ignore it.
+  # cuda:
+  #   lib_dir: /srv/doggodash/data/lib/cuda # default: <data_dir>/lib/cuda
+  #   device_id: 0
+  #   # Arena cap of each CUDA session in MiB (detector, embedder, pose, audio: one each); all four
+  #   # with two cameras and the small-dog pass used about 0.65 GB on a 4 GB card.
+  #   mem_limit_mb: 1024
 # Auto captions (phase 6): a local vision-language model run by llama.cpp's llama-server, which
 # the server starts on 127.0.0.1 only (a free port, a new key per start, --offline) when there is
 # a job and stops after the idle time in Settings. Off until turned on in Settings; captions are

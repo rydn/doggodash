@@ -338,7 +338,7 @@ describe("analytics supervision", () => {
 
   it("reports a daemon without a usable model as an error", async () => {
     const h = await harness({
-      daemon: { ep: { active: "none", coreml: "off", error: "model hash mismatch" } },
+      daemon: { ep: { active: "none", coreml: "off", cuda: "off", error: "model hash mismatch" } },
     });
     await h.analytics.start();
     await waitFor(() => h.analytics.analyticsStatus().state === "error", 3000, "error");
@@ -752,6 +752,7 @@ describe("analytics audio", () => {
         sha256: h.services.config.analytics.audio_model_sha256,
       },
       head: null,
+      ep: "cpu",
     });
 
     const t0 = Date.now();
@@ -805,7 +806,12 @@ describe("analytics audio", () => {
     });
     await running(h);
     const status0 = analyticsStatusSchema.parse(h.analytics.analyticsStatus());
-    expect(status0.audioModel).toEqual({ name: "yamnet", sha256: "c".repeat(64), headVersion: 2 });
+    expect(status0.audioModel).toEqual({
+      name: "yamnet",
+      sha256: "c".repeat(64),
+      headVersion: 2,
+      ep: { active: "cpu", error: null },
+    });
 
     const now = Date.now();
     const ep = randomUUID();
@@ -956,6 +962,7 @@ describe("analytics embeddings", () => {
       state: "ready",
       reason: null,
       model: "fake",
+      ep: { active: "cpu", error: null },
       postureHead: false,
       inferP50Ms: 20,
       inferP95Ms: 40,

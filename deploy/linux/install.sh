@@ -37,6 +37,13 @@
 #   --vlm-mmproj FILE       its projector for <data dir>/models/vlm/
 #                           qwen3-vl-2b-instruct-mmproj-f16.gguf; sha256 VLM_MMPROJ_SHA256
 #                           (default: <repo>/models/vlm/mmproj-Qwen3VL-2B-Instruct-F16.gguf)
+#   --cuda                  build dd-daemon with the cuda feature (NVIDIA GPU: detector, embedder,
+#                           pose model and audio tagger on CUDA) and install the pinned CUDA
+#                           runtime into <data dir>/lib/cuda; on by itself when the server config
+#                           has execution_provider: cuda or embed_ep: cuda
+#   --cuda-libs DIR         the CUDA runtime tools/fetch-cuda extracted (implies --cuda; its
+#                           MANIFEST.sha256 must be CUDA_LIBS_MANIFEST_SHA256; default:
+#                           <repo>/models/cuda/lib, not needed when <data dir>/lib/cuda is current)
 #   --go2rtc-archive FILE   go2rtc_linux_amd64.tar.gz to install instead of downloading it
 #                           (deploy/install-go2rtc.sh checks its sha256 either way)
 #   --skip-build            install the existing build (including target/release/dd-daemon)
@@ -85,6 +92,9 @@ vlm_model_required=0
 vlm_mmproj="$REPO/models/vlm/mmproj-Qwen3VL-2B-Instruct-F16.gguf"
 vlm_mmproj_required=0
 go2rtc_archive=""
+with_cuda=0
+cuda_libs="$REPO/models/cuda/lib"
+cuda_libs_given=0
 skip_build=0
 with_ntfy=0
 ntfy_bin=""
@@ -94,7 +104,7 @@ ntfy_token_file=""
 gemini_key_file=""
 render_only=""
 
-usage() { sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,61p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -113,6 +123,8 @@ while [ $# -gt 0 ]; do
   --vlm-model) need_arg "$1" $# && vlm_model="$2" && vlm_model_required=1 && shift 2 ;;
   --vlm-mmproj) need_arg "$1" $# && vlm_mmproj="$2" && vlm_mmproj_required=1 && shift 2 ;;
   --go2rtc-archive) need_arg "$1" $# && go2rtc_archive="$2" && shift 2 ;;
+  --cuda) with_cuda=1 && shift ;;
+  --cuda-libs) need_arg "$1" $# && cuda_libs="$2" && cuda_libs_given=1 && with_cuda=1 && shift 2 ;;
   --skip-build) skip_build=1 && shift ;;
   --ntfy) with_ntfy=1 && shift ;;
   --ntfy-bin) need_arg "$1" $# && ntfy_bin="$2" && shift 2 ;;
@@ -148,6 +160,8 @@ pose_model="$(abs_path "$pose_model")"
 vlm_server="$(abs_path "$vlm_server")"
 vlm_model="$(abs_path "$vlm_model")"
 vlm_mmproj="$(abs_path "$vlm_mmproj")"
+cuda_libs="$(abs_path "$cuda_libs")"
+check_path_chars "cuda libs" "$cuda_libs"
 for pair in "data dir=$data_dir" "server config=$server_config" "cameras file=$cameras" \
   "model=$model" "audio model=$audio_model" "embed model=$embed_model" "pose model=$pose_model" \
   "vlm server=$vlm_server" "vlm model=$vlm_model" "vlm mmproj=$vlm_mmproj" "repo=$REPO"; do
@@ -183,6 +197,8 @@ pose_model_dest="$data_dir/models/rtmpose-m-ap10k.onnx"
 vlm_server_dest="$data_dir/bin/llama-server"
 vlm_model_dest="$data_dir/models/vlm/qwen3-vl-2b-instruct-q4_k_m.gguf"
 vlm_mmproj_dest="$data_dir/models/vlm/qwen3-vl-2b-instruct-mmproj-f16.gguf"
+# analytics.cuda.lib_dir by default (packages/shared serverConfig).
+cuda_libs_dest="$data_dir/lib/cuda"
 # cargo resolves a relative CARGO_TARGET_DIR against the directory it runs in (the repo).
 daemon_build="$(cd "$REPO" && abs_path "${CARGO_TARGET_DIR:-target}")/release/dd-daemon"
 
@@ -306,6 +322,23 @@ vlm_model="$(optional_model_source "$vlm_model" "$vlm_model_dest" "$VLM_MODEL_SH
   "$vlm_model_required" "$vlm_missing")" || exit 1
 vlm_mmproj="$(optional_model_source "$vlm_mmproj" "$vlm_mmproj_dest" "$VLM_MMPROJ_SHA256" \
   "$vlm_mmproj_required" "$vlm_missing")" || exit 1
+# CUDA: a config that asks for it gets a cuda build, so a plain re-run never drops the GPU.
+if grep -Eq '^[[:space:]]+(execution_provider|embed_ep):[[:space:]]*"?cuda"?([[:space:]]|#|$)' "$server_config"; then
+  [ "$with_cuda" -eq 1 ] || log "the server config asks for CUDA: building dd-daemon with --features cuda"
+  with_cuda=1
+elif [ "$with_cuda" -eq 1 ]; then
+  log "note: CUDA is installed but not used until the server config sets, under analytics:"
+  log "      execution_provider: cuda and embed_ep: cuda (deploy/README.md, Linux GPU)"
+fi
+if [ "$with_cuda" -eq 1 ]; then
+  if [ "$cuda_libs_given" -eq 0 ] && [ -d "$cuda_libs_dest" ] && check_cuda_libs "$cuda_libs_dest" 2>/dev/null; then
+    cuda_libs=""
+  else
+    [ -d "$cuda_libs" ] || die "CUDA libraries not found at $cuda_libs; run tools/fetch-cuda or pass --cuda-libs (deploy/README.md)"
+    check_cuda_libs "$cuda_libs" || die "refusing the CUDA libraries in $cuda_libs"
+  fi
+  command -v nvidia-smi >/dev/null || log "warning: nvidia-smi not found; is the NVIDIA driver installed?"
+fi
 if [ "$with_ntfy" -eq 1 ] && systemctl is-enabled --quiet ntfy.service 2>/dev/null; then
   log "warning: the apt ntfy.service (system) is enabled too; this install runs its own"
   log "         $NTFY_UNIT on 127.0.0.1:$ntfy_port. Disable the other: sudo systemctl disable --now ntfy"
@@ -321,7 +354,11 @@ if [ "$skip_build" -eq 0 ]; then
     pnpm install --frozen-lockfile
     pnpm --filter ./apps/web run build
     pnpm --filter ./apps/server run build
-    cargo build --release --locked -p dd-daemon
+    if [ "$with_cuda" -eq 1 ]; then
+      cargo build --release --locked -p dd-daemon --features cuda
+    else
+      cargo build --release --locked -p dd-daemon
+    fi
   )
 fi
 [ -f "$REPO/apps/server/dist/main.js" ] || die "apps/server/dist/main.js missing; build failed?"
@@ -361,6 +398,14 @@ if [ -n "$pose_model" ]; then
   install_file "$pose_model" "$pose_model_dest" 644 "$pose_model_sha"
 elif [ -f "$pose_model_dest" ] && [ "$(sha256_of "$pose_model_dest")" = "$pose_model_sha" ]; then
   log "up to date: $pose_model_dest"
+fi
+if [ "$with_cuda" -eq 1 ]; then
+  (umask 077 && mkdir -p "$data_dir/lib")
+  if [ -n "$cuda_libs" ]; then
+    install_cuda_libs "$cuda_libs" "$cuda_libs_dest"
+  else
+    log "up to date: $cuda_libs_dest"
+  fi
 fi
 if [ -n "$vlm_server" ]; then
   install_llama_cpp "$vlm_server" "$data_dir/bin"

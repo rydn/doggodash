@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use dd_ingest::{HwAccel, MAIN_CANVAS, SamplerConfig};
 use dd_vision::classes::ObjectClass;
 use dd_vision::detector::EpPreference;
+use dd_vision::session::{CudaOptions, DEFAULT_CUDA_MEM_LIMIT_MB};
 use dd_vision::track::{self, ClassFilter, FilterSettings, Point};
 use serde::{Deserialize, Serialize};
 
@@ -100,7 +101,58 @@ pub struct DaemonConfig {
     /// `Hello.embedModel` null).
     #[serde(default)]
     pub embedder: Option<EmbedderDaemonConfig>,
+    /// The CUDA runtime (`cuda` feature builds; Node always writes it, other builds ignore
+    /// it). A `cuda` build without it loads `libonnxruntime.so` from `ORT_DYLIB_PATH` or the
+    /// loader path and the CUDA libraries from the loader path.
+    #[serde(default)]
+    pub cuda: Option<CudaDaemonConfig>,
     pub runtime: ConfigUpdate,
+}
+
+/// The `cuda` block: where the pinned CUDA 12 ONNX Runtime and the CUDA/cuDNN libraries are,
+/// and how sessions use the GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CudaDaemonConfig {
+    /// Absolute; holds `libonnxruntime.so` and the libraries `tools/fetch-cuda` extracts
+    /// (`<data_dir>/lib/cuda` by default).
+    pub lib_dir: PathBuf,
+    #[serde(default)]
+    pub device_id: u32,
+    /// Arena cap of each CUDA session in MiB (every session has its own arena).
+    #[serde(default = "default_cuda_mem_limit_mb")]
+    pub mem_limit_mb: u32,
+}
+
+const fn default_cuda_mem_limit_mb() -> u32 {
+    DEFAULT_CUDA_MEM_LIMIT_MB
+}
+
+impl CudaDaemonConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.lib_dir.is_absolute() {
+            return Err("cuda.libDir must be absolute".to_owned());
+        }
+        if !(64..=65_536).contains(&self.mem_limit_mb) {
+            return Err("cuda.memLimitMb must be 64..65536".to_owned());
+        }
+        if self.device_id > 15 {
+            return Err("cuda.deviceId must be 0..15".to_owned());
+        }
+        Ok(())
+    }
+
+    /// `libonnxruntime.so` in [`Self::lib_dir`].
+    pub fn runtime_library(&self) -> PathBuf {
+        self.lib_dir.join("libonnxruntime.so")
+    }
+
+    pub const fn options(&self) -> CudaOptions {
+        CudaOptions {
+            device_id: self.device_id,
+            mem_limit_mb: self.mem_limit_mb,
+        }
+    }
 }
 
 /// ONNX Runtime intra-op threads of the embedder when the file does not say.
@@ -123,7 +175,8 @@ pub struct EmbedderDaemonConfig {
     pub behaviour_head: Option<ModelConfig>,
     /// Absolute; crop JPEGs go to `<cropDir>/<camera>/<YYYY-MM-DD>/<embeddingId>.jpg`.
     pub crop_dir: PathBuf,
-    /// `cpu` (default) or `auto` (`CoreML` when it builds, else the CPU).
+    /// `cpu` (default), `auto` (`CoreML` when it builds, else the CPU) or `cuda` (CUDA when it
+    /// builds, else the CPU with the reason in health). The pose model follows it.
     #[serde(default)]
     pub ep: EmbedEp,
     /// ONNX Runtime intra-op threads of the embedder (defaults to 1).
@@ -159,13 +212,15 @@ pub enum PoseKind {
     Fake,
 }
 
-/// The embedder's execution provider.
+/// The execution provider of a model loaded once: the embedder and pose model, and the audio
+/// tagger (which treats `auto` as `cpu`: `CoreML` gains nothing on `YAMNet`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EmbedEp {
     #[default]
     Cpu,
     Auto,
+    Cuda,
 }
 
 impl EmbedderDaemonConfig {
@@ -227,6 +282,9 @@ pub struct AudioDaemonConfig {
     /// ONNX Runtime intra-op threads of the tagger (defaults to 1).
     #[serde(default)]
     pub intra_threads: Option<usize>,
+    /// `cpu` (default; `auto` too) or `cuda`.
+    #[serde(default)]
+    pub ep: EmbedEp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -337,11 +395,21 @@ impl DaemonConfig {
         if self.intra_threads.is_some_and(|n| n > 64) {
             return invalid("intraThreads must be at most 64".to_owned());
         }
+        if let Some(Err(e)) = self.cuda.as_ref().map(CudaDaemonConfig::validate) {
+            return invalid(e);
+        }
         Ok(())
     }
 
     pub fn intra_threads(&self) -> usize {
         self.intra_threads.unwrap_or(DEFAULT_INTRA_THREADS)
+    }
+
+    /// Device and arena cap for every CUDA session (the defaults without a `cuda` block).
+    pub fn cuda_options(&self) -> CudaOptions {
+        self.cuda
+            .as_ref()
+            .map_or_else(CudaOptions::default, CudaDaemonConfig::options)
     }
 
     /// Model name for `hello` (the file stem, e.g. `rfdetr-n`).
@@ -453,7 +521,7 @@ mod tests {
 
     pub(crate) const SAMPLE: &str = r#"{
       "version": 1,
-      "protocolVersion": 5,
+      "protocolVersion": 6,
       "listen": { "host": "127.0.0.1", "port": 1986 },
       "model": { "path": "/data/models/rfdetr-n.onnx", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
       "ep": "auto",
@@ -497,6 +565,8 @@ mod tests {
         };
         assert_eq!(c.main_hwaccel, main_default);
         assert!(!c.main_on_cpu);
+        assert_eq!(c.cuda, None);
+        assert_eq!(c.cuda_options(), CudaOptions::default());
         assert_eq!(c.runtime.cameras.len(), 1);
         let zones = camera_zones(&c.runtime.zones, "garden");
         assert_eq!(zones.len(), 1);
@@ -579,13 +649,15 @@ mod tests {
         audio.validate().unwrap();
         assert_eq!(audio.intra_threads(), DEFAULT_AUDIO_INTRA_THREADS);
         assert!(matches!(audio.tagger, TaggerConfig::Yamnet { .. }));
+        assert_eq!(audio.ep, EmbedEp::Cpu);
 
         let tone: AudioDaemonConfig = serde_json::from_str(
-            r#"{ "tagger": { "kind": "tone", "markerHz": 1000 }, "head": null, "intraThreads": 2 }"#,
+            r#"{ "tagger": { "kind": "tone", "markerHz": 1000 }, "head": null, "intraThreads": 2, "ep": "cuda" }"#,
         )
         .unwrap();
         assert_eq!(tone.tagger, TaggerConfig::Tone { marker_hz: 1000.0 });
         assert_eq!(tone.intra_threads(), 2);
+        assert_eq!(tone.ep, EmbedEp::Cuda);
         tone.validate().unwrap();
 
         let mut bad = tone.clone();
@@ -606,6 +678,60 @@ mod tests {
         let mut bad = tone;
         bad.intra_threads = Some(0);
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn cuda_block_is_optional_and_validated() {
+        let text = SAMPLE
+            .replace(r#""ep": "auto","#, r#""ep": "cuda","#)
+            .replace(
+                r#""spoolDir": "/data/analytics/spool","#,
+                r#""spoolDir": "/data/analytics/spool",
+              "cuda": { "libDir": "/data/lib/cuda", "deviceId": 0, "memLimitMb": 2560 },"#,
+            );
+        let c: DaemonConfig = serde_json::from_str(&text).unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.ep, EpPreference::Cuda);
+        let cuda = c.cuda.clone().unwrap();
+        assert_eq!(
+            cuda.runtime_library(),
+            PathBuf::from("/data/lib/cuda/libonnxruntime.so")
+        );
+        assert_eq!(
+            c.cuda_options(),
+            CudaOptions {
+                device_id: 0,
+                mem_limit_mb: 2560
+            }
+        );
+        // deviceId and memLimitMb have defaults.
+        let minimal: CudaDaemonConfig =
+            serde_json::from_str(r#"{ "libDir": "/data/lib/cuda" }"#).unwrap();
+        assert_eq!(minimal.options(), CudaOptions::default());
+        for bad in [
+            CudaDaemonConfig {
+                lib_dir: "lib/cuda".into(),
+                ..cuda.clone()
+            },
+            CudaDaemonConfig {
+                mem_limit_mb: 0,
+                ..cuda.clone()
+            },
+            CudaDaemonConfig {
+                device_id: 99,
+                ..cuda.clone()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+            let mut config = c.clone();
+            config.cuda = Some(bad);
+            assert!(config.validate().is_err());
+        }
+        // The embedder and audio take `cuda` too.
+        assert_eq!(
+            serde_json::from_str::<EmbedEp>(r#""cuda""#).unwrap(),
+            EmbedEp::Cuda
+        );
     }
 
     #[test]

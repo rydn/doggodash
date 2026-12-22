@@ -61,6 +61,8 @@ pub struct PoseInfo {
     /// Lowercase hex sha256 of the model file; [`FAKE_POSE_NAME`] for the fake.
     pub sha256: String,
     pub ep: EpActive,
+    /// Why the configured accelerated provider is not used, when pose fell back to the CPU.
+    pub ep_error: Option<String>,
 }
 
 /// A pose estimator. Owned by one thread; one crop at a time.
@@ -312,28 +314,31 @@ fn check_contract(session: &Session) -> Result<String, LoadError> {
 }
 
 impl RtmPose {
-    /// Verifies the model hash, builds the session on `config.ep` (falling back to the CPU when
-    /// `CoreML` fails), checks the contract and runs one warm-up crop.
+    /// Verifies the model hash, builds the session on `config.ep` (falling back to the CPU, with
+    /// the reason in the info, when `CoreML` or CUDA fails to build or to warm up), checks the contract and runs one warm-up crop.
     pub fn load(config: &RtmPoseConfig) -> Result<Self, LoadError> {
         let sha256 = verify_model(&config.model_path, Some(&config.sha256))?;
-        let (session, ep) = match &config.ep {
-            Ep::Cpu => (
-                build_session(&config.model_path, &Ep::Cpu, config.session)?,
-                EpActive::Cpu,
-            ),
-            coreml @ Ep::Coreml { .. } => {
-                match build_session(&config.model_path, coreml, config.session) {
-                    Ok(session) => (session, EpActive::Coreml),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "RTMPose CoreML session failed; using the CPU");
-                        (
-                            build_session(&config.model_path, &Ep::Cpu, config.session)?,
-                            EpActive::Cpu,
-                        )
-                    }
-                }
+        if config.ep == Ep::Cpu {
+            return Self::load_on(config, &Ep::Cpu, sha256, None);
+        }
+        match Self::load_on(config, &config.ep, sha256.clone(), None) {
+            Ok(loaded) => Ok(loaded),
+            Err(e) => {
+                let ep = config.ep.active();
+                tracing::warn!(error = %e, ?ep, "RTMPose accelerated session failed; using the CPU");
+                Self::load_on(config, &Ep::Cpu, sha256, Some(e.to_string()))
             }
-        };
+        }
+    }
+
+    /// Builds the session on `ep`, checks the contract and runs one warm-up crop.
+    fn load_on(
+        config: &RtmPoseConfig,
+        ep: &Ep,
+        sha256: String,
+        ep_error: Option<String>,
+    ) -> Result<Self, LoadError> {
+        let session = build_session(&config.model_path, ep, config.session)?;
         let input_name = check_contract(&session)?;
         let mut lut = [[0f32; 256]; 3];
         for (c, table) in lut.iter_mut().enumerate() {
@@ -349,7 +354,8 @@ impl RtmPose {
             info: PoseInfo {
                 name: RTMPOSE_NAME.to_owned(),
                 sha256,
-                ep,
+                ep: ep.active(),
+                ep_error,
             },
         };
         let blank = POSE_PAD_RGB.repeat(POSE_INPUT_LEN / 3);
@@ -477,6 +483,7 @@ impl PoseEstimator for FakePose {
             name: FAKE_POSE_NAME.to_owned(),
             sha256: FAKE_POSE_NAME.to_owned(),
             ep: EpActive::Cpu,
+            ep_error: None,
         }
     }
 }

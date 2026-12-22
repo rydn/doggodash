@@ -628,6 +628,14 @@ describe("HealthPage audio", () => {
     expect(
       describeAudioModel({ name: "tone", sha256: "ef".repeat(32), headVersion: null }),
     ).toMatch(/no bark head$/);
+    expect(
+      describeAudioModel({
+        name: "yamnet",
+        sha256: "ef".repeat(32),
+        headVersion: 2,
+        ep: { active: "cuda", error: null },
+      }),
+    ).toMatch(/bark head v2, on CUDA$/);
     expect(microphoneSilent(null)).toBe(false);
   });
 });

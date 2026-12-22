@@ -40,6 +40,8 @@ models/posture-head*.json
 # server, the behaviour head trained on the user's labels, other weights, tool data and exports.
 models/**/*.gguf
 models/vlm/
+# CUDA 12 ONNX Runtime and NVIDIA CUDA / cuDNN libraries (tools/fetch-cuda), never committed
+models/cuda/
 models/behaviour-head*.json
 models/**/*.pt
 models/**/*.pth

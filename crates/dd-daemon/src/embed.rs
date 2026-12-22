@@ -56,18 +56,20 @@ use dd_vision::embed::{
     JPEG_QUALITY, POSE_INPUT_LEN, POSE_SIZE, PoseCrop, PoseEstimator, PostureConfig, PostureHead,
     RtmPose, RtmPoseConfig, encode_jpeg, encode_vector, letterbox, pose_crop,
 };
-use dd_vision::session::{Ep, LoadError, SessionOptions, coreml_cache_dir, coreml_supported};
+use dd_vision::session::{
+    CudaOptions, Ep, LoadError, SessionOptions, coreml_cache_dir, coreml_supported,
+};
 use dd_vision::tiling::Resampler;
 use dd_vision::track::{self, Observation, TrackState, TrackView};
 use uuid::Uuid;
 
 use crate::config::{EmbedEp, EmbedderDaemonConfig, EmbedderKind, PoseKind};
-use crate::health::INFER_WINDOW;
+use crate::health::{INFER_WINDOW, model_ep};
 use crate::pipeline::Outbox;
 use crate::protocol::{
     BehaviourSettings, BodyPose, DaemonMessage, EmbedHealth, EmbedModelInfo, EmbedPurpose,
-    EmbedSettings, EmbedSource, EmbedState, HeadInfo, Lighting, ModelInfo, ModelInput, PoseHealth,
-    PoseState, Posture, TrackEmbedding, clamp_box,
+    EmbedSettings, EmbedSource, EmbedState, HeadInfo, Lighting, ModelEp, ModelInfo, ModelInput,
+    PoseHealth, PoseState, Posture, TrackEmbedding, clamp_box,
 };
 use crate::smalldog::to_detector_box;
 
@@ -125,8 +127,12 @@ pub struct EmbedMonitor {
     dropped: AtomicU64,
     crop_write_errors: AtomicU64,
     infer_ms: Mutex<VecDeque<f64>>,
+    /// Where the embedder runs (CPU until a model is loaded).
+    ep: Mutex<ModelEp>,
     /// The pose estimator's state and why; `None` when none is configured.
     pose: Mutex<Option<(PoseState, Option<String>)>>,
+    /// Where the pose model runs.
+    pose_ep: Mutex<ModelEp>,
     pose_errors: AtomicU64,
     pose_infer_ms: Mutex<VecDeque<f64>>,
     behaviour_queued: AtomicU64,
@@ -159,7 +165,9 @@ impl EmbedMonitor {
             dropped: AtomicU64::new(0),
             crop_write_errors: AtomicU64::new(0),
             infer_ms: Mutex::new(VecDeque::with_capacity(INFER_WINDOW)),
+            ep: Mutex::new(ModelEp::cpu()),
             pose: Mutex::new(None),
+            pose_ep: Mutex::new(ModelEp::cpu()),
             pose_errors: AtomicU64::new(0),
             pose_infer_ms: Mutex::new(VecDeque::new()),
             behaviour_queued: AtomicU64::new(0),
@@ -170,6 +178,12 @@ impl EmbedMonitor {
     /// The pose estimator's state (`None`: none configured, `health.embed.pose` null).
     pub fn set_pose(&self, pose: Option<(PoseState, Option<String>)>) {
         *self.pose.lock().unwrap_or_else(PoisonError::into_inner) = pose;
+    }
+
+    /// Where the embedder and the pose model run.
+    pub fn set_eps(&self, embed: ModelEp, pose: ModelEp) {
+        *self.ep.lock().unwrap_or_else(PoisonError::into_inner) = embed;
+        *self.pose_ep.lock().unwrap_or_else(PoisonError::into_inner) = pose;
     }
 
     /// Crops whose pose inference failed.
@@ -217,6 +231,11 @@ impl EmbedMonitor {
         EmbedHealth {
             state,
             reason,
+            ep: self
+                .ep
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
             queued: u32::try_from(self.queued.load(Ordering::Relaxed)).unwrap_or(u32::MAX),
             embedded: self.embedded.load(Ordering::Relaxed),
             dropped: self.dropped.load(Ordering::Relaxed),
@@ -230,6 +249,11 @@ impl EmbedMonitor {
                 .map(|(state, reason)| PoseHealth {
                     state,
                     reason,
+                    ep: self
+                        .pose_ep
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone(),
                     infer_ms: ring_values(&self.pose_infer_ms),
                     errors: self.pose_errors.load(Ordering::Relaxed),
                 }),
@@ -683,6 +707,20 @@ impl Loaded {
         self
     }
 
+    /// Where the embedder runs, and why not on the configured accelerated provider.
+    pub fn embed_ep(&self) -> ModelEp {
+        let info = self.embedder.info();
+        model_ep(info.ep, info.ep_error)
+    }
+
+    /// Where the pose model runs (CPU without one).
+    pub fn pose_ep(&self) -> ModelEp {
+        self.pose.as_ref().map_or_else(ModelEp::cpu, |p| {
+            let info = p.info();
+            model_ep(info.ep, info.ep_error)
+        })
+    }
+
     /// What a behaviour head is checked against: the embedder's info and the pose model's name
     /// and raw sha256 (`fake` for the fakes, as a head trained on them names them).
     pub fn head_inputs(&self) -> (EmbedderInfo, Option<ModelInfo>) {
@@ -746,6 +784,7 @@ fn load_pose(
     kind: &PoseKind,
     config: &EmbedderDaemonConfig,
     coreml_root: &Path,
+    cuda: CudaOptions,
 ) -> Result<Box<dyn PoseEstimator>, (PoseState, String)> {
     match kind {
         PoseKind::Fake => Ok(Box::new(FakePose::new())),
@@ -754,11 +793,7 @@ fn load_pose(
             c.session = SessionOptions {
                 intra_threads: config.intra_threads(),
             };
-            if config.ep == EmbedEp::Auto && coreml_supported() {
-                c.ep = Ep::Coreml {
-                    cache_dir: Some(coreml_cache_dir(&coreml_root.join("pose"), sha256)),
-                };
-            }
+            c.ep = model_ep_for(config.ep, &coreml_root.join("pose"), sha256, cuda);
             RtmPose::load(&c)
                 .map(|p| Box::new(p) as Box<dyn PoseEstimator>)
                 .map_err(|e| {
@@ -773,6 +808,19 @@ fn load_pose(
     }
 }
 
+/// The session EP for `ep`: `CoreML` (cached under `coreml_dir`) for `auto` on macOS, CUDA for
+/// `cuda` (a build without CUDA then fails and falls back to the CPU with the reason), else the
+/// CPU.
+fn model_ep_for(ep: EmbedEp, coreml_dir: &Path, sha256: &str, cuda: CudaOptions) -> Ep {
+    match ep {
+        EmbedEp::Auto if coreml_supported() => Ep::Coreml {
+            cache_dir: Some(coreml_cache_dir(coreml_dir, sha256)),
+        },
+        EmbedEp::Cuda => Ep::Cuda(cuda),
+        EmbedEp::Auto | EmbedEp::Cpu => Ep::Cpu,
+    }
+}
+
 /// The embedder, or the health state and reason why there is none.
 pub type EmbedSlot = Result<Loaded, (EmbedState, String)>;
 
@@ -781,8 +829,12 @@ pub type EmbedSlot = Result<Loaded, (EmbedState, String)>;
 /// logged and left out; the embedder still runs. So is a pose estimator that fails to load
 /// (`pose_status` says why). `coreml_root` is the daemon's `CoreML` cache root; the embedder's
 /// cache lives in its own `embed/` subdirectory (the pose model's in `pose/`) so the detector's
-/// cache pruning never touches it.
-pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> EmbedSlot {
+/// cache pruning never touches it. `cuda` is used with `ep: cuda`.
+pub fn load_embedder(
+    config: &EmbedderDaemonConfig,
+    coreml_root: &Path,
+    cuda: CudaOptions,
+) -> EmbedSlot {
     if let Err(e) = config.validate() {
         tracing::error!(error = %e, "invalid embedder config, embeddings off");
         return Err((EmbedState::Error, e));
@@ -794,11 +846,7 @@ pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> Embed
             c.session = SessionOptions {
                 intra_threads: config.intra_threads(),
             };
-            if config.ep == EmbedEp::Auto && coreml_supported() {
-                c.ep = Ep::Coreml {
-                    cache_dir: Some(coreml_cache_dir(&coreml_root.join("embed"), sha256)),
-                };
-            }
+            c.ep = model_ep_for(config.ep, &coreml_root.join("embed"), sha256, cuda);
             match Dinov2Embedder::load(&c) {
                 Ok(e) => Box::new(e),
                 Err(e) => {
@@ -831,7 +879,7 @@ pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> Embed
         }
     }
     if let Some(kind) = &config.pose {
-        match load_pose(kind, config, coreml_root) {
+        match load_pose(kind, config, coreml_root, cuda) {
             Ok(pose) => loaded = loaded.with_pose(pose),
             Err((state, reason)) => {
                 tracing::warn!(error = %reason, ?state, "pose model unavailable, embeddings without poses");
@@ -843,6 +891,8 @@ pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> Embed
     tracing::info!(
         model = %info.name,
         ep = ?info.ep,
+        ep_error = ?info.ep_error,
+        pose_ep = ?loaded.pose_ep().active,
         head = loaded.head.is_some(),
         pose = loaded.pose.is_some(),
         "embedder loaded"
@@ -866,6 +916,7 @@ impl EmbedPipeline {
     ) -> std::io::Result<(Self, EmbedLink)> {
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         monitor.set_pose(loaded.pose_status.clone());
+        monitor.set_eps(loaded.embed_ep(), loaded.pose_ep());
         let link = EmbedLink {
             tx,
             monitor: Arc::clone(&monitor),

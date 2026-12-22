@@ -90,7 +90,7 @@ const MAIN_LABEL: Record<AnalyticsMainState, string> = {
   off: "off",
   gated: "waiting for recording",
   stream_error: "stream error",
-  cpu_ep: "waiting for CoreML",
+  cpu_ep: "waiting for CoreML or CUDA",
 };
 
 const AUDIO_TONE: Record<AudioState, Tone> = {
@@ -143,7 +143,14 @@ export function embedStateText(embed: EmbedStatus | null | undefined): {
 /** "dinov2-s:0123456789ab, posture head" or "fake, no posture head"; "-" without a model. */
 export function describeEmbedModel(embed: EmbedStatus | null | undefined): string {
   if (!embed?.model) return "-";
-  return `${embed.model}, ${embed.postureHead ? "posture head" : "no posture head"}`;
+  const parts = [embed.model, embed.postureHead ? "posture head" : "no posture head"];
+  const ep = describeModelEp(embed.ep);
+  if (ep) parts.push(ep);
+  if (embed.pose?.model) {
+    const poseEp = describeModelEp(embed.pose.ep);
+    parts.push(`pose ${embed.pose.model}${poseEp ? ` ${poseEp}` : ""}`);
+  }
+  return parts.join(", ");
 }
 
 /** "p50 21 ms / p95 38 ms, 2 queued, 120 embedded, 0 dropped, 0 crop write errors". */
@@ -199,12 +206,30 @@ export function audioCounts(audio: AudioCameraHealth): string {
 export function describeAudioModel(model: AudioModelStatus | null): string {
   if (!model) return "-";
   const head = model.headVersion === null ? "no bark head" : `bark head v${model.headVersion}`;
-  return `${model.name} (sha256 ${model.sha256.slice(0, 12)}…), ${head}`;
+  const ep = describeModelEp(model.ep);
+  return `${model.name} (sha256 ${model.sha256.slice(0, 12)}…), ${head}${ep ? `, ${ep}` : ""}`;
+}
+
+const EP_LABEL: Record<NonNullable<AudioModelStatus["ep"]>["active"], string> = {
+  coreml: "CoreML",
+  cuda: "CUDA",
+  cpu: "CPU",
+  none: "no model",
+};
+
+/**
+ * "on CUDA", "on CPU", "on CPU (CUDA failed: …)" for a model loaded once (audio tagger,
+ * embedder, pose model); "" when the server does not report it.
+ */
+export function describeModelEp(ep: AudioModelStatus["ep"]): string {
+  if (!ep) return "";
+  const on = `on ${EP_LABEL[ep.active]}`;
+  return ep.error ? `${on} (${ep.error})` : on;
 }
 
 /**
  * The main stream (small-dog) pass state with its reason, or why there is none. Waiting for a
- * CoreML session that will never come (CPU only, or not macOS: coreml "off") is not a warning.
+ * CoreML or CUDA session that will never come (CPU only: both "off") is not a warning.
  */
 export function mainStateText(
   main: AnalyticsMainHealth | null | undefined,
@@ -214,8 +239,14 @@ export function mainStateText(
   tone: Tone;
 } {
   if (!main) return { text: "not reported", tone: "muted" };
-  if (main.state === "cpu_ep" && ep?.active === "cpu" && ep.coreml === "off") {
-    return { text: "off (needs CoreML)", tone: "muted" };
+  if (main.state === "cpu_ep" && ep?.active === "cpu") {
+    if (ep.cuda === "building") return { text: "waiting for CUDA", tone: "warn" };
+    if (ep.coreml === "compiling") return { text: "waiting for CoreML", tone: "warn" };
+    if (ep.cuda === "failed") return { text: "off (CUDA failed)", tone: "warn" };
+    if (ep.coreml === "failed") return { text: "off (CoreML failed)", tone: "warn" };
+    if (ep.coreml === "off" && ep.cuda === "off") {
+      return { text: "off (needs CoreML or CUDA)", tone: "muted" };
+    }
   }
   const label = MAIN_LABEL[main.state];
   return { text: main.reason ? `${label} (${main.reason})` : label, tone: MAIN_TONE[main.state] };
@@ -236,11 +267,22 @@ export function mainCounts(main: AnalyticsMainHealth): string {
   ].join(", ");
 }
 
-/** "CoreML", "CPU (CoreML compiling)", "CPU (CoreML failed: …)". */
+/** "CoreML", "CUDA", "CPU (CoreML compiling)", "CPU (CUDA failed: …)". */
 export function describeEp(ep: AnalyticsStatus["ep"]): string {
   if (!ep) return "-";
   if (ep.active === "coreml") return "CoreML";
+  if (ep.active === "cuda") return "CUDA";
   if (ep.active === "none") return ep.error ? `none (${ep.error})` : "none";
+  switch (ep.cuda) {
+    case "building":
+      return "CPU (CUDA starting)";
+    case "failed":
+      return ep.error ? `CPU (CUDA failed: ${ep.error})` : "CPU (CUDA failed)";
+    case "ready":
+      return "CPU (CUDA ready)";
+    case "off":
+      break;
+  }
   switch (ep.coreml) {
     case "compiling":
       return "CPU (CoreML compiling)";

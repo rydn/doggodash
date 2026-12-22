@@ -354,7 +354,8 @@ fn fake_embedder_is_deterministic_and_normalised() {
             name: "fake".into(),
             sha256: "fake".into(),
             dim: EMBED_DIM,
-            ep: EpActive::Cpu
+            ep: EpActive::Cpu,
+            ep_error: None,
         }
     );
     assert!(matches!(e.embed(&[0; 9]), Err(EmbedError::Size { .. })));
@@ -510,6 +511,7 @@ fn posture_head_is_refused_for_another_model_or_file() {
         sha256: "ab".repeat(32),
         dim: EMBED_DIM,
         ep: EpActive::Cpu,
+        ep_error: None,
     };
     let err = PostureHead::from_json(&bytes, &sha, &dinov2).unwrap_err();
     assert!(err.to_string().contains("trained on fake"), "{err}");

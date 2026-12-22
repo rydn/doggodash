@@ -21,7 +21,7 @@ import {
   draftOverrides,
 } from "../src/pages/camera/CameraPage.js";
 import { ZoneEditor } from "../src/pages/camera/ZoneEditor.js";
-import { mainStateText } from "../src/pages/health/AnalyticsCard.js";
+import { describeEp, describeModelEp, mainStateText } from "../src/pages/health/AnalyticsCard.js";
 import { HealthPage } from "../src/pages/health/index.js";
 import { SettingsPage } from "../src/pages/settings/index.js";
 import { notificationFixture, settingsFixture, systemStatusFixture } from "./admin-fixtures.js";
@@ -731,16 +731,59 @@ describe("mainStateText", () => {
     staticMasked: 0,
   } as const;
 
-  it("warns while CoreML may still arrive, not when there is none (CPU only, Linux)", () => {
-    expect(mainStateText(main, { active: "cpu", coreml: "compiling", error: null })).toEqual({
+  const cpu = { active: "cpu", coreml: "off", cuda: "off", error: null } as const;
+
+  it("warns while CoreML or CUDA may still arrive, not when there is none (CPU only)", () => {
+    expect(mainStateText(main, { ...cpu, coreml: "compiling" })).toEqual({
       text: "waiting for CoreML",
       tone: "warn",
     });
-    expect(mainStateText(main, { active: "cpu", coreml: "failed", error: null }).tone).toBe("warn");
-    expect(mainStateText(main, { active: "cpu", coreml: "off", error: null })).toEqual({
-      text: "off (needs CoreML)",
+    expect(mainStateText(main, { ...cpu, coreml: "failed" })).toEqual({
+      text: "off (CoreML failed)",
+      tone: "warn",
+    });
+    expect(mainStateText(main, cpu)).toEqual({
+      text: "off (needs CoreML or CUDA)",
       tone: "muted",
     });
     expect(mainStateText(main).tone).toBe("warn");
+  });
+
+  it("waits for CUDA while it builds and warns when it failed", () => {
+    expect(mainStateText(main, { ...cpu, cuda: "building" })).toEqual({
+      text: "waiting for CUDA",
+      tone: "warn",
+    });
+    expect(mainStateText(main, { ...cpu, cuda: "failed", error: "no device" })).toEqual({
+      text: "off (CUDA failed)",
+      tone: "warn",
+    });
+  });
+});
+
+describe("describeEp", () => {
+  const cpu = { active: "cpu", coreml: "off", cuda: "off", error: null } as const;
+
+  it("labels CUDA and CoreML, and says why the CPU runs instead", () => {
+    expect(describeEp(null)).toBe("-");
+    expect(describeEp({ ...cpu, active: "cuda", cuda: "ready" })).toBe("CUDA");
+    expect(describeEp({ ...cpu, active: "coreml", coreml: "ready" })).toBe("CoreML");
+    expect(describeEp({ ...cpu, cuda: "building" })).toBe("CPU (CUDA starting)");
+    expect(describeEp({ ...cpu, cuda: "failed", error: "CUDA: no CUDA-capable device" })).toBe(
+      "CPU (CUDA failed: CUDA: no CUDA-capable device)",
+    );
+    expect(describeEp({ ...cpu, coreml: "compiling" })).toBe("CPU (CoreML compiling)");
+    expect(describeEp(cpu)).toBe("CPU");
+    expect(describeEp({ ...cpu, active: "none", error: "model hash mismatch" })).toBe(
+      "none (model hash mismatch)",
+    );
+  });
+
+  it("labels where a model loaded once runs", () => {
+    expect(describeModelEp(undefined)).toBe("");
+    expect(describeModelEp({ active: "cuda", error: null })).toBe("on CUDA");
+    expect(describeModelEp({ active: "cpu", error: "CUDA: out of memory" })).toBe(
+      "on CPU (CUDA: out of memory)",
+    );
   });
 });

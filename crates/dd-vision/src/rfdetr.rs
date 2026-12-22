@@ -1,4 +1,4 @@
-//! RF-DETR detector over an ort session, with CPU-first then `CoreML` hot-swap.
+//! RF-DETR detector over an ort session, with CPU-first then `CoreML` or CUDA hot-swap.
 //!
 //! Start-up: the model hash is checked, a CPU session is built (~0.1 s) and serves frames at
 //! once. With `ep: auto | coreml` on macOS a `CoreML` session is compiled on a background thread
@@ -6,6 +6,10 @@
 //! up with one inference, and swapped in at the next frame boundary; the CPU session is then
 //! dropped. Any `CoreML` failure keeps the CPU session and is reported in [`EpStatus`]. If the
 //! `CoreML` session later fails to run several frames in a row, a CPU session replaces it.
+//!
+//! `ep: cuda` (a `cuda` feature build, Linux/NVIDIA) works the same way: the CUDA session is
+//! built and warmed up in the background (a second or two), swapped in, and any failure keeps
+//! or brings back the CPU session with `EpStatus::cuda` failed and the reason in `error`.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -15,22 +19,22 @@ use ort::session::Session;
 use ort::value::TensorRef;
 
 use crate::detector::{
-    CoremlState, DetectError, Detection, Detector, DetectorInfo, EpActive, EpPreference, EpStatus,
-    Rgb24Frame,
+    CoremlState, CudaState, DetectError, Detection, Detector, DetectorInfo, EpActive, EpPreference,
+    EpStatus, Rgb24Frame,
 };
 use crate::postprocess::{PostprocessConfig, decode};
 use crate::preprocess::Preprocessor;
 use crate::session::{
-    Ep, LoadError, SessionOptions, build_session, coreml_cache_dir, coreml_supported,
-    prune_coreml_cache, verify_model,
+    CudaOptions, Ep, LoadError, SessionOptions, build_session, coreml_cache_dir, coreml_supported,
+    cuda_unsupported_reason, prune_coreml_cache, verify_model,
 };
 
 /// Output names of the RF-DETR export (`models/MODELS.md`).
 pub const OUTPUT_BOXES: &str = "dets";
 pub const OUTPUT_LOGITS: &str = "labels";
 
-/// Consecutive `CoreML` inference failures after which the detector goes back to CPU.
-const COREML_MAX_FAILURES: u32 = 3;
+/// Consecutive `CoreML` or CUDA inference failures after which the detector goes back to CPU.
+const ACCEL_MAX_FAILURES: u32 = 3;
 
 /// How to load an RF-DETR model.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +48,8 @@ pub struct RfDetrConfig {
     /// model's own directory below it comes from [`coreml_cache_dir`]. `None` compiles on every
     /// start.
     pub coreml_cache_root: Option<PathBuf>,
+    /// Device and arena cap of the CUDA session (`ep: cuda`).
+    pub cuda: CudaOptions,
     pub session: SessionOptions,
     pub postprocess: PostprocessConfig,
 }
@@ -57,6 +63,7 @@ impl RfDetrConfig {
             model_sha256: None,
             ep: EpPreference::Auto,
             coreml_cache_root: None,
+            cuda: CudaOptions::default(),
             session: SessionOptions::default(),
             postprocess: PostprocessConfig::default(),
         }
@@ -108,8 +115,24 @@ impl ModelIo {
     }
 }
 
-/// A `CoreML` session ready to swap in, or why there is none.
-type CoremlOutcome = Result<(Session, Duration), String>;
+/// An accelerated session ready to swap in, or why there is none.
+type AccelOutcome = Result<(Session, Duration), String>;
+
+/// The accelerated provider a background build is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accel {
+    Coreml,
+    Cuda,
+}
+
+impl Accel {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Coreml => "CoreML",
+            Self::Cuda => "CUDA",
+        }
+    }
+}
 
 /// RF-DETR through ort. Owned by one thread; see the module docs for the EP life cycle.
 pub struct RfDetr {
@@ -122,11 +145,11 @@ pub struct RfDetr {
     name: String,
     sha256: String,
     ep: EpStatus,
-    pending: Option<Receiver<CoremlOutcome>>,
+    pending: Option<(Accel, Receiver<AccelOutcome>)>,
     /// The EP status changed (swap, failed build, CPU fall-back) and `poll_ep` has not reported
     /// it yet. `detect()` applies swaps itself, so this latches them for the pipeline.
     ep_dirty: bool,
-    coreml_failures: u32,
+    accel_failures: u32,
 }
 
 impl RfDetr {
@@ -152,7 +175,7 @@ impl RfDetr {
             ep: EpStatus::cpu_only(),
             pending: None,
             ep_dirty: false,
-            coreml_failures: 0,
+            accel_failures: 0,
         };
         match (config.ep, coreml_supported()) {
             (EpPreference::Cpu, _) | (EpPreference::Auto, false) => {}
@@ -166,115 +189,171 @@ impl RfDetr {
                     prune_coreml_cache(root, &dir);
                     dir
                 });
-                detector.start_coreml(cache_dir);
+                detector.start_accel(Accel::Coreml, Ep::Coreml { cache_dir });
             }
+            (EpPreference::Cuda, _) => match cuda_unsupported_reason() {
+                Some(reason) => {
+                    tracing::error!(model = %detector.name, reason, "ep: cuda, but staying on CPU");
+                    detector.ep.cuda = CudaState::Failed;
+                    detector.ep.error = Some(reason.to_owned());
+                }
+                None => detector.start_accel(Accel::Cuda, Ep::Cuda(config.cuda)),
+            },
         }
         Ok(detector)
     }
 
-    fn start_coreml(&mut self, cache_dir: Option<PathBuf>) {
+    fn set_state(&mut self, accel: Accel, building: bool) {
+        match (accel, building) {
+            (Accel::Coreml, true) => self.ep.coreml = CoremlState::Compiling,
+            (Accel::Coreml, false) => self.ep.coreml = CoremlState::Failed,
+            (Accel::Cuda, true) => self.ep.cuda = CudaState::Building,
+            (Accel::Cuda, false) => self.ep.cuda = CudaState::Failed,
+        }
+    }
+
+    fn start_accel(&mut self, accel: Accel, ep: Ep) {
         let (tx, rx) = mpsc::channel();
         let model = self.model_path.clone();
         let options = self.options;
         let io = self.io.clone();
         let post = self.post.clone();
+        let thread_name = match accel {
+            Accel::Coreml => "dd-vision-coreml",
+            Accel::Cuda => "dd-vision-cuda",
+        };
         let spawned = std::thread::Builder::new()
-            .name("dd-vision-coreml".to_owned())
+            .name(thread_name.to_owned())
             .spawn(move || {
                 let started = Instant::now();
-                let outcome = build_coreml(&model, cache_dir, options, &io, &post)
-                    .map(|session| (session, started.elapsed()));
+                let outcome = match ep {
+                    Ep::Coreml { cache_dir } => {
+                        build_coreml(&model, cache_dir, options, &io, &post)
+                    }
+                    other => build_and_warm_up(&model, &other, options, &io, &post),
+                }
+                .map(|session| (session, started.elapsed()));
                 // The detector may be gone (daemon shutting down); nothing to do then.
                 let _ = tx.send(outcome);
             });
         match spawned {
             Ok(_) => {
-                tracing::info!(model = %self.name, "compiling the CoreML session in the background");
-                self.ep.coreml = CoremlState::Compiling;
-                self.pending = Some(rx);
+                tracing::info!(model = %self.name, ep = accel.name(), "building the accelerated session in the background");
+                self.set_state(accel, true);
+                self.pending = Some((accel, rx));
             }
             Err(e) => {
-                self.ep.coreml = CoremlState::Failed;
-                self.ep.error = Some(format!("cannot start the CoreML build thread: {e}"));
+                self.set_state(accel, false);
+                self.ep.error = Some(format!(
+                    "cannot start the {} build thread: {e}",
+                    accel.name()
+                ));
             }
         }
     }
 
-    /// Swaps in the `CoreML` session if it finished building. Returns true when the EP status
-    /// changed (ready or failed).
+    /// Swaps in the `CoreML` or CUDA session if it finished building. Returns true when the EP
+    /// status changed (ready or failed).
     pub fn poll_swap(&mut self) -> bool {
-        let Some(rx) = &self.pending else {
+        let Some((accel, rx)) = &self.pending else {
             return false;
         };
+        let accel = *accel;
         match rx.try_recv() {
             Ok(outcome) => {
-                self.apply(outcome);
+                self.apply(accel, outcome);
                 true
             }
             Err(TryRecvError::Empty) => false,
             Err(TryRecvError::Disconnected) => {
-                self.apply(Err(
-                    "the CoreML build thread ended without a result".to_owned()
-                ));
+                self.apply(
+                    accel,
+                    Err(format!(
+                        "the {} build thread ended without a result",
+                        accel.name()
+                    )),
+                );
                 true
             }
         }
     }
 
-    /// Blocks until the `CoreML` build finishes (or `timeout`) and applies the result. Returns
-    /// true when `CoreML` is the active EP afterwards. For tests and start-up timing; the
-    /// daemon relies on [`Self::poll_swap`] at frame boundaries.
-    pub fn wait_for_coreml(&mut self, timeout: Duration) -> bool {
-        if let Some(rx) = &self.pending {
+    /// Blocks until the `CoreML` or CUDA build finishes (or `timeout`) and applies the result.
+    /// Returns true when an accelerated EP is active afterwards. For tests and start-up timing;
+    /// the daemon relies on [`Self::poll_swap`] at frame boundaries.
+    pub fn wait_for_accel(&mut self, timeout: Duration) -> bool {
+        if let Some((accel, rx)) = &self.pending {
+            let accel = *accel;
             match rx.recv_timeout(timeout) {
-                Ok(outcome) => self.apply(outcome),
+                Ok(outcome) => self.apply(accel, outcome),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.apply(Err(
-                        "the CoreML build thread ended without a result".to_owned()
-                    ));
+                    self.apply(
+                        accel,
+                        Err(format!(
+                            "the {} build thread ended without a result",
+                            accel.name()
+                        )),
+                    );
                 }
             }
         }
-        self.ep.active == EpActive::Coreml
+        self.ep.active.is_accelerated()
     }
 
-    fn apply(&mut self, outcome: CoremlOutcome) {
+    /// [`Self::wait_for_accel`], true only when `CoreML` is active afterwards.
+    pub fn wait_for_coreml(&mut self, timeout: Duration) -> bool {
+        self.wait_for_accel(timeout) && self.ep.active == EpActive::Coreml
+    }
+
+    fn apply(&mut self, accel: Accel, outcome: AccelOutcome) {
         self.pending = None;
         self.ep_dirty = true;
         match outcome {
             Ok((session, took)) => {
                 // Replacing the CPU session drops it (~250 MB).
                 self.session = session;
-                self.coreml_failures = 0;
+                self.accel_failures = 0;
                 let ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
-                self.ep = EpStatus {
-                    active: EpActive::Coreml,
-                    coreml: CoremlState::Ready,
-                    error: None,
-                    coreml_start_ms: Some(ms),
-                };
-                tracing::info!(model = %self.name, start_ms = ms, "switched to the CoreML session");
+                self.ep.error = None;
+                match accel {
+                    Accel::Coreml => {
+                        self.ep.active = EpActive::Coreml;
+                        self.ep.coreml = CoremlState::Ready;
+                        self.ep.coreml_start_ms = Some(ms);
+                    }
+                    Accel::Cuda => {
+                        self.ep.active = EpActive::Cuda;
+                        self.ep.cuda = CudaState::Ready;
+                        self.ep.cuda_start_ms = Some(ms);
+                    }
+                }
+                tracing::info!(model = %self.name, ep = accel.name(), start_ms = ms, "switched to the accelerated session");
             }
             Err(error) => {
-                tracing::warn!(model = %self.name, %error, "CoreML unavailable; staying on CPU");
-                self.ep.coreml = CoremlState::Failed;
+                tracing::warn!(model = %self.name, ep = accel.name(), %error, "accelerated session unavailable; staying on CPU");
+                self.set_state(accel, false);
                 self.ep.error = Some(error);
             }
         }
     }
 
-    /// After repeated `CoreML` run failures: back to a fresh CPU session.
+    /// After repeated `CoreML` or CUDA run failures: back to a fresh CPU session.
     fn fall_back_to_cpu(&mut self, error: &DetectError) {
+        let accel = if self.ep.active == EpActive::Cuda {
+            Accel::Cuda
+        } else {
+            Accel::Coreml
+        };
         match build_session(&self.model_path, &Ep::Cpu, self.options) {
             Ok(session) => {
-                tracing::warn!(model = %self.name, %error, "CoreML inference keeps failing; back on CPU");
+                tracing::warn!(model = %self.name, ep = accel.name(), %error, "accelerated inference keeps failing; back on CPU");
                 self.session = session;
                 self.ep_dirty = true;
                 self.ep.active = EpActive::Cpu;
-                self.ep.coreml = CoremlState::Failed;
-                self.ep.error = Some(format!("CoreML inference failed: {error}"));
-                self.coreml_failures = 0;
+                self.set_state(accel, false);
+                self.ep.error = Some(format!("{} inference failed: {error}", accel.name()));
+                self.accel_failures = 0;
             }
             Err(e) => {
                 tracing::error!(model = %self.name, error = %e, "cannot rebuild the CPU session");
@@ -295,10 +374,10 @@ fn build_coreml(
     post: &PostprocessConfig,
 ) -> Result<Session, String> {
     let cached = cache_dir.as_deref().is_some_and(dir_has_entries);
-    match (
-        build_and_warm_up(model, cache_dir.clone(), options, io, post),
-        cache_dir,
-    ) {
+    let ep = Ep::Coreml {
+        cache_dir: cache_dir.clone(),
+    };
+    match (build_and_warm_up(model, &ep, options, io, post), cache_dir) {
         (Err(error), Some(dir)) if cached => {
             tracing::warn!(
                 dir = %dir.display(),
@@ -311,37 +390,57 @@ fn build_coreml(
                     dir.display()
                 ));
             }
-            build_and_warm_up(model, Some(dir), options, io, post)
+            build_and_warm_up(
+                model,
+                &Ep::Coreml {
+                    cache_dir: Some(dir),
+                },
+                options,
+                io,
+                post,
+            )
         }
         (outcome, _) => outcome,
     }
 }
 
+/// Builds the session on `ep` (`CoreML` or CUDA) and runs one inference on a blank frame.
 fn build_and_warm_up(
     model: &std::path::Path,
-    cache_dir: Option<PathBuf>,
+    ep: &Ep,
     options: SessionOptions,
     io: &ModelIo,
     post: &PostprocessConfig,
 ) -> Result<Session, String> {
     let started = Instant::now();
-    let cached = cache_dir.as_deref().is_some_and(dir_has_entries);
-    let mut session =
-        build_session(model, &Ep::Coreml { cache_dir }, options).map_err(|e| e.to_string())?;
+    let (name, cache) = match ep {
+        Ep::Coreml { cache_dir } => (
+            "CoreML",
+            if cache_dir.as_deref().is_some_and(dir_has_entries) {
+                "hit"
+            } else {
+                "cold"
+            },
+        ),
+        Ep::Cuda(_) => ("CUDA", "none"),
+        Ep::Cpu => ("CPU", "none"),
+    };
+    let mut session = build_session(model, ep, options).map_err(|e| e.to_string())?;
     let built = started.elapsed();
     let built_io = ModelIo::of(&session).map_err(|e| e.to_string())?;
     if built_io != *io {
         return Err(format!(
-            "CoreML session input {built_io:?} differs from the CPU session {io:?}"
+            "{name} session input {built_io:?} differs from the CPU session {io:?}"
         ));
     }
     let blank = vec![0f32; io.shape().iter().product()];
-    infer(&mut session, io, &blank, post).map_err(|e| format!("CoreML warm-up: {e}"))?;
+    infer(&mut session, io, &blank, post).map_err(|e| format!("{name} warm-up: {e}"))?;
     tracing::info!(
+        ep = name,
         session_ms = built.as_millis(),
         warmup_ms = started.elapsed().saturating_sub(built).as_millis(),
-        cache = if cached { "hit" } else { "cold" },
-        "CoreML session built"
+        cache,
+        "accelerated session built"
     );
     Ok(session)
 }
@@ -388,12 +487,12 @@ impl Detector for RfDetr {
         self.poll_swap();
         let input = self.pre.fill(frame)?;
         let result = infer(&mut self.session, &self.io, input, &self.post);
-        if self.ep.active == EpActive::Coreml {
+        if self.ep.active.is_accelerated() {
             match &result {
-                Ok(_) => self.coreml_failures = 0,
+                Ok(_) => self.accel_failures = 0,
                 Err(e) => {
-                    self.coreml_failures += 1;
-                    if self.coreml_failures >= COREML_MAX_FAILURES {
+                    self.accel_failures += 1;
+                    if self.accel_failures >= ACCEL_MAX_FAILURES {
                         self.fall_back_to_cpu(e);
                     }
                 }
@@ -427,6 +526,7 @@ mod tests {
         assert_eq!(c.ep, EpPreference::Auto);
         assert_eq!(c.session.intra_threads, 2);
         assert!(c.model_sha256.is_none() && c.coreml_cache_root.is_none());
+        assert_eq!(c.cuda, CudaOptions::default());
         assert_eq!(c.postprocess, PostprocessConfig::default());
     }
 

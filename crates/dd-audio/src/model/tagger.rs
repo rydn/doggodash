@@ -4,6 +4,7 @@ use crate::dsp::Patch;
 
 use super::classes::KindScores;
 use super::head::HeadInfo;
+use dd_vision::detector::EpActive;
 
 /// Patches per inference call at most (batched across cameras by the caller).
 pub const MAX_BATCH: usize = 8;
@@ -35,6 +36,11 @@ pub struct TaggerInfo {
     /// Lowercase hex sha256 of the model file ([`NO_MODEL_SHA256`] without one).
     pub sha256: String,
     pub head: Option<HeadInfo>,
+    /// The execution provider running the model.
+    pub ep: EpActive,
+    /// Why the configured accelerated provider is not used, when the tagger fell back to the
+    /// CPU.
+    pub ep_error: Option<String>,
 }
 
 /// The tagger's verdict on one patch.

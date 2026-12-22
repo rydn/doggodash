@@ -18,6 +18,7 @@ model-licence policy).
 | SmolVLM2-2.2B-Instruct Q4_K_M + mmproj f16 (alternative) | `models/vlm/*.gguf` | Apache-2.0 | [ggml-org/SmolVLM2-2.2B-Instruct-GGUF](https://huggingface.co/ggml-org/SmolVLM2-2.2B-Instruct-GGUF/tree/1bc3c9f74ceafd4c8d4411cc9cf188bba3798f91) @ `1bc3c9f7` | `0cf76814…4f58`, `db9a3a16…14ac4` | 1112.6 + 872.3 MB | 2026-12-07 |
 | llama.cpp `llama-server` (runtime, not a model) | `models/vlm/llama-b13040-bin-macos-arm64.tar.gz` | MIT | [ggml-org/llama.cpp release b13040](https://github.com/ggml-org/llama.cpp/releases/tag/b13040) | `49ea891c…b01e` | 17.2 MB | 2026-12-07 |
 | llama.cpp `llama-server`, Linux x64 Vulkan (runtime, not a model) | `models/vlm/llama-b13040-bin-ubuntu-vulkan-x64.tar.gz` | MIT | [ggml-org/llama.cpp release b13040](https://github.com/ggml-org/llama.cpp/releases/tag/b13040) | `e6c62075…0f16` | 36.6 MB | 2026-12-22 |
+| ONNX Runtime 1.31.0 CUDA 12 + CUDA 12.9 / cuDNN 9.10.2.21 libraries (runtime, not a model; Linux NVIDIA) | `models/cuda/` → `<data dir>/lib/cuda` | MIT (ONNX Runtime); NVIDIA proprietary (CUDA EULA, cuDNN SLA), downloaded by the user, never redistributed | [microsoft/onnxruntime v1.31.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.31.0) + NVIDIA PyPI wheels | manifest `c46a9b22…0050` | 2.1 GB download, 3.0 GB extracted | 2026-12-22 |
 
 The RF-DETR sha256s are of the files the exporter wrote on the date shown (torch 2.15.0,
 transformers 5.25.1, see `tools/export-rfdetr/uv.lock`); YAMNet's is from tensorflow 2.15.1 and
@@ -302,6 +303,43 @@ Qwen3-VL-4B-Instruct (Apache-2.0) is allowed when RAM permits but is not pinned 
 - **Licence:** MIT (`LICENSE` in the archive and the repository).
 - **sha256:** `e6c620757a8b2dca87356d082215153cd5517492f5cd405a184d9f1e3c1e0f16`
 - **Size:** 36.6 MB (36594972 bytes)
+- **Date added:** 2026-12-22
+
+## CUDA runtime (Linux, NVIDIA GPU; dd-daemon `cuda` feature)
+
+Not a model: the ONNX Runtime build and NVIDIA libraries a `dd-daemon` built with
+`--features cuda` loads to run every model on the GPU (`deploy/README.md`, NVIDIA GPU).
+`tools/fetch-cuda` downloads them (pins, sizes and hashes in `tools/fetch-cuda/fetch.py`) and
+extracts only the shared libraries into `models/cuda/lib/` (gitignored) with a
+`MANIFEST.sha256`; `deploy/linux/install.sh --cuda-libs` installs that directory as
+`<data dir>/lib/cuda`.
+
+- **Why these versions:** ort 2.0.0-rc.15 targets ONNX Runtime 1.31 (`api-31`), and pyke's
+  Linux GPU build of it is CUDA 13 only. CUDA 13 has no kernels for Pascal (compute capability
+  6.x, e.g. a GTX 1050 Ti: onnxruntime-gpu 1.32 fails with `CUBLAS failure 8`), and cuDNN 9.11+
+  dropped Pascal too (9.29 fails the first Conv with `CUDNN_STATUS_EXECUTION_FAILED_CUDART`).
+  Microsoft's CUDA 12 build of 1.31.0 has sm_61 kernels and works with the CUDA 12.9 libraries
+  and cuDNN 9.10.2.21 (checked on a GTX 1050 Ti with driver 580: all four models, outputs within
+  1.1e-4 of the CPU).
+- **ONNX Runtime 1.31.0, CUDA 12:**
+  `onnxruntime-linux-x64-gpu_cuda12-1.31.0.tgz` from the GitHub release (sha256 = GitHub's asset
+  digest, `62d3af5269af2143b5d37494337573f1ffb8885f3ad7477ae0cb1cc79c8dedfd`, 450228883 bytes);
+  `libonnxruntime.so.1.31.0` and its shared and CUDA providers are used. MIT.
+- **NVIDIA wheels (PyPI, sha256 = PyPI's digest):** `nvidia-cuda-runtime-cu12` 12.9.79,
+  `nvidia-cublas-cu12` 12.9.3.13, `nvidia-curand-cu12` 10.3.10.19, `nvidia-cufft-cu12` 11.4.1.4,
+  `nvidia-cuda-nvrtc-cu12` 12.9.86, `nvidia-cudnn-cu12` 9.10.2.21. NVIDIA proprietary licences
+  (CUDA Toolkit EULA, cuDNN Software License Agreement): the tool downloads them from PyPI onto
+  the user's own machine for its own use; this repository never contains or redistributes them.
+- **Pinned set:** the extraction is deterministic, so the manifest's sha256 pins every file:
+  `CUDA_LIBS_MANIFEST_SHA256` in `deploy/lib/common.sh`,
+  `c46a9b2274d8ae1efd84e8ec0296ee3e0d20e23f29cac1078f1a3a5247360050` (versions in
+  `<dir>/VERSION`: ONNX Runtime 1.31.0, cuDNN 9.10.2.21). The installer refuses a set whose
+  manifest or any file differs; `deploy/test.sh` checks that the pins here, in
+  `deploy/lib/common.sh` and in `tools/fetch-cuda` agree.
+- **Load:** the daemon opens `<lib dir>/libonnxruntime.so` and preloads `libcudart.so.12`,
+  `libcublasLt.so.12`, `libcublas.so.12`, `libcurand.so.10`, `libcufft.so.11` and
+  `libcudnn.so.9` from the same directory (cuDNN finds its sub-libraries next to itself), so no
+  `LD_LIBRARY_PATH`. Needs the NVIDIA driver (580+ for CUDA 12.9), no CUDA toolkit.
 - **Date added:** 2026-12-22
 
 ## At run time: location and hash checks

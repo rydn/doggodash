@@ -472,6 +472,7 @@ describe("the config file", () => {
           sha256: server.analytics.audio_model_sha256,
         },
         head: null,
+        ep: "cpu",
       },
       embedder: {
         embedder: {
@@ -490,6 +491,7 @@ describe("the config file", () => {
         ep: "cpu",
         intraThreads: 1,
       },
+      cuda: { libDir: join(dir, "lib", "cuda"), deviceId: 0, memLimitMb: 1024 },
       runtime,
     });
     const text = serializeDaemonConfigFile(file);
@@ -525,7 +527,30 @@ describe("the config file", () => {
     expect(file.audio).toEqual({
       tagger: { kind: "tone", markerHz: 1200 },
       head: { path: join(dir, "head.json"), sha256: head },
+      ep: "cpu",
     });
+  });
+
+  it("carries CUDA to the detector, the audio tagger and the embedder", () => {
+    const { config: server } = testConfigs(
+      dir,
+      `analytics:\n  execution_provider: cuda\n  embed_ep: cuda\n  cuda: { lib_dir: ${dir}/gpu, mem_limit_mb: 2048 }\n`,
+    );
+    const file = buildDaemonConfigFile(
+      server,
+      serverDataPaths(server),
+      build([camera("fake-1")]).config,
+    );
+    expect(file.ep).toBe("cuda");
+    expect(file.audio.ep).toBe("cuda");
+    expect(file.embedder?.ep).toBe("cuda");
+    expect(file.cuda).toEqual({ libDir: join(dir, "gpu"), deviceId: 0, memLimitMb: 2048 });
+    // CoreML on the detector never moves the audio tagger off the CPU.
+    const { config: coreml } = testConfigs(dir, "analytics:\n  execution_provider: coreml\n");
+    expect(
+      buildDaemonConfigFile(coreml, serverDataPaths(coreml), build([camera("fake-1")]).config).audio
+        .ep,
+    ).toBe("cpu");
   });
 
   it("carries the fake embedder with a posture head, and no block when embeddings are off", () => {

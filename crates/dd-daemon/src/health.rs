@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::embed::EmbedMonitor;
 use crate::protocol::{
-    ActiveEp, AudioHealth, CameraHealth, CameraState, CameraStatus, CoremlState, EpStatus, Health,
-    MainHealth, MainState, SpoolHealth,
+    ActiveEp, AudioHealth, CameraHealth, CameraState, CameraStatus, CoremlState, CudaState,
+    EpStatus, Health, MainHealth, MainState, ModelEp, SpoolHealth,
 };
 
 /// Inference times kept per camera for the percentiles.
@@ -308,20 +308,41 @@ pub fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     Some(round2(sorted[rank - 1]))
 }
 
+/// The protocol's name of an execution provider.
+pub const fn active_ep(active: dd_vision::detector::EpActive) -> ActiveEp {
+    use dd_vision::detector::EpActive as A;
+    match active {
+        A::Coreml => ActiveEp::Coreml,
+        A::Cuda => ActiveEp::Cuda,
+        A::Cpu => ActiveEp::Cpu,
+        A::None => ActiveEp::None,
+    }
+}
+
+/// [`ModelEp`] of a model loaded once (embedder, pose model, audio tagger).
+pub const fn model_ep(active: dd_vision::detector::EpActive, error: Option<String>) -> ModelEp {
+    ModelEp {
+        active: active_ep(active),
+        error,
+    }
+}
+
 /// Converts the detector's execution provider status to the protocol's.
 pub fn ep_status(ep: &dd_vision::detector::EpStatus) -> EpStatus {
-    use dd_vision::detector::{CoremlState as C, EpActive as A};
+    use dd_vision::detector::{CoremlState as C, CudaState as G};
     EpStatus {
-        active: match ep.active {
-            A::Coreml => ActiveEp::Coreml,
-            A::Cpu => ActiveEp::Cpu,
-            A::None => ActiveEp::None,
-        },
+        active: active_ep(ep.active),
         coreml: match ep.coreml {
             C::Compiling => CoremlState::Compiling,
             C::Ready => CoremlState::Ready,
             C::Failed => CoremlState::Failed,
             C::Off => CoremlState::Off,
+        },
+        cuda: match ep.cuda {
+            G::Building => CudaState::Building,
+            G::Ready => CudaState::Ready,
+            G::Failed => CudaState::Failed,
+            G::Off => CudaState::Off,
         },
         error: ep.error.clone(),
     }
@@ -342,6 +363,7 @@ mod tests {
         EpStatus {
             active: ActiveEp::Cpu,
             coreml: CoremlState::Off,
+            cuda: CudaState::Off,
             error: None,
         }
     }

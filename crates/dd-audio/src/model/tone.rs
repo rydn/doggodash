@@ -11,6 +11,7 @@
 //! `bark = sigmoid((contrast - 15 dB) / 3 dB)`; every other kind is 0.
 
 use crate::dsp::{MEL_BANDS, Patch};
+use dd_vision::detector::EpActive;
 
 use super::classes::KindScores;
 use super::tagger::{NO_MODEL_SHA256, TagError, TagOutput, Tagger, TaggerInfo};
@@ -70,6 +71,8 @@ impl ToneTagger {
                 name: "tone".to_owned(),
                 sha256: NO_MODEL_SHA256.to_owned(),
                 head: None,
+                ep: EpActive::Cpu,
+                ep_error: None,
             },
             contrasts: Vec::with_capacity(crate::dsp::PATCH_FRAMES),
             row: [0.0; MEL_BANDS],

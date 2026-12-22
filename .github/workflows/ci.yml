@@ -76,6 +76,10 @@ jobs:
       - run: ffmpeg -hide_banner -version
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The CUDA build (Linux, NVIDIA) loads ONNX Runtime at run time: it compiles without a GPU or
+      # any download, and its GPU tests skip without DD_TEST_CUDA.
+      - if: runner.os == 'Linux'
+        run: cargo clippy -p dd-vision -p dd-daemon --features dd-vision/cuda,dd-daemon/cuda --all-targets --locked -- -D warnings
       # dd-daemon: CPU EP on ubuntu, CoreML EP compiled in on macOS (target cfg).
       - run: cargo build -p dd-daemon --locked
       - run: cargo test --workspace --locked
@@ -145,8 +149,10 @@ jobs:
           cache-dependency-glob: |
             tools/export-rtmpose/uv.lock
             tools/fetch-vlm/uv.lock
+            tools/fetch-cuda/uv.lock
       - run: uv run --project tools/export-rtmpose --frozen pytest -q tools/export-rtmpose
       - run: uv run --project tools/fetch-vlm --frozen pytest -q tools/fetch-vlm
+      - run: uv run --project tools/fetch-cuda --frozen pytest -q tools/fetch-cuda
 
   deny:
     name: cargo-deny

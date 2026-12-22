@@ -66,6 +66,10 @@ pub struct EmbedderInfo {
     pub sha256: String,
     pub dim: usize,
     pub ep: EpActive,
+    /// Why the configured accelerated provider (`CoreML`, CUDA) is not used, when the
+    /// embedder fell back to the CPU.
+    #[serde(default)]
+    pub ep_error: Option<String>,
 }
 
 /// A crop embedder. Owned by one thread; one crop at a time.

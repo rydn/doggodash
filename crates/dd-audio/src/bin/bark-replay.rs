@@ -164,6 +164,7 @@ fn load_tagger(args: &Args) -> Result<Box<dyn Tagger>, String> {
         sha256: sha256.clone(),
         head,
         intra_threads: 0,
+        ep: dd_vision::session::Ep::Cpu,
     })
     .map_err(|e| e.to_string())?;
     Ok(Box::new(tagger))

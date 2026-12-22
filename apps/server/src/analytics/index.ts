@@ -228,6 +228,7 @@ export function embedStatusOf(
     state: health?.state ?? "ready",
     reason: health?.reason ?? null,
     model: info ? modelKey(info) : null,
+    ep: health?.ep ?? null,
     postureHead: info?.postureHead != null,
     inferP50Ms: percentile(health?.inferMs ?? [], 50),
     inferP95Ms: percentile(health?.inferMs ?? [], 95),
@@ -252,6 +253,7 @@ export function poseStatusOf(
     state: pose?.state ?? "ready",
     reason: pose?.reason ?? null,
     model: info ? modelKey(info) : null,
+    ep: pose?.ep ?? null,
     inferP50Ms: percentile(pose?.inferMs ?? [], 50),
     inferP95Ms: percentile(pose?.inferMs ?? [], 95),
     errors: pose?.errors ?? 0,
@@ -1011,6 +1013,7 @@ export function createAnalytics(
               audioModel.headVersion !== null && audioModel.headVersion >= 1
                 ? audioModel.headVersion
                 : null,
+            ep: audioModel.ep,
           }
         : null,
       embed: ready

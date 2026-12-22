@@ -17,6 +17,9 @@
 #      target/release/dd-daemon when it is built); llama.cpp (VLM) installs its whole directory
 #      with the pinned sha256 and build (the macOS and the Linux archive, per host); the
 #      Gemini key file (--gemini-key-file) is installed 0600 and never printed
+#   3b. the CUDA runtime (linux/install.sh --cuda-libs): the pins agree with tools/fetch-cuda and
+#      models/MODELS.md, install_cuda_libs takes only the pinned manifest with matching files,
+#      leaves nothing behind when it refuses, replaces a tampered install and is idempotent
 #   4. install-go2rtc.sh refuses a tampered archive and leaves the destination absent
 #   5. install-go2rtc.sh installs the pinned release (downloaded, or the archive named by
 #      GO2RTC_TEST_ARCHIVE) and is idempotent; skipped with --offline
@@ -549,6 +552,95 @@ grep -q -- '--gemini-key-file) need_arg' "$DEPLOY_DIR/install.sh" || fail "insta
 grep -q 'install_secret_file "$(abs_path "$gemini_key_file")" "$data_dir/secrets/gemini-api-key"' \
   "$DEPLOY_DIR/install.sh" || fail "install.sh does not install the key to <data dir>/secrets/gemini-api-key"
 ok "Gemini key file installed 0600, trimmed, never printed"
+
+# 3b. the CUDA runtime (linux/install.sh --cuda / --cuda-libs): pinned like tools/fetch-cuda and
+# models/MODELS.md; install_cuda_libs takes only a set whose manifest is the pinned one and whose
+# files match it, swaps it in whole, and is idempotent.
+fetch_cuda="$repo/tools/fetch-cuda/fetch.py"
+for pin in "ORT_VERSION = \"$ORT_CUDA_VERSION\"" "CUDNN_VERSION = \"$CUDNN_VERSION\""; do
+  grep -qF "$pin" "$fetch_cuda" || fail "tools/fetch-cuda/fetch.py does not pin $pin"
+done
+for pin in "$ORT_CUDA_VERSION" "$CUDNN_VERSION" "$CUDA_LIBS_MANIFEST_SHA256"; do
+  grep -qF "$pin" "$repo/models/MODELS.md" || fail "models/MODELS.md lacks the CUDA pin $pin"
+done
+case "$CUDA_LIBS_MANIFEST_SHA256" in
+*[!0-9a-f]*) fail "CUDA_LIBS_MANIFEST_SHA256 is not a sha256" ;;
+esac
+[ "${#CUDA_LIBS_MANIFEST_SHA256}" -eq 64 ] || fail "CUDA_LIBS_MANIFEST_SHA256 is not a sha256"
+fetch_cuda_list="$(python3 -I "$fetch_cuda" --list)" || fail "tools/fetch-cuda --list"
+for name in $CUDA_LIBS_REQUIRED; do
+  grep -qF -- "-> $name " <<<"$fetch_cuda_list" || fail "tools/fetch-cuda does not extract $name"
+  case "$name" in
+  libonnxruntime*) ;;
+  *) grep -qF "\"$name\"" "$repo/crates/dd-vision/src/session.rs" ||
+    fail "dd-daemon does not load $name (CUDA_LIBRARIES in crates/dd-vision/src/session.rs)" ;;
+  esac
+done
+# make_cuda_libs <dir>: a stand-in fetch-cuda output (tiny files) with its MANIFEST.sha256.
+make_cuda_libs() {
+  local d="$1" name
+  mkdir -p "$d"
+  for name in $CUDA_LIBS_REQUIRED libcudnn_ops.so.9 LICENSE-onnxruntime; do
+    printf '%s\n' "stand-in $name" >"$d/$name"
+  done
+  ln -sf "libonnxruntime.so.$ORT_CUDA_VERSION" "$d/libonnxruntime.so.1"
+  printf 'onnxruntime %s cuda12\ncudnn %s\n' "$ORT_CUDA_VERSION" "$CUDNN_VERSION" >"$d/VERSION"
+  (cd "$d" && for name in $(find . -type f ! -name MANIFEST.sha256 ! -name VERSION | sed 's|^\./||' | LC_ALL=C sort); do
+    printf '%s  %s\n' "$(sha256_of "$name")" "$name"
+  done) >"$d/MANIFEST.sha256"
+}
+cuda_install() { # <src> <dest> <pinned manifest sha256>
+  (
+    CUDA_LIBS_MANIFEST_SHA256="$3"
+    install_cuda_libs "$1" "$2"
+  )
+}
+make_cuda_libs "$tmp/cuda-src"
+cuda_pin="$(sha256_of "$tmp/cuda-src/MANIFEST.sha256")"
+mkdir -p "$tmp/cuda-data/lib"
+cuda_install "$tmp/cuda-src" "$tmp/cuda-data/lib/cuda" "$cuda_pin" 2>/dev/null || fail "install_cuda_libs"
+for name in $CUDA_LIBS_REQUIRED MANIFEST.sha256 VERSION; do
+  [ -f "$tmp/cuda-data/lib/cuda/$name" ] || fail "install_cuda_libs did not install $name"
+done
+[ "$(readlink "$tmp/cuda-data/lib/cuda/libonnxruntime.so")" = libonnxruntime.so.1 ] &&
+  [ "$(readlink "$tmp/cuda-data/lib/cuda/libonnxruntime.so.1")" = "libonnxruntime.so.$ORT_CUDA_VERSION" ] ||
+  fail "install_cuda_libs did not link libonnxruntime.so"
+[ -z "$(find "$tmp/cuda-data/lib" -name '.*install*')" ] || fail "install_cuda_libs left a staged dir"
+again="$(cuda_install "$tmp/cuda-src" "$tmp/cuda-data/lib/cuda" "$cuda_pin" 2>&1)" || fail "second CUDA install"
+case "$again" in *"up to date"*) ;; *) fail "second CUDA install was not a no-op" ;; esac
+# Another manifest, a tampered file, a missing library: refused, nothing written.
+if cuda_install "$tmp/cuda-src" "$tmp/cuda-bad/cuda" "$(printf '0%.0s' {1..64})" 2>/dev/null; then
+  fail "install_cuda_libs accepted a manifest that is not the pinned one"
+fi
+cp -R "$tmp/cuda-src" "$tmp/cuda-tampered"
+printf 'evil\n' >"$tmp/cuda-tampered/libcudnn.so.9"
+if cuda_install "$tmp/cuda-tampered" "$tmp/cuda-bad/cuda" "$cuda_pin" 2>/dev/null; then
+  fail "install_cuda_libs accepted a tampered library"
+fi
+make_cuda_libs "$tmp/cuda-short"
+rm "$tmp/cuda-short/libcudart.so.12"
+(cd "$tmp/cuda-short" && grep -v ' libcudart.so.12$' MANIFEST.sha256 >m && mv m MANIFEST.sha256)
+if cuda_install "$tmp/cuda-short" "$tmp/cuda-bad/cuda" "$(sha256_of "$tmp/cuda-short/MANIFEST.sha256")" 2>/dev/null; then
+  fail "install_cuda_libs accepted a set without libcudart.so.12"
+fi
+[ ! -e "$tmp/cuda-bad" ] || [ -z "$(ls -A "$tmp/cuda-bad")" ] || fail "a refused CUDA install left files behind"
+# A tampered install is replaced by a fresh copy.
+printf 'evil\n' >"$tmp/cuda-data/lib/cuda/libcublas.so.12"
+cuda_install "$tmp/cuda-src" "$tmp/cuda-data/lib/cuda" "$cuda_pin" 2>/dev/null || fail "CUDA reinstall"
+cmp -s "$tmp/cuda-src/libcublas.so.12" "$tmp/cuda-data/lib/cuda/libcublas.so.12" || fail "CUDA reinstall kept a tampered file"
+# linux/install.sh wires it: the flags, the cuda build, the default lib dir of the server config.
+"$DEPLOY_DIR/linux/install.sh" --render-only "$tmp/linux-cuda" --data-dir "$tmp/d5" \
+  --node /opt/test/bin/node --cuda --cuda-libs "$tmp/cuda-src" 2>/dev/null || fail "linux render with --cuda-libs"
+grep -q -- '--cuda-libs DIR' <<<"$("$DEPLOY_DIR/linux/install.sh" --help)" || fail "linux/install.sh --help lacks --cuda-libs"
+# shellcheck disable=SC2016 # literal text of linux/install.sh
+for want in 'cargo build --release --locked -p dd-daemon --features cuda' \
+  'install_cuda_libs "$cuda_libs" "$cuda_libs_dest"' 'cuda_libs_dest="$data_dir/lib/cuda"' \
+  'check_cuda_libs "$cuda_libs"'; do
+  grep -qF "$want" "$DEPLOY_DIR/linux/install.sh" || fail "linux/install.sh lacks: $want"
+done
+grep -qF 'join(dataDir, "lib", "cuda")' "$repo/packages/shared/src/server-config.ts" ||
+  fail "analytics.cuda.lib_dir no longer defaults to <data dir>/lib/cuda: update linux/install.sh"
+ok "CUDA runtime: pins agree, verified install, refused sets leave nothing, idempotent"
 
 # 4. tampered archive
 case "$host_os/$(uname -m)" in

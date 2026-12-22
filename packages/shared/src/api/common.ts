@@ -117,3 +117,12 @@ export function apiPath(
   const qs = search.toString();
   return qs ? `${filled}?${qs}` : filled;
 }
+
+/** Execution providers a daemon model can run on (none: no usable model). */
+export const EXECUTION_PROVIDERS = ["coreml", "cuda", "cpu", "none"] as const;
+
+/** Where a model loaded once runs, and why not on the configured accelerated provider. */
+export const modelEpSchema = z.object({
+  active: z.enum(EXECUTION_PROVIDERS),
+  error: z.string().nullable(),
+});

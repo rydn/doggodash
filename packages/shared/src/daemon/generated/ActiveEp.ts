@@ -3,4 +3,4 @@
 /**
  * The execution provider that runs inference right now (`none`: no usable model).
  */
-export type ActiveEp = "coreml" | "cpu" | "none";
+export type ActiveEp = "coreml" | "cuda" | "cpu" | "none";

@@ -147,9 +147,11 @@ What differs from macOS:
   partition too, e.g. `/srv/doggodash/recordings` and `/srv/doggodash`.
 - **Vision daemon**: no CoreML off macOS. `execution_provider: auto` runs on the CPU and the
   health page shows `CPU` (CoreML `off`, not failed); the main stream (small-dog tile) pass,
-  which needs CoreML, shows `off (needs CoreML)` unless `analytics.main_on_cpu: true`. The
-  decoders default to software. `hwaccel` / `main_hwaccel: cuda` asks ffmpeg for NVDEC (check
-  that `ffmpeg -hwaccels` lists `cuda`); without a usable GPU ffmpeg decodes in software.
+  which needs CoreML or CUDA, shows `off (needs CoreML or CUDA)` unless
+  `analytics.main_on_cpu: true`. With an NVIDIA GPU every model runs on CUDA instead (next
+  section). The decoders default to software. `hwaccel` / `main_hwaccel: cuda` asks ffmpeg for
+  NVDEC (check that `ffmpeg -hwaccels` lists `cuda`); without a usable GPU ffmpeg decodes in
+  software.
 - **Captions**: local captions are supported on Linux x64. `tools/fetch-vlm` fetches
   `llama-b13040-bin-ubuntu-vulkan-x64.tar.gz` there (pinned sha256 in `models/MODELS.md`); the
   installer checks it like the macOS archive and installs the whole `llama-b13040/` directory
@@ -158,7 +160,7 @@ What differs from macOS:
   the system (`libvulkan1`, `libgomp1`, `libssl3`); `vlm.gpu_layers` offloads to the GPU through
   Vulkan. Check the GPU with `vulkaninfo --summary`.
 - **Linkage**: `dd-daemon` must load only system libraries (`ldd`); ONNX Runtime is linked
-  statically like on macOS.
+  statically like on macOS, except in a CUDA build, which loads it from `<data dir>/lib/cuda`.
 - **Stop**: `KillMode=mixed` sends SIGTERM to the server only (it stops its children in order)
   and `TimeoutStopSec=30` matches the server's 25 s shutdown budget.
 
@@ -175,8 +177,8 @@ journalctl --user -u doggodash-server -f
 
 `deploy/linux/install.sh --help` lists every option; they mirror `install.sh` (`--node`,
 `--model`, `--audio-model`, `--embed-model`, `--vlm-server`, `--vlm-model`, `--vlm-mmproj`,
-`--skip-build`, `--ntfy*`, `--gemini-key-file`, `--render-only DIR`), plus `--require-mount` and
-`--go2rtc-archive FILE`. It checks the same hashes before building, builds with pnpm and cargo,
+`--skip-build`, `--ntfy*`, `--gemini-key-file`, `--render-only DIR`), plus `--require-mount`,
+`--go2rtc-archive FILE` and `--cuda` / `--cuda-libs DIR` (NVIDIA GPU, below). It checks the same hashes before building, builds with pnpm and cargo,
 installs go2rtc (`deploy/install-go2rtc.sh --dest <data dir>/bin/go2rtc`, the pinned
 `go2rtc_linux_amd64.tar.gz`), the daemon, the models and llama.cpp into the data dir, renders
 the units into `<data dir>/deploy/` and `~/.config/systemd/user/`, then `daemon-reload`,
@@ -185,6 +187,46 @@ to `<data dir>/secrets/ntfy-token.env` (mode 600), the server unit's `Environmen
 into the unit. With `--ntfy`, disable the apt package's system service so only one ntfy runs:
 `sudo systemctl disable --now ntfy`. `deploy/linux/uninstall.sh` stops and removes the units
 and keeps everything else.
+
+### NVIDIA GPU (CUDA)
+
+`dd-daemon` can run all its models (RF-DETR with the small-dog tile pass, DINOv2-S, RTMPose and
+YAMNet) on ONNX Runtime's CUDA execution provider. Like CoreML it starts on the CPU, builds the
+CUDA sessions (about 1 s each, in the background for the detector) and swaps them in; a CUDA
+failure is never silent: the health page shows `CPU (CUDA failed: <reason>)` for the detector
+and `on CPU (<reason>)` for the others, and the CPU keeps running.
+
+The build that ort (the Rust crate) downloads is CUDA 13, and CUDA 13 and cuDNN 9.11+ dropped
+Pascal GPUs (GTX 10xx, compute capability 6.x). So a CUDA build of `dd-daemon`
+(`cargo build --release -p dd-daemon --features cuda`) does not link ONNX Runtime: it loads
+Microsoft's CUDA 12 build of the same version (1.31.0) at run time, with the CUDA 12.9 libraries
+and cuDNN 9.10.2.21 from NVIDIA's PyPI wheels. `tools/fetch-cuda` downloads those (pinned by
+sha256, resumable, `--limit-rate` for a link shared with the cameras) and extracts the ~3 GB of
+`.so` files with a `MANIFEST.sha256`; the installer checks the manifest against
+`CUDA_LIBS_MANIFEST_SHA256` (`deploy/lib/common.sh`, `models/MODELS.md`) and every file against
+the manifest, and installs them into `<data dir>/lib/cuda` (`analytics.cuda.lib_dir`). The
+daemon loads them from there itself (no `LD_LIBRARY_PATH`, which ffmpeg would inherit). It needs
+only the NVIDIA driver (580 or later for CUDA 12.9), no CUDA toolkit and no sudo. The NVIDIA
+libraries are under NVIDIA's licences (CUDA Toolkit EULA, cuDNN SLA): they are downloaded onto
+the host by the user, never stored in or shipped with this repository.
+
+```sh
+# as the service user (about 1.6 GB of downloads, a few minutes at 3.5 MB/s):
+uv run --project tools/fetch-cuda python tools/fetch-cuda/fetch.py --limit-rate 3500k
+# in the server config (analytics:), then install; a re-run keeps the cuda build by itself:
+#   execution_provider: cuda
+#   embed_ep: cuda
+#   main_hwaccel: cuda          # optional: NVDEC for the 2K main streams (halves their decode CPU)
+deploy/linux/install.sh --require-mount /srv/doggodash --cuda-libs models/cuda/lib \
+  --server-config ~/doggodash-config/server.yaml --cameras ~/doggodash-config/cameras.yaml
+```
+
+`analytics.cuda.mem_limit_mb` (default 1024) caps each session's GPU memory arena; measured on a
+GTX 1050 Ti (4 GB) with two cameras, the small-dog pass and all four models: about 0.65 GB of
+VRAM, 1.1 GB with NVDEC main stream decoding. Check a build against the models without the
+service: `cargo run --release -p dd-vision --features cuda --example ep-check -- --ep cuda
+--cuda-lib-dir <data dir>/lib/cuda <data dir>/models/*.onnx` (CPU vs CUDA time and the largest
+output difference); `DD_TEST_CUDA=1` runs the CUDA hot-swap test of `crates/dd-vision/tests/rfdetr.rs`.
 
 **HTTPS over Tailscale**: set `http.host: 127.0.0.1` (only `tailscale serve` and local clients
 reach the app), keep `trust_proxy_loopback: true`, then

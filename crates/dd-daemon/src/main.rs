@@ -10,13 +10,14 @@ use clap::Parser;
 use dd_audio::model::{HeadConfig, Tagger, ToneTagger, YamnetConfig, YamnetTagger};
 use dd_daemon::audio::{AudioOptions, TaggerSlot, rtsp_audio_input};
 use dd_daemon::auth::MIN_TOKEN_LEN;
-use dd_daemon::config::{AudioDaemonConfig, DaemonConfig, TaggerConfig};
+use dd_daemon::config::{AudioDaemonConfig, DaemonConfig, EmbedEp, TaggerConfig};
 use dd_daemon::embed::load_embedder;
 use dd_daemon::lifecycle::{AudioParts, Daemon, DaemonParts, EmbedParts, wait_for_stop};
 use dd_daemon::pipeline::{DetectorSlot, PipelineOptions, rtsp_input, rtsp_main_input};
 use dd_daemon::protocol::{ModelInfo, ModelInput};
 use dd_vision::detector::Detector;
 use dd_vision::rfdetr::{RfDetr, RfDetrConfig};
+use dd_vision::session::{CudaOptions, Ep};
 use tracing_subscriber::EnvFilter;
 
 /// Name of the environment variable holding the bearer token.
@@ -61,11 +62,14 @@ fn main() -> ExitCode {
         cameras = config.runtime.cameras.len(),
         "dd-daemon starting"
     );
+    init_cuda(&config);
     let detector = load_detector(&config);
-    let tagger = config.audio.as_ref().map(load_tagger);
-    // Its own ort session (CPU unless `ep: auto`); a failure leaves vision and audio running.
+    let cuda = config.cuda_options();
+    let tagger = config.audio.as_ref().map(|a| load_tagger(a, cuda));
+    // Its own ort session (CPU unless `ep: auto | cuda`); a failure leaves vision and audio
+    // running.
     let embed = config.embedder.as_ref().map(|e| EmbedParts {
-        slot: load_embedder(e, &config.coreml_cache_dir),
+        slot: load_embedder(e, &config.coreml_cache_dir, cuda),
         crop_dir: e.crop_dir.clone(),
         behaviour_head: e.behaviour_head.clone(),
     });
@@ -130,18 +134,37 @@ async fn run(
     ExitCode::SUCCESS
 }
 
-/// Loads RF-DETR: CPU session at once, `CoreML` compiled in the background (dd-vision). A load
+/// With a `cuda` block: points a `cuda` feature build at the pinned ONNX Runtime and loads the
+/// CUDA libraries, before any session exists. A failure is logged here and reported by every
+/// model configured for CUDA (which then runs on the CPU).
+fn init_cuda(config: &DaemonConfig) {
+    let Some(cuda) = &config.cuda else {
+        return;
+    };
+    if let Some(reason) = dd_vision::session::cuda_unsupported_reason() {
+        tracing::debug!(reason, "a cuda block, but this build has no CUDA");
+        return;
+    }
+    dd_vision::session::set_runtime_library(cuda.runtime_library());
+    match dd_vision::session::preload_cuda_libraries(&cuda.lib_dir) {
+        Ok(()) => tracing::info!(lib_dir = %cuda.lib_dir.display(), "CUDA libraries loaded"),
+        Err(e) => tracing::error!(error = %e, "CUDA libraries unavailable"),
+    }
+}
+
+/// Loads RF-DETR: CPU session at once, `CoreML` or CUDA built in the background (dd-vision). A load
 /// error is reported (`ep.active = none`) and the daemon keeps running without detection.
 fn load_detector(config: &DaemonConfig) -> DetectorSlot {
     let mut rf = RfDetrConfig::new(&config.model.path);
     rf.model_sha256 = Some(config.model.sha256.clone());
     rf.ep = config.ep;
     rf.coreml_cache_root = Some(config.coreml_cache_dir.clone());
+    rf.cuda = config.cuda_options();
     rf.session.intra_threads = config.intra_threads();
     match RfDetr::load(&rf) {
         Ok(d) => {
             let info = d.info();
-            tracing::info!(model = %info.name, ep = ?info.ep.active, coreml = ?info.ep.coreml, "detector loaded");
+            tracing::info!(model = %info.name, ep = ?info.ep.active, coreml = ?info.ep.coreml, cuda = ?info.ep.cuda, "detector loaded");
             Ok(Box::new(d) as Box<dyn Detector>)
         }
         Err(e) => {
@@ -151,10 +174,10 @@ fn load_detector(config: &DaemonConfig) -> DetectorSlot {
     }
 }
 
-/// Loads the audio tagger (CPU session through dd-vision's ort environment; `YAMNet` is refused
-/// unless its sha256 matches). A failure is reported (`audio.state no_model`, `audioModel`
-/// null) and the daemon keeps running without audio.
-fn load_tagger(audio: &AudioDaemonConfig) -> TaggerSlot {
+/// Loads the audio tagger (a CPU or, with `ep: cuda`, CUDA session through dd-vision's ort
+/// environment; `YAMNet` is refused unless its sha256 matches). A failure is reported
+/// (`audio.state no_model`, `audioModel` null) and the daemon keeps running without audio.
+fn load_tagger(audio: &AudioDaemonConfig, cuda: CudaOptions) -> TaggerSlot {
     if let Err(e) = audio.validate() {
         tracing::error!(error = %e, "invalid audio config, audio off");
         return Err(e);
@@ -168,6 +191,10 @@ fn load_tagger(audio: &AudioDaemonConfig) -> TaggerSlot {
                 sha256: h.sha256.clone(),
             }),
             intra_threads: audio.intra_threads(),
+            ep: match audio.ep {
+                EmbedEp::Cuda => Ep::Cuda(cuda),
+                EmbedEp::Cpu | EmbedEp::Auto => Ep::Cpu,
+            },
         })
         .map(|t| Box::new(t) as Box<dyn Tagger>)
         .map_err(|e| e.to_string()),
@@ -176,7 +203,7 @@ fn load_tagger(audio: &AudioDaemonConfig) -> TaggerSlot {
     match &tagger {
         Ok(t) => {
             let info = t.info();
-            tracing::info!(tagger = %info.name, head = ?info.head.as_ref().map(|h| h.version), "audio tagger loaded");
+            tracing::info!(tagger = %info.name, head = ?info.head.as_ref().map(|h| h.version), ep = ?info.ep, ep_error = ?info.ep_error, "audio tagger loaded");
         }
         Err(e) => tracing::error!(error = %e, "audio tagger unavailable, cameras report no_model"),
     }

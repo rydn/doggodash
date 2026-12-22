@@ -34,7 +34,9 @@ use uuid::Uuid;
 /// 5: pose, behaviour and motion (`TrackEmbedding.purpose`/`pose`, `DetectionSettings.behaviour`,
 /// `Hello.poseModel`/`behaviourHead`, `EmbedHealth.pose`/`behaviourQueued`/`behaviourDropped`,
 /// `motion`, `behaviour.score`, `behaviour.result`).
-pub const PROTOCOL_VERSION: u32 = 5;
+/// 6: CUDA (`ActiveEp::Cuda`, `EpStatus.cuda`, `ModelEp` in `AudioModelInfo.ep`,
+/// `EmbedHealth.ep` and `PoseHealth.ep`).
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Keypoints of one [`BodyPose`] (AP-10K order: left eye, right eye, nose, neck, tail root,
 /// left shoulder, elbow, front paw, right shoulder, elbow, front paw, left hip, knee, back paw,
@@ -107,6 +109,7 @@ pub enum EndReason {
 #[ts(export)]
 pub enum ActiveEp {
     Coreml,
+    Cuda,
     Cpu,
     None,
 }
@@ -122,14 +125,48 @@ pub enum CoremlState {
     Off,
 }
 
+/// State of the background CUDA session (`off`: `ep` is not `cuda`; `failed` also when this
+/// dd-daemon was built without CUDA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum CudaState {
+    Building,
+    Ready,
+    Failed,
+    Off,
+}
+
+/// The detector's execution provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct EpStatus {
     pub active: ActiveEp,
     pub coreml: CoremlState,
+    pub cuda: CudaState,
     /// Last model or execution provider error (for example "model hash mismatch").
     pub error: Option<String>,
+}
+
+/// The execution provider of a model loaded once (embedder, pose model, audio tagger): what
+/// runs it, and why the configured accelerated provider is not used when it fell back to the
+/// CPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ModelEp {
+    pub active: ActiveEp,
+    pub error: Option<String>,
+}
+
+impl ModelEp {
+    pub const fn cpu() -> Self {
+        Self {
+            active: ActiveEp::Cpu,
+            error: None,
+        }
+    }
 }
 
 /// One tracked observation.
@@ -466,6 +503,8 @@ pub struct PoseHealth {
     pub state: PoseState,
     /// Why (for example the load error).
     pub reason: Option<String>,
+    /// Where the pose model runs (CPU when it has no model).
+    pub ep: ModelEp,
     /// The last inference times in milliseconds (a ring, oldest first).
     pub infer_ms: Vec<f64>,
     /// Crops whose pose inference failed (since the daemon started).
@@ -479,6 +518,8 @@ pub struct EmbedHealth {
     pub state: EmbedState,
     /// Why (for example the load error).
     pub reason: Option<String>,
+    /// Where the embedder runs (CPU when it has no model).
+    pub ep: ModelEp,
     /// Jobs waiting for the embed thread.
     pub queued: u32,
     pub embedded: u64,
@@ -650,6 +691,8 @@ pub struct AudioModelInfo {
     pub sha256: String,
     pub head_version: Option<u32>,
     pub head_sha256: Option<String>,
+    /// Where the tagger runs.
+    pub ep: ModelEp,
 }
 
 /// The kind of sound an episode is classed as.
@@ -1231,6 +1274,7 @@ mod tests {
             ep: EpStatus {
                 active: ActiveEp::Cpu,
                 coreml: CoremlState::Compiling,
+                cuda: CudaState::Off,
                 error: None,
             },
             cameras: vec![CameraStatus {
@@ -1242,6 +1286,10 @@ mod tests {
                 sha256: "1".repeat(64),
                 head_version: Some(2),
                 head_sha256: Some("2".repeat(64)),
+                ep: ModelEp {
+                    active: ActiveEp::Cuda,
+                    error: None,
+                },
             }),
             embed_model: Some(EmbedModelInfo {
                 name: "dinov2-s".into(),
@@ -1467,6 +1515,7 @@ mod tests {
             ep: EpStatus {
                 active: ActiveEp::None,
                 coreml: CoremlState::Failed,
+                cuda: CudaState::Off,
                 error: Some("model hash mismatch".into()),
             },
             rss_bytes: 250_000_000,
@@ -1478,6 +1527,10 @@ mod tests {
             embed: Some(EmbedHealth {
                 state: EmbedState::Ready,
                 reason: None,
+                ep: ModelEp {
+                    active: ActiveEp::Cuda,
+                    error: None,
+                },
                 queued: 1,
                 embedded: 120,
                 dropped: 2,
@@ -1486,6 +1539,10 @@ mod tests {
                 pose: Some(PoseHealth {
                     state: PoseState::Ready,
                     reason: None,
+                    ep: ModelEp {
+                        active: ActiveEp::Cpu,
+                        error: Some("CUDA: no CUDA-capable device is detected".into()),
+                    },
                     infer_ms: vec![18.5, 21.25],
                     errors: 1,
                 }),
@@ -1640,6 +1697,7 @@ mod tests {
                 embed: Some(EmbedHealth {
                     state: EmbedState::NoModel,
                     reason: Some("model hash mismatch".into()),
+                    ep: ModelEp::cpu(),
                     queued: 0,
                     embedded: 0,
                     dropped: 0,
@@ -1648,6 +1706,7 @@ mod tests {
                     pose: Some(PoseHealth {
                         state: PoseState::WrongModel,
                         reason: Some("pose model hash mismatch".into()),
+                        ep: ModelEp::cpu(),
                         infer_ms: vec![],
                         errors: 0,
                     }),
@@ -1702,6 +1761,25 @@ mod tests {
             DaemonMessage::Hello(Hello {
                 pose_model: None,
                 behaviour_head: None,
+                ..hello()
+            }),
+            // Protocol v6: the detector on CUDA; CUDA failed while the CPU serves.
+            DaemonMessage::Health(Health {
+                ep: EpStatus {
+                    active: ActiveEp::Cuda,
+                    coreml: CoremlState::Off,
+                    cuda: CudaState::Ready,
+                    error: None,
+                },
+                ..health()
+            }),
+            DaemonMessage::Hello(Hello {
+                ep: EpStatus {
+                    active: ActiveEp::Cpu,
+                    coreml: CoremlState::Off,
+                    cuda: CudaState::Failed,
+                    error: Some("this dd-daemon was built without CUDA support".into()),
+                },
                 ..hello()
             }),
         ];
@@ -2043,7 +2121,7 @@ mod tests {
             spooled,
             [
                 false, true, true, true, true, false, false, true, true, true, true, false, false,
-                false, false, true, true, false, false, false
+                false, false, true, true, false, false, false, false, false
             ]
         );
     }

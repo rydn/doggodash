@@ -27,6 +27,12 @@ export const EXAMPLE_SERVER_CONFIG_PATH = "config/server.example.yaml";
 /** Environment variable that overrides the config path. */
 export const SERVER_CONFIG_ENV = "DOGGODASH_SERVER_CONFIG";
 
+/**
+ * Default arena cap of one dd-daemon CUDA session in MiB (analytics.cuda.mem_limit_mb; equal to
+ * DEFAULT_CUDA_MEM_LIMIT_MB in crates/dd-vision/src/session.rs).
+ */
+export const DEFAULT_CUDA_MEM_LIMIT_MB = 1024;
+
 /** The optional ntfy access token comes from the environment, never from the yaml. */
 export const NTFY_TOKEN_ENV = "DOGGODASH_NTFY_TOKEN";
 
@@ -266,8 +272,13 @@ export const serverConfigSchema = z
         model: pathValue.optional(),
         /** The daemon refuses a model file with another hash. */
         model_sha256: sha256.default(RFDETR_N_SHA256),
-        /** auto: CPU first, CoreML swapped in once compiled (macOS); cpu: never CoreML. */
-        execution_provider: z.enum(["auto", "coreml", "cpu"]).default("auto"),
+        /**
+         * auto: CPU first, CoreML swapped in once compiled (macOS); cuda: CPU first, CUDA swapped
+         * in once built (Linux, NVIDIA, a dd-daemon built with the cuda feature; the audio tagger
+         * runs on CUDA too); cpu: neither. A failed CoreML or CUDA session is reported on the
+         * Health page while the CPU keeps running.
+         */
+        execution_provider: z.enum(["auto", "coreml", "cuda", "cpu"]).default("auto"),
         /**
          * Decoding the 640x360 substream in software costs little; videotoolbox (macOS) or cuda
          * (NVDEC, Linux with an NVIDIA GPU and an ffmpeg built with it) to compare.
@@ -287,7 +298,7 @@ export const serverConfigSchema = z
          * none elsewhere (defaultMainHwaccel); cuda decodes on an NVIDIA GPU (NVDEC).
          */
         main_hwaccel: hwaccelValue.optional(),
-        /** The main stream pass normally needs CoreML; true also runs it on the CPU (tests). */
+        /** The main stream pass normally needs CoreML or CUDA; true also runs it on the CPU (tests). */
         main_on_cpu: z.boolean().default(false),
         /**
          * Bark detection: yamnet scores audio with the model file below; tone hears only the
@@ -310,8 +321,11 @@ export const serverConfigSchema = z
         /** Defaults to <data_dir>/models/dinov2-s.onnx. */
         embed_model: pathValue.optional(),
         embed_model_sha256: sha256.default(DINOV2_S_SHA256),
-        /** The embedder's execution provider: cpu, or auto (CoreML where available). */
-        embed_ep: z.enum(["cpu", "auto"]).default("cpu"),
+        /**
+         * The embedder's and pose model's execution provider: cpu, auto (CoreML where available)
+         * or cuda (falls back to the CPU, with the reason on the Health page, when CUDA fails).
+         */
+        embed_ep: z.enum(["cpu", "auto", "cuda"]).default("cpu"),
         /** Optional posture head trained with tools/posture-head (JSON); set with its sha256. */
         posture_head: pathValue.nullable().default(null),
         posture_head_sha256: sha256.nullable().default(null),
@@ -328,6 +342,23 @@ export const serverConfigSchema = z
         /** Optional behaviour head trained with tools/behaviour-head (JSON); set with its sha256. */
         behaviour_head: pathValue.nullable().default(null),
         behaviour_head_sha256: sha256.nullable().default(null),
+        /**
+         * The CUDA runtime of a dd-daemon built with the cuda feature (Linux, NVIDIA):
+         * deploy/linux/install.sh --cuda-libs installs the pinned CUDA 12 ONNX Runtime and the
+         * CUDA/cuDNN libraries (tools/fetch-cuda) into lib_dir. Ignored by other builds.
+         */
+        cuda: z
+          .strictObject({
+            /** Defaults to <data_dir>/lib/cuda. */
+            lib_dir: pathValue.optional(),
+            device_id: z.number().int().min(0).max(15).default(0),
+            /**
+             * Arena cap of each CUDA session in MiB (detector, embedder, pose model, audio tagger
+             * each have one; cuDNN workspaces and the CUDA context come on top).
+             */
+            mem_limit_mb: z.number().int().min(64).max(65536).default(DEFAULT_CUDA_MEM_LIMIT_MB),
+          })
+          .prefault({}),
       })
       .prefault({}),
     /**
@@ -493,6 +524,7 @@ export type ServerConfig = RawServerConfig & {
     audio_model: string;
     embed_model: string;
     pose_model: string;
+    cuda: RawServerConfig["analytics"]["cuda"] & { lib_dir: string };
   };
   vlm: RawServerConfig["vlm"] & {
     server_binary: string;
@@ -616,6 +648,13 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
           : path(config.analytics.pose_model),
       behaviour_head:
         config.analytics.behaviour_head === null ? null : path(config.analytics.behaviour_head),
+      cuda: {
+        ...config.analytics.cuda,
+        lib_dir:
+          config.analytics.cuda.lib_dir === undefined
+            ? join(dataDir, "lib", "cuda")
+            : path(config.analytics.cuda.lib_dir),
+      },
     },
     vlm: {
       ...config.vlm,

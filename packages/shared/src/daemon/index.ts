@@ -41,6 +41,7 @@ import type { CameraStateChange } from "./generated/CameraStateChange.js";
 import type { CameraStatus } from "./generated/CameraStatus.js";
 import type { ConfigUpdate } from "./generated/ConfigUpdate.js";
 import type { CoremlState } from "./generated/CoremlState.js";
+import type { CudaState } from "./generated/CudaState.js";
 import type { DaemonEnvelope } from "./generated/DaemonEnvelope.js";
 import type { DaemonFrame } from "./generated/DaemonFrame.js";
 import type { DaemonMessage } from "./generated/DaemonMessage.js";
@@ -61,6 +62,7 @@ import type { KindThresholds } from "./generated/KindThresholds.js";
 import type { Lighting } from "./generated/Lighting.js";
 import type { MainHealth } from "./generated/MainHealth.js";
 import type { MainState } from "./generated/MainState.js";
+import type { ModelEp } from "./generated/ModelEp.js";
 import type { ModelInfo } from "./generated/ModelInfo.js";
 import type { Motion } from "./generated/Motion.js";
 import type { NodeMessage } from "./generated/NodeMessage.js";
@@ -114,6 +116,7 @@ export type {
   CameraStatus,
   ConfigUpdate,
   CoremlState,
+  CudaState,
   DaemonEnvelope,
   DaemonFrame,
   DaemonMessage,
@@ -134,6 +137,7 @@ export type {
   Lighting,
   MainHealth,
   MainState,
+  ModelEp,
   ModelInfo,
   Motion,
   NodeMessage,
@@ -159,7 +163,7 @@ export type {
 };
 
 /** Must equal `PROTOCOL_VERSION` in crates/dd-daemon/src/protocol.rs (a test checks it). */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** Keypoints of a pose, AP-10K order (POSE_KEYPOINTS in protocol.rs). */
 export const POSE_KEYPOINTS = 17;
@@ -220,7 +224,12 @@ export const endReasonSchema = z.enum([
 ]) satisfies z.ZodType<EndReason>;
 same<Mutual<z.infer<typeof endReasonSchema>, EndReason>>();
 
-export const activeEpSchema = z.enum(["coreml", "cpu", "none"]) satisfies z.ZodType<ActiveEp>;
+export const activeEpSchema = z.enum([
+  "coreml",
+  "cuda",
+  "cpu",
+  "none",
+]) satisfies z.ZodType<ActiveEp>;
 same<Mutual<z.infer<typeof activeEpSchema>, ActiveEp>>();
 
 export const coremlStateSchema = z.enum([
@@ -231,12 +240,29 @@ export const coremlStateSchema = z.enum([
 ]) satisfies z.ZodType<CoremlState>;
 same<Mutual<z.infer<typeof coremlStateSchema>, CoremlState>>();
 
+export const cudaStateSchema = z.enum([
+  "building",
+  "ready",
+  "failed",
+  "off",
+]) satisfies z.ZodType<CudaState>;
+same<Mutual<z.infer<typeof cudaStateSchema>, CudaState>>();
+
 export const epStatusSchema = z.object({
   active: activeEpSchema,
   coreml: coremlStateSchema,
+  cuda: cudaStateSchema,
   error: z.string().nullable(),
 }) satisfies z.ZodType<EpStatus>;
 same<Mutual<z.infer<typeof epStatusSchema>, EpStatus>>();
+
+/** Where a model loaded once runs (embedder, pose model, audio tagger), and why not on the
+ * configured accelerated provider when it fell back to the CPU. */
+export const modelEpSchema = z.object({
+  active: activeEpSchema,
+  error: z.string().nullable(),
+}) satisfies z.ZodType<ModelEp>;
+same<Mutual<z.infer<typeof modelEpSchema>, ModelEp>>();
 
 /** `[x, y, w, h]`, normalised, inside the frame. */
 export const boxSchema = z.tuple([unitSchema, unitSchema, unitSchema, unitSchema]);
@@ -282,6 +308,7 @@ export const audioModelInfoSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/, "must be a lowercase sha256")
     .nullable(),
+  ep: modelEpSchema,
 }) satisfies z.ZodType<AudioModelInfo>;
 same<Mutual<z.infer<typeof audioModelInfoSchema>, AudioModelInfo>>();
 
@@ -511,6 +538,7 @@ same<Mutual<z.infer<typeof poseStateSchema>, PoseState>>();
 export const poseHealthSchema = z.object({
   state: poseStateSchema,
   reason: z.string().nullable(),
+  ep: modelEpSchema,
   inferMs: z.array(nonNegativeSchema).max(1024),
   errors: countSchema,
 }) satisfies z.ZodType<PoseHealth>;
@@ -519,6 +547,7 @@ same<Mutual<z.infer<typeof poseHealthSchema>, PoseHealth>>();
 export const embedHealthSchema = z.object({
   state: embedStateSchema,
   reason: z.string().nullable(),
+  ep: modelEpSchema,
   queued: u32Schema,
   embedded: countSchema,
   dropped: countSchema,

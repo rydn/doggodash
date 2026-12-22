@@ -118,6 +118,7 @@ fn ptz_moves_end_tracks_gate_frames_and_stamp_the_new_preset() {
         EpStatus {
             active: dd_daemon::protocol::ActiveEp::Cpu,
             coreml: dd_daemon::protocol::CoremlState::Off,
+            cuda: dd_daemon::protocol::CudaState::Off,
             error: None,
         },
         uuid::Uuid::now_v7(),
@@ -247,6 +248,7 @@ fn a_learnt_startup_preset_does_not_end_tracks() {
         EpStatus {
             active: dd_daemon::protocol::ActiveEp::Cpu,
             coreml: dd_daemon::protocol::CoremlState::Off,
+            cuda: dd_daemon::protocol::CudaState::Off,
             error: None,
         },
         uuid::Uuid::now_v7(),
@@ -353,6 +355,7 @@ fn cpu_health() -> HealthState {
         EpStatus {
             active: dd_daemon::protocol::ActiveEp::Cpu,
             coreml: dd_daemon::protocol::CoremlState::Off,
+            cuda: dd_daemon::protocol::CudaState::Off,
             error: None,
         },
         Uuid::now_v7(),
@@ -391,6 +394,25 @@ fn wait_main(
 
 /// A fake detector that reports `CoreML` as its active execution provider.
 struct CoremlFake(FakeDetector);
+
+/// A fake detector that reports CUDA as its active execution provider.
+struct CudaFake(FakeDetector);
+
+impl Detector for CudaFake {
+    fn input_size(&self) -> (u32, u32) {
+        self.0.input_size()
+    }
+
+    fn detect(&mut self, frame: &Rgb24Frame<'_>) -> Result<Vec<Detection>, DetectError> {
+        self.0.detect(frame)
+    }
+
+    fn info(&self) -> DetectorInfo {
+        let mut info = self.0.info();
+        info.ep.active = EpActive::Cuda;
+        info
+    }
+}
 
 impl Detector for CoremlFake {
     fn input_size(&self) -> (u32, u32) {
@@ -551,7 +573,7 @@ fn main_ingest_follows_its_gates_pause_and_url() {
 }
 
 #[test]
-fn main_ingest_waits_for_coreml_unless_overridden() {
+fn main_ingest_waits_for_an_accelerated_ep_unless_overridden() {
     if !ffmpeg_available() {
         eprintln!("skipped: ffmpeg not found");
         return;
@@ -581,6 +603,23 @@ fn main_ingest_waits_for_coreml_unless_overridden() {
     let health = cpu_health();
     let pipeline = Pipeline::start(
         Ok(Box::new(CoremlFake(FakeDetector::empty()))),
+        main_config(1, Some(MAIN_URL), 1.0),
+        PipelineOptions::new(sub).with_main(main, false),
+        Outbox::new(tx),
+        health.clone(),
+    )
+    .unwrap();
+    until(&mut rx, t, |m| state_is(m, CameraState::Analysing));
+    wait_main(&health, t, |m, _| m.state == MainState::Analysing);
+    assert_eq!(main_calls.load(Ordering::SeqCst), 1);
+    pipeline.shutdown();
+
+    // CUDA active: it starts too.
+    let (tx, mut rx) = mpsc::channel(1024);
+    let (sub, main, _, main_calls) = factories();
+    let health = cpu_health();
+    let pipeline = Pipeline::start(
+        Ok(Box::new(CudaFake(FakeDetector::empty()))),
         main_config(1, Some(MAIN_URL), 1.0),
         PipelineOptions::new(sub).with_main(main, false),
         Outbox::new(tx),
