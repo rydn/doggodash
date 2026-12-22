@@ -32,7 +32,7 @@ def opener_of(data: bytes, calls: list | None = None):
 
 
 def test_every_pin_is_exact():
-    pins = [fetch.LLAMA_CPP] + [p for m in fetch.MODELS.values() for p in m.values()]
+    pins = list(fetch.LLAMA_CPP_BUILDS.values()) + [p for m in fetch.MODELS.values() for p in m.values()]
     for p in pins:
         assert re.fullmatch(r"[0-9a-f]{64}", p.sha256), p.name
         assert p.size > 0 and p.url.startswith("https://") and p.url.endswith("/" + p.name)
@@ -41,7 +41,17 @@ def test_every_pin_is_exact():
             assert re.search(r"/resolve/[0-9a-f]{40}/", p.url), p.url
     for m in fetch.MODELS.values():
         assert set(m) == {"model", "mmproj"} and m["mmproj"].name.startswith("mmproj-")
-    assert fetch.LLAMA_CPP_TAG in fetch.LLAMA_CPP.url
+    for build, p in fetch.LLAMA_CPP_BUILDS.items():
+        assert fetch.LLAMA_CPP_TAG in p.url and p.name == f"llama-{fetch.LLAMA_CPP_TAG}-bin-{build}.tar.gz"
+
+
+def test_host_llama_build():
+    assert fetch.host_llama_build("Darwin", "arm64") == "macos-arm64"
+    assert fetch.host_llama_build("Linux", "x86_64") == "ubuntu-vulkan-x64"
+    assert fetch.host_llama_build("Linux", "AMD64") == "ubuntu-vulkan-x64"
+    # no other Linux build is pinned: the macOS one is the default elsewhere
+    assert fetch.host_llama_build("Linux", "aarch64") == "macos-arm64"
+    assert fetch.host_llama_build() in fetch.LLAMA_CPP_BUILDS
 
 
 def test_download_verifies_and_writes_gitignore(tmp_path):
@@ -106,6 +116,21 @@ def make_tar(path: Path, members: list[tuple[str, str, str]]) -> Path:
 TOP = f"llama-{fetch.LLAMA_CPP_TAG}"
 
 
+def test_check_archive_accepts_the_linux_release_layout(tmp_path):
+    # ubuntu-vulkan-x64: .so siblings behind version symlinks, llama-server with RUNPATH $ORIGIN
+    tar = make_tar(
+        tmp_path / "a.tar.gz",
+        [
+            (f"{TOP}/", "dir", ""),
+            (f"{TOP}/llama-server", "file", "bin"),
+            (f"{TOP}/libllama.so.1.1.1", "file", "lib"),
+            (f"{TOP}/libllama.so.1", "sym", "libllama.so.1.1.1"),
+            (f"{TOP}/libllama.so", "sym", "libllama.so.1"),
+        ],
+    )
+    assert fetch.check_archive(tar) == f"{TOP}/llama-server"
+
+
 def test_check_archive_accepts_the_release_layout(tmp_path):
     tar = make_tar(
         tmp_path / "a.tar.gz",
@@ -145,20 +170,27 @@ def test_check_archive_requires_llama_server(tmp_path):
 
 def test_pins_for_and_list(capsys):
     assert fetch.pins_for(None, True) == [fetch.LLAMA_CPP]
+    linux = fetch.LLAMA_CPP_BUILDS["ubuntu-vulkan-x64"]
+    assert fetch.pins_for(None, True, "ubuntu-vulkan-x64") == [linux]
     assert len(fetch.pins_for("smolvlm2-2.2b", False)) == 2
-    assert fetch.main(["--list", "--model", "qwen3-vl-2b"]) == 0
+    assert fetch.main(["--list", "--model", "qwen3-vl-2b", "--llama-build", "macos-arm64"]) == 0
     out = capsys.readouterr().out
     assert fetch.MODELS["qwen3-vl-2b"]["model"].sha256 in out and fetch.LLAMA_CPP.sha256 in out
+    assert fetch.main(["--list", "--model", "none", "--llama-build", "ubuntu-vulkan-x64"]) == 0
+    out = capsys.readouterr().out
+    assert linux.sha256 in out and fetch.LLAMA_CPP.sha256 not in out
 
 
 def test_deploy_pins_agree():
     common = (fetch.REPO / "deploy" / "lib" / "common.sh").read_text()
     assert f'LLAMA_CPP_TAG="{fetch.LLAMA_CPP_TAG}"' in common
-    assert f'LLAMA_CPP_ARCHIVE_SHA256="{fetch.LLAMA_CPP.sha256}"' in common
+    builds = fetch.LLAMA_CPP_BUILDS
+    assert f'LLAMA_CPP_MACOS_ARM64_SHA256="{builds["macos-arm64"].sha256}"' in common
+    assert f'LLAMA_CPP_UBUNTU_VULKAN_X64_SHA256="{builds["ubuntu-vulkan-x64"].sha256}"' in common
 
 
 def test_models_md_lists_every_pin():
     doc = (fetch.REPO / "models" / "MODELS.md").read_text()
-    for p in [fetch.LLAMA_CPP] + [p for m in fetch.MODELS.values() for p in m.values()]:
-        assert p.sha256 in doc, p.name
+    for p in list(fetch.LLAMA_CPP_BUILDS.values()) + [p for m in fetch.MODELS.values() for p in m.values()]:
+        assert p.sha256 in doc and p.name in doc, p.name
     assert fetch.QWEN_REVISION in doc and fetch.SMOL_REVISION in doc

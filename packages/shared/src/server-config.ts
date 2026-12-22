@@ -153,6 +153,20 @@ const pathValue = z
   );
 
 /** An executable: a bare name (looked up in PATH) or a path like any other. */
+/** Video decoders the daemon can ask ffmpeg for (dd-ingest HwAccel). */
+const hwaccelValue = z.enum(["none", "videotoolbox", "cuda"]);
+export type Hwaccel = z.infer<typeof hwaccelValue>;
+
+/** The main stream decoder when the config does not say: VideoToolbox on macOS only. */
+export function defaultMainHwaccel(platform: string = process.platform): Hwaccel {
+  return platform === "darwin" ? "videotoolbox" : "none";
+}
+
+/** Where ffmpeg and ffprobe are when the config does not say: Homebrew on macOS, apt elsewhere. */
+export function defaultFfmpegDir(platform: string = process.platform): string {
+  return platform === "darwin" ? "/opt/homebrew/bin" : "/usr/bin";
+}
+
 const executable = pathValue;
 
 /** A model file's hash: the daemon refuses a file with another one. */
@@ -236,8 +250,9 @@ export const serverConfigSchema = z
       .prefault({}),
     ffmpeg: z
       .strictObject({
-        ffmpeg: executable.default("/opt/homebrew/bin/ffmpeg"),
-        ffprobe: executable.default("/opt/homebrew/bin/ffprobe"),
+        /** Defaults to Homebrew's on macOS, /usr/bin's (apt) elsewhere (defaultFfmpegDir). */
+        ffmpeg: executable.optional(),
+        ffprobe: executable.optional(),
       })
       .prefault({}),
     analytics: z
@@ -253,8 +268,11 @@ export const serverConfigSchema = z
         model_sha256: sha256.default(RFDETR_N_SHA256),
         /** auto: CPU first, CoreML swapped in once compiled (macOS); cpu: never CoreML. */
         execution_provider: z.enum(["auto", "coreml", "cpu"]).default("auto"),
-        /** Decoding the 640x360 substream in software costs little; videotoolbox to compare. */
-        hwaccel: z.enum(["none", "videotoolbox"]).default("none"),
+        /**
+         * Decoding the 640x360 substream in software costs little; videotoolbox (macOS) or cuda
+         * (NVDEC, Linux with an NVIDIA GPU and an ffmpeg built with it) to compare.
+         */
+        hwaccel: hwaccelValue.default("none"),
         /** Frames analysed per second without, and while there is, a dog track. */
         idle_fps: analyticsFps.default(5),
         active_fps: analyticsFps.default(10),
@@ -264,8 +282,11 @@ export const serverConfigSchema = z
          */
         tile_fps: tileFps.default(DEFAULT_TILE_FPS),
         crop_fps: cropFps.default(DEFAULT_CROP_FPS),
-        /** Decoding the 2K main stream in software is costly: videotoolbox by default. */
-        main_hwaccel: z.enum(["none", "videotoolbox"]).default("videotoolbox"),
+        /**
+         * Decoding the 2K main stream in software is costly: videotoolbox by default on macOS,
+         * none elsewhere (defaultMainHwaccel); cuda decodes on an NVIDIA GPU (NVDEC).
+         */
+        main_hwaccel: hwaccelValue.optional(),
         /** The main stream pass normally needs CoreML; true also runs it on the CPU (tests). */
         main_on_cpu: z.boolean().default(false),
         /**
@@ -333,7 +354,7 @@ export const serverConfigSchema = z
           .regex(/^[A-Za-z0-9._-]{1,100}$/, "must be 1-100 letters, digits, . _ or -")
           .default("qwen3-vl-2b-instruct-q4_k_m"),
         threads: z.number().int().min(1).max(32).default(4),
-        /** Layers offloaded to Metal (0: CPU only). */
+        /** Layers offloaded to the GPU, Metal on macOS, Vulkan on Linux (0: CPU only). */
         gpu_layers: z.number().int().min(0).max(999).default(99),
         ctx_size: z.number().int().min(1024).max(32768).default(4096),
         /**
@@ -458,13 +479,15 @@ export const serverConfigSchema = z
 type RawServerConfig = z.output<typeof serverConfigSchema>;
 
 /**
- * Validated server config with every path absolute (~ expanded) and go2rtc.binary,
- * analytics.binary, analytics.model, analytics.audio_model, analytics.embed_model,
+ * Validated server config with every path absolute (~ expanded) and go2rtc.binary, ffmpeg.*,
+ * analytics.main_hwaccel, analytics.binary, analytics.model, analytics.audio_model, analytics.embed_model,
  * analytics.pose_model, vlm.server_binary / model / mmproj and vlm.gemini.api_key_file filled in.
  */
 export type ServerConfig = RawServerConfig & {
   go2rtc: RawServerConfig["go2rtc"] & { binary: string };
+  ffmpeg: { ffmpeg: string; ffprobe: string };
   analytics: RawServerConfig["analytics"] & {
+    main_hwaccel: Hwaccel;
     binary: string;
     model: string;
     audio_model: string;
@@ -490,6 +513,8 @@ export interface ParseServerConfigOptions {
   source?: string;
   /** Home directory for ~ (default: os.homedir()). */
   homeDir?: string;
+  /** Picks the platform defaults (ffmpeg paths, main_hwaccel); default: process.platform. */
+  platform?: string;
 }
 
 function expandPath(value: string, baseDir: string, home: string): string {
@@ -533,6 +558,7 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
 
   const config = result.data;
   const home = options.homeDir ?? homedir();
+  const platform = options.platform ?? process.platform;
   const path = (value: string) => expandPath(value, options.baseDir, home);
   // A bare executable name stays as is and is looked up in PATH; write ./name for a local file.
   const exe = (value: string) =>
@@ -558,9 +584,13 @@ export function parseServerConfig(text: string, options: ParseServerConfigOption
           ? join(dataDir, "bin", "go2rtc")
           : exe(config.go2rtc.binary),
     },
-    ffmpeg: { ffmpeg: exe(config.ffmpeg.ffmpeg), ffprobe: exe(config.ffmpeg.ffprobe) },
+    ffmpeg: {
+      ffmpeg: exe(config.ffmpeg.ffmpeg ?? join(defaultFfmpegDir(platform), "ffmpeg")),
+      ffprobe: exe(config.ffmpeg.ffprobe ?? join(defaultFfmpegDir(platform), "ffprobe")),
+    },
     analytics: {
       ...config.analytics,
+      main_hwaccel: config.analytics.main_hwaccel ?? defaultMainHwaccel(platform),
       binary:
         config.analytics.binary === undefined
           ? join(dataDir, "bin", "dd-daemon")
@@ -684,8 +714,8 @@ export function serverDataPaths(config: ServerConfig): ServerDataPaths {
 
 /**
  * The yaml layer of the runtime settings (settings rows override it). `platform` picks the default
- * caption provider (local on macOS arm64, off elsewhere; apps/server vlm/platform.ts); without it
- * the local VLM counts as unsupported.
+ * caption provider (local on macOS arm64 and Linux x64, off elsewhere; apps/server
+ * vlm/platform.ts); without it the local VLM counts as unsupported.
  */
 export function settingsFromServerConfig(
   config: ServerConfig,

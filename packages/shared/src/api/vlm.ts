@@ -130,7 +130,7 @@ export type GeminiSettings = z.infer<typeof geminiSettingsSchema>;
 export type VlmSettings = z.infer<typeof vlmSettingsSchema>;
 export type VlmSettingsPatch = z.infer<typeof vlmSettingsPatchSchema>;
 
-/** Where this host can run the local VLM (macOS arm64); picks the default provider only. */
+/** Where this host can run the local VLM (macOS arm64, Linux x64); picks the default provider. */
 export interface VlmPlatform {
   localSupported: boolean;
 }
@@ -204,7 +204,7 @@ export const vlmStatusSchema = z.object({
   sinceMs: msSchema,
   /** The active provider (off when captions are off by provider). */
   provider: vlmProviderSchema,
-  /** Whether this host can run the local VLM (macOS arm64); a hint for the picker. */
+  /** Whether this host can run the local VLM (macOS arm64, Linux x64); a hint for the picker. */
   localSupported: z.boolean(),
   /**
    * The active provider's model; null when none is configured. sha256 is the GGUF hash for local

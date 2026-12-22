@@ -26,7 +26,9 @@ const CONFIG_DIR = fileURLToPath(new URL("../../../config/", import.meta.url));
 const read = (name: string) => readFileSync(join(CONFIG_DIR, name), "utf8");
 const BASE = "/srv/doggodash/config";
 const HOME = "/Users/someone";
-const parse = (text: string) => parseServerConfig(text, { baseDir: BASE, homeDir: HOME });
+// The macOS defaults (ffmpeg paths, main_hwaccel) on every CI host; Linux ones are tested below.
+const parse = (text: string, platform = "darwin") =>
+  parseServerConfig(text, { baseDir: BASE, homeDir: HOME, platform });
 const MINIMAL = "version: 1\nrecordings:\n  dir: /Volumes/Footage/rec\n";
 
 function errorOf(fn: () => unknown): string {
@@ -282,6 +284,31 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     );
   });
 
+  it("picks the platform defaults: Homebrew ffmpeg and videotoolbox on macOS only", () => {
+    const mac = parse(MINIMAL, "darwin");
+    expect(mac.ffmpeg).toEqual({
+      ffmpeg: "/opt/homebrew/bin/ffmpeg",
+      ffprobe: "/opt/homebrew/bin/ffprobe",
+    });
+    expect(mac.analytics.main_hwaccel).toBe("videotoolbox");
+    const linux = parse(MINIMAL, "linux");
+    expect(linux.ffmpeg).toEqual({ ffmpeg: "/usr/bin/ffmpeg", ffprobe: "/usr/bin/ffprobe" });
+    expect(linux.analytics.main_hwaccel).toBe("none");
+    expect(linux.analytics.hwaccel).toBe("none");
+    expect(linux.analytics.execution_provider).toBe("auto");
+    // Set explicitly, the platform does not matter; cuda is NVDEC on Linux.
+    const cuda = parse(
+      `${MINIMAL}ffmpeg: { ffmpeg: ffmpeg }\nanalytics: { hwaccel: cuda, main_hwaccel: cuda }\n`,
+      "linux",
+    );
+    expect(cuda.ffmpeg.ffmpeg).toBe("ffmpeg");
+    expect(cuda.ffmpeg.ffprobe).toBe("/usr/bin/ffprobe");
+    expect(cuda.analytics).toMatchObject({ hwaccel: "cuda", main_hwaccel: "cuda" });
+    expect(
+      parse(`${MINIMAL}analytics: { main_hwaccel: videotoolbox }\n`, "linux").analytics,
+    ).toMatchObject({ main_hwaccel: "videotoolbox" });
+  });
+
   it("accepts the analytics options", () => {
     const config = parse(`${MINIMAL}analytics:
   enabled: false
@@ -366,7 +393,6 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     ["recordings: { dir: r }\nanalytics: { model_sha256: ABC }", "analytics.model_sha256"],
     [`recordings: { dir: r }\nanalytics: { model_sha256: ${"A".repeat(64)} }`, "model_sha256"],
     ["recordings: { dir: r }\nanalytics: { execution_provider: gpu }", "analytics.execution_pr"],
-    ["recordings: { dir: r }\nanalytics: { hwaccel: cuda }", "analytics.hwaccel"],
     ["recordings: { dir: r }\nanalytics: { idle_fps: 3 }", "analytics.idle_fps"],
     ["recordings: { dir: r }\nanalytics: { active_fps: 20 }", "analytics.active_fps"],
     ["recordings: { dir: r }\nanalytics: { idle_fps: 10, active_fps: 5 }", "analytics.active_fps"],
@@ -374,7 +400,8 @@ ffmpeg: { ffmpeg: ~/bin/ffmpeg, ffprobe: ffprobe }
     ["recordings: { dir: r }\nanalytics: { tile_fps: -1 }", "analytics.tile_fps"],
     ["recordings: { dir: r }\nanalytics: { crop_fps: 0 }", "analytics.crop_fps"],
     ["recordings: { dir: r }\nanalytics: { crop_fps: 10 }", "analytics.crop_fps"],
-    ["recordings: { dir: r }\nanalytics: { main_hwaccel: cuda }", "analytics.main_hwaccel"],
+    ["recordings: { dir: r }\nanalytics: { main_hwaccel: vaapi }", "analytics.main_hwaccel"],
+    ["recordings: { dir: r }\nanalytics: { hwaccel: vaapi }", "analytics.hwaccel"],
     ["recordings: { dir: r }\nanalytics: { main_on_cpu: 1 }", "analytics.main_on_cpu"],
   ])("rejects %s", (body, path) => {
     expect(errorOf(() => parse(`version: 1\n${body}\n`))).toContain(path);

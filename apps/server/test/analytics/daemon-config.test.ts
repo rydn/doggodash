@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   defaultAnalyticsSettings,
   defaultBehaviourSettings,
+  defaultMainHwaccel,
   RTMPOSE_M_AP10K_SHA256,
   serverDataPaths,
 } from "@doggodash/shared";
@@ -457,7 +458,7 @@ describe("the config file", () => {
       model: { path: join(dir, "models", "rfdetr-n.onnx"), sha256: server.analytics.model_sha256 },
       ep: "auto",
       hwaccel: "none",
-      mainHwaccel: "videotoolbox",
+      mainHwaccel: defaultMainHwaccel(),
       mainOnCpu: false,
       ffmpeg: "ffmpeg",
       logLevel: "off",

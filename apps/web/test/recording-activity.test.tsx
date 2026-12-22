@@ -158,6 +158,15 @@ function renderWith(node: ReactNode) {
   render(<QueryClientProvider client={client}>{element}</QueryClientProvider>);
 }
 
+/** Pins Date (only) to the fixtures' day, so "kept until" does not turn into "due" as days pass. */
+function pinClock(): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(T0 + HOUR);
+}
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("tier band math", () => {
   const view = { startMs: T0, endMs: T0 + HOUR };
 
@@ -234,6 +243,7 @@ describe("footage lifetime", () => {
   });
 
   it("FootageLine asks the recording endpoint per segment over the event", async () => {
+    pinClock();
     const stub = fetchStub({
       "GET /api/summaries/cameras/fake-1/recording": {
         body: activity([bucket({ keptUntilMs: T0 + 3 * DAY, keptBy: "dog" })], {
@@ -275,6 +285,7 @@ describe("window summary wording", () => {
   });
 
   it("the hour sheet shows facts, dogs, barks with drawer links, behaviours and captions", async () => {
+    pinClock();
     const stub = fetchStub({
       "GET /api/summaries/window": { body: windowFixture() },
       "GET /api/summaries/cameras/fake-1/recording": {

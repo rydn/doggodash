@@ -50,7 +50,7 @@ go2rtc:
   webrtc_listen: ":8555"
   # Addresses browsers can reach the listener on, e.g. ["192.0.2.20:8555", "<tailscale-ip>:8555"].
   webrtc_candidates: []
-ffmpeg:
+ffmpeg: # default: /opt/homebrew/bin/... on macOS, /usr/bin/... (apt) on Linux
   ffmpeg: /opt/homebrew/bin/ffmpeg
   ffprobe: /opt/homebrew/bin/ffprobe
 analytics:
@@ -64,8 +64,8 @@ analytics:
   # sha256 of the model file (models/MODELS.md); the daemon refuses a file with another hash.
   # Quote it: YAML reads an all-digit hash as a number.
   model_sha256: "9a56ccc483bab0d36a79ba2dce4b447aef9025746ff0e633fb9fc1dd81db1334"
-  execution_provider: auto # auto (CPU, then CoreML once compiled), coreml or cpu
-  hwaccel: none # none (software decode) or videotoolbox
+  execution_provider: auto # auto (CPU, then CoreML once compiled; CPU only off macOS), coreml or cpu
+  hwaccel: none # none (software decode), videotoolbox (macOS) or cuda (NVDEC on Linux)
   # Frames analysed per second, normally and while a dog is tracked: 2, 2.5, 5 or 10.
   idle_fps: 5
   active_fps: 10
@@ -76,7 +76,9 @@ analytics:
   # both in their detection settings. It runs only on CoreML unless main_on_cpu is true.
   tile_fps: 1
   crop_fps: 5
-  main_hwaccel: videotoolbox # none (software decode) or videotoolbox
+  # none (software decode), videotoolbox (macOS) or cuda (NVDEC: Linux, NVIDIA GPU, an ffmpeg
+  # built with it). Default: videotoolbox on macOS, none elsewhere.
+  # main_hwaccel: videotoolbox
   main_on_cpu: false
   # Bark detection: the daemon also listens to each camera's audio track from go2rtc (on the
   # stream the recorder has held for 30 s, never an extra camera session) and scores it with
@@ -118,7 +120,7 @@ vlm:
   mmproj_sha256: "c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5"
   model_name: qwen3-vl-2b-instruct-q4_k_m # shown with every caption
   threads: 4
-  gpu_layers: 99 # layers on Metal; 0 runs on the CPU only
+  gpu_layers: 99 # layers on the GPU (Metal on macOS, Vulkan on Linux); 0 runs on the CPU only
   ctx_size: 4096
   # Google Gemini, the optional cloud caption provider (docs/summaries-design.md section 8). It is
   # never used unless an admin chooses it in Settings and accepts the privacy notice; it then gets

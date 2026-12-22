@@ -62,7 +62,7 @@ audio_model="$REPO/models/yamnet.onnx"
 audio_model_required=0
 embed_model="$REPO/models/dinov2-s.onnx"
 embed_model_required=0
-vlm_server="$REPO/models/vlm/llama-$LLAMA_CPP_TAG-bin-macos-arm64.tar.gz"
+vlm_server="$REPO/models/vlm/$LLAMA_CPP_ARCHIVE"
 vlm_server_required=0
 vlm_model="$REPO/models/vlm/Qwen3VL-2B-Instruct-Q4_K_M.gguf"
 vlm_model_required=0
@@ -218,7 +218,7 @@ if [ -n "$render_only" ]; then
 fi
 
 # ---- checks ----
-[ "$(uname -s)" = Darwin ] || die "macOS only"
+[ "$(uname -s)" = Darwin ] || die "macOS only (deploy/linux/install.sh is the Linux installer)"
 [ "$(id -u)" -ne 0 ] || die "run as the DoggoDash user, not root (LaunchAgents live in the user's session)"
 major="$(node_major "$node")"
 [ "$major" = 26 ] || die "Node 26 required, $node reports major '${major:-none}'"

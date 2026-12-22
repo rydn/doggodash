@@ -6,7 +6,8 @@ it comes back on its own after a power cut, never sleeps, never restarts for upd
 and has a dedicated disk for footage. Plan reference: `docs/implementation_plan.md`, phase 0.5b
 and section 7 (user choices).
 
-Fill in the blanks as you go and tick each item.
+Fill in the blanks as you go and tick each item. For a Linux host instead, see
+[Linux host (systemd)](#linux-host-systemd) at the end.
 
 ## Machine
 
@@ -146,3 +147,58 @@ Footage is not backed up (14-day rolling window, too large). Everything else is.
 - [ ] Pull the power cord, plug it back in: the Mac boots, logs in, mounts the footage disk,
       starts every service, and both cameras are recording again within a few minutes. Record
       the time it took: _fill in_.
+
+## Linux host (systemd)
+
+The same services run on a Linux machine (tested target: Ubuntu 26.04 on x86_64, 8 threads,
+14 GB RAM, an NVIDIA GPU with 4 GB and the proprietary driver; no CUDA toolkit needed) as systemd
+**user** units of a service user. Install steps are in `deploy/README.md` (Linux); this is the
+host side. Fill in the blanks as you go, placeholders only in anything committed.
+
+| Item | Value |
+|---|---|
+| Model / CPU / RAM / GPU | _fill in_ |
+| Distribution and kernel | _fill in_ |
+| NVIDIA driver version (`nvidia-smi`) | _fill in_ |
+| Data partition (size, UUID from `lsblk -o NAME,UUID`) | _fill in_ (keep the UUID out of the repo) |
+
+- [ ] **Service user**: a normal user (no sudo needed day to day) that owns the checkout.
+- [ ] **Root bootstrap, once**: `sudo deploy/linux/bootstrap-root.sh --user <service-user>
+      --data-uuid <partition-uuid>` (add `--lan-cidr <lan-cidr>` to limit ssh to the LAN). It
+      installs the apt packages (ffmpeg, ntfy, vulkan-tools, build tools), adds the data
+      partition to `/etc/fstab` (`nofail`) at `/srv/doggodash` and makes the bare mount point
+      immutable so nothing can fill the root disk while the partition is missing, enables
+      lingering for the user (its services start at boot without a login), ignores the lid and
+      masks the sleep targets, enables ufw (ssh plus the tailnet) and installs Tailscale. Reboot
+      once afterwards.
+- [ ] **Data mount**: `findmnt /srv/doggodash` shows the partition after a reboot; the data dir
+      (`/srv/doggodash/data`) and `recordings.dir` (e.g. `/srv/doggodash/recordings`, with
+      `recordings.require_mount: /srv/doggodash`) are on it. Install with
+      `--require-mount /srv/doggodash`, so the units wait for it.
+- [ ] **Lingering**: `loginctl show-user <service-user> --property=Linger` says `yes`.
+- [ ] **Tools as the service user**: Node 26 (`.node-version`; a Node 26 tarball or nvm, then pass
+      `--node` if it is not on PATH), pnpm via `corepack enable`, Rust via rustup, shellcheck for
+      `deploy/test.sh`. ffmpeg 8 and ntfy come from apt (`ffmpeg -version`: _fill in_).
+- [ ] **GPU for captions**: `vulkaninfo --summary` lists the NVIDIA GPU (the driver's Vulkan
+      ICD); llama.cpp's Vulkan build offloads `vlm.gpu_layers` to it. The 2B caption model and
+      its projector fit in 4 GB. Without a GPU it runs on the CPU, slower.
+- [ ] **Vision daemon on the CPU**: there is no CoreML on Linux, so RF-DETR runs on the CPU
+      execution provider (the health page shows `CPU`), and the small-dog main stream pass stays
+      off. The CPU figures above are from an Apple M4 Pro: measure here with both cameras (the
+      health page's inference p95 and dropped frames) and note it: _fill in_.
+- [ ] **Remote access**: `tailscale status` shows the host; key expiry disabled for it in the
+      admin console. `tailscale serve --bg --https=443 http://127.0.0.1:8080` gives the app
+      HTTPS on `https://<host>.<tailnet>.ts.net` (add that to `http.public_origins`, and set
+      `http.host: 127.0.0.1`); `tailscale serve status` shows it. Tailscale name: _fill in_.
+- [ ] **Updates**: unattended-upgrades installs security updates but must not reboot on its own
+      (`Unattended-Upgrade::Automatic-Reboot "false"`, the default); reboot by hand and check
+      that the units came back (`systemctl --user status doggodash-server`).
+- [ ] **Logs**: the server logs to the journal (`journalctl --user -u doggodash-server`),
+      redacted like `server.log` on macOS. Make the journal persistent if it is not
+      (`/var/log/journal` exists) and cap it (`SystemMaxUse=` in `journald.conf`).
+- [ ] **Backups**: as on macOS, everything but footage: the checkout, the config sources (the
+      installer copies them into `<data dir>/config/`), the database backups in
+      `<data dir>/backups/`.
+- [ ] **Final check**: pull the power, power on: the host boots, mounts the data partition, the
+      user manager starts the units without a login, and both cameras record again within a
+      few minutes. Time it took: _fill in_.

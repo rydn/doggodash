@@ -21,6 +21,7 @@ import {
   draftOverrides,
 } from "../src/pages/camera/CameraPage.js";
 import { ZoneEditor } from "../src/pages/camera/ZoneEditor.js";
+import { mainStateText } from "../src/pages/health/AnalyticsCard.js";
 import { HealthPage } from "../src/pages/health/index.js";
 import { SettingsPage } from "../src/pages/settings/index.js";
 import { notificationFixture, settingsFixture, systemStatusFixture } from "./admin-fixtures.js";
@@ -714,5 +715,32 @@ describe("SettingsPage analytics section", () => {
     });
     expect(save.disabled).toBe(true);
     expect(screen.getByRole("alert").textContent).toMatch(/smallest box must be smaller/);
+  });
+});
+
+describe("mainStateText", () => {
+  const main = {
+    state: "cpu_ep",
+    reason: null,
+    fpsIn: 0,
+    tilePassesPerS: 0,
+    cropsPerS: 0,
+    inferPerS: 0,
+    tilePassesSkipped: 0,
+    staleFrames: 0,
+    staticMasked: 0,
+  } as const;
+
+  it("warns while CoreML may still arrive, not when there is none (CPU only, Linux)", () => {
+    expect(mainStateText(main, { active: "cpu", coreml: "compiling", error: null })).toEqual({
+      text: "waiting for CoreML",
+      tone: "warn",
+    });
+    expect(mainStateText(main, { active: "cpu", coreml: "failed", error: null }).tone).toBe("warn");
+    expect(mainStateText(main, { active: "cpu", coreml: "off", error: null })).toEqual({
+      text: "off (needs CoreML)",
+      tone: "muted",
+    });
+    expect(mainStateText(main).tone).toBe("warn");
   });
 });

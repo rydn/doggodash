@@ -21,7 +21,10 @@ import {
 } from "./services.js";
 import { acquireInstanceLock, killStaleChildren } from "./supervisor/pidfiles.js";
 
-/** launchd's ExitTimeOut is 30 s: everything must be down well before that. */
+/**
+ * launchd's ExitTimeOut and the systemd unit's TimeoutStopSec (deploy/linux) are 30 s: everything
+ * must be down well before that.
+ */
 export const SHUTDOWN_TIMEOUT_MS = 25_000;
 
 export interface BootOptions {

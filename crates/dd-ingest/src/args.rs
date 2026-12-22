@@ -27,14 +27,28 @@ use crate::frame::{MAIN_CANVAS, OutputSpec, SUB_OUTPUT};
 pub const RTSP_IO_TIMEOUT_US: u64 = 5_000_000;
 
 /// Decoder choice. Software decode of a 640x360 H.264 sub stream costs 2-3 % of one core;
-/// `videotoolbox` exists so the soak can compare, and is the main stream's default (set by the
-/// daemon config, not here).
+/// `videotoolbox` exists so the soak can compare, and is the main stream's default on macOS (set
+/// by the daemon config, not here). `cuda` is NVDEC on Linux with an NVIDIA GPU: decoded frames
+/// come back to system memory and take the software scale chain, and ffmpeg decodes in
+/// software when the GPU or its driver is missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HwAccel {
     #[default]
     None,
     VideoToolbox,
+    Cuda,
+}
+
+impl HwAccel {
+    /// The `-hwaccel` value, `None` for software decode.
+    pub const fn ffmpeg_name(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::VideoToolbox => Some("videotoolbox"),
+            Self::Cuda => Some("cuda"),
+        }
+    }
 }
 
 /// What ffmpeg reads.
@@ -207,8 +221,8 @@ pub fn output_command(
             // the fps filter would fill the jump with duplicates (task #97). The cameras send no
             // B-frames, so arrival order is presentation order.
             args.extend(["-use_wallclock_as_timestamps".into(), "1".into()]);
-            if hwaccel == HwAccel::VideoToolbox {
-                args.extend(["-hwaccel".into(), "videotoolbox".into()]);
+            if let Some(name) = hwaccel.ffmpeg_name() {
+                args.extend(["-hwaccel".into(), name.into()]);
             }
             args.extend(["-i".into(), url.clone()]);
         }
@@ -377,6 +391,28 @@ mod tests {
         let v: HwAccel = serde_json_like("videotoolbox");
         assert_eq!(v, HwAccel::VideoToolbox);
         assert_eq!(serde_json_like::<HwAccel>("none"), HwAccel::None);
+        assert_eq!(serde_json_like::<HwAccel>("cuda"), HwAccel::Cuda);
+    }
+
+    #[test]
+    fn cuda_decodes_on_the_gpu_and_scales_in_software() {
+        let input = Input::rtsp("rtsp://127.0.0.1:8554/garden_main?video").unwrap();
+        for cmd in [
+            main_canvas_command("ffmpeg", &input, HwAccel::Cuda),
+            ffmpeg_command("ffmpeg", &input, HwAccel::Cuda),
+        ] {
+            let args = &cmd.args;
+            let hw = args.iter().position(|a| a == "-hwaccel").unwrap();
+            assert_eq!(args[hw + 1], "cuda");
+            assert!(hw < args.iter().position(|a| a == "-i").unwrap());
+            // No GPU scale chain, so no fallback: frames come back to system memory.
+            assert!(!args.iter().any(|a| a == "-hwaccel_output_format"));
+            assert_eq!(cmd.fallback_args, None);
+            let vf = args.iter().position(|a| a == "-vf").unwrap();
+            assert_eq!(args[vf + 1], video_filter(cmd.output));
+        }
+        let lavfi = ffmpeg_command("ffmpeg", &Input::lavfi("testsrc2"), HwAccel::Cuda);
+        assert!(!lavfi.args.join(" ").contains("hwaccel"));
     }
 
     /// No `serde_json` in this crate: deserialize a unit variant name through serde's value

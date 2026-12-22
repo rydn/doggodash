@@ -56,7 +56,7 @@ use dd_vision::embed::{
     JPEG_QUALITY, POSE_INPUT_LEN, POSE_SIZE, PoseCrop, PoseEstimator, PostureConfig, PostureHead,
     RtmPose, RtmPoseConfig, encode_jpeg, encode_vector, letterbox, pose_crop,
 };
-use dd_vision::session::{Ep, LoadError, SessionOptions, coreml_cache_dir};
+use dd_vision::session::{Ep, LoadError, SessionOptions, coreml_cache_dir, coreml_supported};
 use dd_vision::tiling::Resampler;
 use dd_vision::track::{self, Observation, TrackState, TrackView};
 use uuid::Uuid;
@@ -754,7 +754,7 @@ fn load_pose(
             c.session = SessionOptions {
                 intra_threads: config.intra_threads(),
             };
-            if config.ep == EmbedEp::Auto {
+            if config.ep == EmbedEp::Auto && coreml_supported() {
                 c.ep = Ep::Coreml {
                     cache_dir: Some(coreml_cache_dir(&coreml_root.join("pose"), sha256)),
                 };
@@ -794,7 +794,7 @@ pub fn load_embedder(config: &EmbedderDaemonConfig, coreml_root: &Path) -> Embed
             c.session = SessionOptions {
                 intra_threads: config.intra_threads(),
             };
-            if config.ep == EmbedEp::Auto {
+            if config.ep == EmbedEp::Auto && coreml_supported() {
                 c.ep = Ep::Coreml {
                     cache_dir: Some(coreml_cache_dir(&coreml_root.join("embed"), sha256)),
                 };

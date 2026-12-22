@@ -1,10 +1,16 @@
 # shellcheck shell=bash
-# Helpers shared by the deploy scripts. Sourced, never run. Written for the bash 3.2 that
-# ships with macOS (no associative arrays, no mapfile, no ${var,,}).
+# Helpers shared by the deploy scripts (deploy/ for macOS, deploy/linux/ for Linux). Sourced,
+# never run. Written for the bash 3.2 that ships with macOS (no associative arrays, no mapfile,
+# no ${var,,}). GNU and BSD stat, mv and sha256sum/shasum are told apart by what is installed;
+# the linkage tools (otool on macOS, ldd on Linux), the system library directories and the
+# llama.cpp archive follow DEPLOY_OS.
 
 # Bash 5.2 treats "&" in ${var//pattern/replacement} as the matched text; turn that off so
 # replacements are literal on every bash version.
 shopt -u patsub_replacement 2>/dev/null || true
+
+# Darwin or Linux: which tools the helpers below use. The tests set it to exercise both.
+DEPLOY_OS="${DEPLOY_OS:-$(uname -s)}"
 
 log() { printf '%s\n' "$*" >&2; }
 die() {
@@ -80,7 +86,24 @@ node_major() {
 
 # sha256 of a file as 64 lowercase hex digits (read from stdin, so no name escaping).
 sha256_of() {
-  shasum -a 256 <"$1" | awk '{ print $1 }'
+  if command -v sha256sum >/dev/null; then
+    sha256sum <"$1" | awk '{ print $1 }'
+  else
+    shasum -a 256 <"$1" | awk '{ print $1 }'
+  fi
+}
+
+# True with GNU coreutils (Linux), false with the BSD tools macOS ships.
+gnu_coreutils() { stat --version >/dev/null 2>&1; }
+
+# Permission bits of a file in octal, e.g. 600.
+file_mode() {
+  if gnu_coreutils; then stat -c '%a' "$1"; else stat -f '%Lp' "$1"; fi
+}
+
+# Inode number of a file.
+file_inode() {
+  if gnu_coreutils; then stat -c '%i' "$1"; else stat -f '%i' "$1"; fi
 }
 
 # install_file <src> <dest> <mode> [sha256]
@@ -131,6 +154,30 @@ install_secret_file() {
   log "installed $dest (mode 600)"
 }
 
+# install_ntfy_token_env <token file> <dest>: DOGGODASH_NTFY_TOKEN=<token> into dest (an
+# EnvironmentFile of the systemd server unit), mode 0600 in a 0700 directory from creation
+# (umask 077), through shell builtins only: the token is never printed or on a command line.
+install_ntfy_token_env() {
+  local token staged
+  [ -f "$1" ] || die "ntfy token file not found"
+  token="$(tr -d '[:space:]' <"$1")"
+  case "$token" in
+  tk_*[!A-Za-z0-9_]*) die "ntfy token file must hold just the tk_... token" ;;
+  tk_?*) ;;
+  *) die "ntfy token file must hold just the tk_... token" ;;
+  esac
+  (umask 077 && mkdir -p "$(dirname "$2")")
+  chmod 700 "$(dirname "$2")"
+  staged="$(dirname "$2")/.$(basename "$2").install.$$"
+  (
+    trap 'rm -f "$staged"' EXIT
+    umask 077
+    printf 'DOGGODASH_NTFY_TOKEN=%s\n' "$token" >"$staged" && chmod 600 "$staged" &&
+      mv -f "$staged" "$2"
+  ) || die "could not install $2"
+  log "installed $2 (mode 600)"
+}
+
 # shared_sha256 <repo> <NAME>: the 64-hex constant NAME from packages/shared/src/server-config.ts,
 # on one line or, as the formatter wraps a long one, with the value on the next line.
 shared_sha256() {
@@ -160,13 +207,26 @@ dinov2_s_sha256() { shared_sha256 "$1" DINOV2_S_SHA256; }
 # (the same value as models/MODELS.md and the example config).
 rtmpose_sha256() { shared_sha256 "$1" RTMPOSE_M_AP10K_SHA256; }
 
-# The llama.cpp build that runs the VLM (llama-server, MIT, macOS arm64 with Metal), as pinned
-# in tools/fetch-vlm/fetch.py (its tests check that the two agree) and models/MODELS.md.
-# LLAMA_CPP_ARCHIVE_SHA256 is the sha256 of llama-<tag>-bin-macos-arm64.tar.gz.
+# The llama.cpp build that runs the VLM (llama-server, MIT), as pinned in
+# tools/fetch-vlm/fetch.py (its tests check that the two agree) and models/MODELS.md: one archive
+# of the same release per host, llama-<tag>-bin-macos-arm64.tar.gz (Metal) on macOS and
+# llama-<tag>-bin-ubuntu-vulkan-x64.tar.gz (Vulkan) on Linux. LLAMA_CPP_ARCHIVE is this host's
+# archive name and LLAMA_CPP_ARCHIVE_SHA256 its sha256.
 # shellcheck disable=SC2034 # used by the scripts that source this file
 LLAMA_CPP_TAG="b13040"
-# shellcheck disable=SC2034
-LLAMA_CPP_ARCHIVE_SHA256="49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e"
+LLAMA_CPP_MACOS_ARM64_SHA256="49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e"
+LLAMA_CPP_UBUNTU_VULKAN_X64_SHA256="e6c620757a8b2dca87356d082215153cd5517492f5cd405a184d9f1e3c1e0f16"
+if [ "$DEPLOY_OS" = Linux ]; then
+  # shellcheck disable=SC2034
+  LLAMA_CPP_ARCHIVE="llama-$LLAMA_CPP_TAG-bin-ubuntu-vulkan-x64.tar.gz"
+  # shellcheck disable=SC2034
+  LLAMA_CPP_ARCHIVE_SHA256="$LLAMA_CPP_UBUNTU_VULKAN_X64_SHA256"
+else
+  # shellcheck disable=SC2034
+  LLAMA_CPP_ARCHIVE="llama-$LLAMA_CPP_TAG-bin-macos-arm64.tar.gz"
+  # shellcheck disable=SC2034
+  LLAMA_CPP_ARCHIVE_SHA256="$LLAMA_CPP_MACOS_ARM64_SHA256"
+fi
 
 # The VLM files install.sh puts under <data dir>/models/vlm/ (Qwen3-VL-2B-Instruct GGUF Q4_K_M and
 # its F16 projector, written by tools/fetch-vlm; models/MODELS.md). The server checks the same
@@ -177,37 +237,82 @@ VLM_MODEL_SHA256="089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2
 # shellcheck disable=SC2034
 VLM_MMPROJ_SHA256="c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5"
 
+# ldd_libraries <binary>: what ldd resolves each library the binary loads to, one per line: a path,
+# or "not found:<name>" (Linux). The kernel's vDSO has no file and is left out.
+ldd_libraries() {
+  local out
+  out="$(ldd "$1" 2>/dev/null)" || die "ldd failed for $(basename "$1") (is it a dynamic executable?)"
+  printf '%s\n' "$out" | sed -n \
+    -e 's/^[[:space:]]*\([^[:space:]]*\) => not found.*/not found:\1/p' \
+    -e 's/^[[:space:]]*[^[:space:]]* => \(\/[^[:space:]]*\) (0x.*/\1/p' \
+    -e 's/^[[:space:]]*\(\/[^[:space:]]*\) (0x.*/\1/p'
+}
+
+# otool_libraries <binary>: the install names of the libraries the binary loads (macOS).
+otool_libraries() {
+  local out
+  out="$(otool -L "$1" 2>/dev/null)" ||
+    die "otool -L failed for $(basename "$1") (Xcode command line tools: xcode-select --install)"
+  printf '%s\n' "$out" | sed -n 's/^[[:space:]]\{1,\}\(.*[^[:space:]]\) (compatibility version .*/\1/p'
+}
+
+# A library the OS ships: /usr/lib and /System/Library on macOS; the distribution's library
+# directories on Linux (apt packages such as libvulkan1, libgomp1 and libssl3).
+is_system_library() {
+  if [ "$DEPLOY_OS" = Darwin ]; then
+    case "$1" in /usr/lib/* | /System/Library/*) return 0 ;; esac
+  else
+    case "$1" in /lib/* | /lib64/* | /usr/lib/* | /usr/lib64/*) return 0 ;; esac
+  fi
+  return 1
+}
+
 # check_bundle_linkage <dir> <binary name>: fails unless every library <dir>/<binary> loads ships
-# with macOS or sits in <dir> itself (@rpath/@loader_path/@executable_path, LC_RPATH
-# @loader_path), so the llama.cpp build cannot pick up a Homebrew library at run time.
+# with the OS or sits in <dir> itself, so the llama.cpp build cannot pick up a Homebrew (macOS:
+# @rpath/@loader_path/@executable_path, LC_RPATH @loader_path) or /usr/local (Linux: RUNPATH
+# $ORIGIN) library at run time, and on Linux every library ggml loads is resolvable.
 check_bundle_linkage() {
-  local dir="$1" bin="$2" out lib name bad=""
-  out="$(otool -L "$dir/$bin" 2>/dev/null)" ||
-    die "otool -L failed for $bin (Xcode command line tools: xcode-select --install)"
-  out="$(printf '%s\n' "$out" |
-    sed -n 's/^[[:space:]]\{1,\}\(.*[^[:space:]]\) (compatibility version .*/\1/p')"
-  [ -n "$out" ] || die "otool -L lists no libraries for $bin"
+  local dir="$1" bin="$2" out lib name bad="" real_dir
+  if [ "$DEPLOY_OS" = Darwin ]; then
+    out="$(otool_libraries "$dir/$bin")" || exit 1
+  else
+    out="$(ldd_libraries "$dir/$bin")" || exit 1
+    # ggml loads its backends (libggml-vulkan.so, libggml-cpu-*.so) at run time, so ldd of the
+    # binary never sees what they need (libvulkan, libgomp): check every library here too.
+    for lib in "$dir"/lib*.so*; do
+      if [ -f "$lib" ] && [ ! -L "$lib" ]; then
+        out="$out
+$(ldd_libraries "$lib")" || exit 1
+      fi
+    done
+  fi
+  [ -n "$out" ] || die "the linker lists no libraries for $bin"
+  real_dir="$(cd "$dir" && pwd -P)"
   while IFS= read -r lib; do
-    case "$lib" in
-    /usr/lib/* | /System/Library/*) ;;
-    @rpath/* | @loader_path/* | @executable_path/*)
+    if is_system_library "$lib"; then continue; fi
+    case "$DEPLOY_OS/$lib" in
+    Darwin/@rpath/* | Darwin/@loader_path/* | Darwin/@executable_path/*)
       name="${lib#*/}"
       case "$name" in
       */*) bad="$bad $lib" ;;
       *) [ -e "$dir/$name" ] || bad="$bad $lib" ;;
       esac
       ;;
+    Linux//*)
+      # Resolved through RUNPATH $ORIGIN: it must be one of the binary's siblings.
+      [ "$(cd "$(dirname "$lib")" 2>/dev/null && pwd -P)" = "$real_dir" ] || bad="$bad $lib"
+      ;;
     *) bad="$bad $lib" ;;
     esac
   done <<<"$out"
-  [ -z "$bad" ] || die "$bin loads libraries that are neither in macOS nor next to it:$bad"
+  [ -z "$bad" ] || die "$bin loads libraries that are neither in the OS nor next to it:$bad"
 }
 
 # install_llama_cpp <archive> <bin dir>
 # Installs the whole llama-<tag> directory of the pinned llama.cpp release archive (llama-server
-# needs its sibling dylibs) as <bin dir>/llama-<tag>/ and points <bin dir>/llama-server (the
+# needs its sibling dylibs or .so files) as <bin dir>/llama-<tag>/ and points <bin dir>/llama-server (the
 # server's default vlm.server_binary) at it. The archive must have LLAMA_CPP_ARCHIVE_SHA256, the
-# binary must report the pinned build and load only macOS libraries or its siblings; otherwise
+# binary must report the pinned build and load only OS libraries or its siblings; otherwise
 # nothing changes. An install of the same archive is left in place.
 install_llama_cpp() {
   local archive="$1" bin="$2" tag="$LLAMA_CPP_TAG" staged dest version
@@ -240,8 +345,11 @@ install_llama_cpp() {
     mv "$staged/llama-$tag" "$dest"
     rm -rf "$dest.old"
   ) || exit 1
+  # Never follow an existing link: BSD mv -h, GNU mv -T.
+  local no_follow=-h
+  ! gnu_coreutils || no_follow=-T
   if ! { ln -sfn "llama-$tag/llama-server" "$bin/llama-server.new.$$" &&
-    mv -fh "$bin/llama-server.new.$$" "$bin/llama-server"; }; then
+    mv -f "$no_follow" "$bin/llama-server.new.$$" "$bin/llama-server"; }; then
     die "cannot link $bin/llama-server"
   fi
   log "installed $dest (llama-server -> llama-$tag/llama-server)"
@@ -267,22 +375,21 @@ optional_model_source() {
   printf '%s\n' "$src"
 }
 
-# check_system_linkage <binary>: fails unless every library the binary loads ships with macOS
-# (/usr/lib, /System/Library). install.sh copies dd-daemon on its own, so a dynamically linked
-# onnxruntime (@rpath/libonnxruntime*.dylib) or a Homebrew library would be missing at run
-# time. The release build links onnxruntime statically (ort's download-binaries feature).
+# check_system_linkage <binary>: fails unless every library the binary loads ships with the OS
+# (macOS: /usr/lib, /System/Library; Linux: /lib, /usr/lib). install.sh copies dd-daemon on its
+# own, so a dynamically linked onnxruntime (@rpath/libonnxruntime*.dylib, libonnxruntime.so) or a
+# Homebrew / /usr/local library would be missing at run time. The release build links
+# onnxruntime statically (ort's download-binaries feature).
 check_system_linkage() {
   local bin="$1" out lib bad=""
-  out="$(otool -L "$bin" 2>/dev/null)" ||
-    die "otool -L failed for $bin (Xcode command line tools: xcode-select --install)"
-  out="$(printf '%s\n' "$out" |
-    sed -n 's/^[[:space:]]\{1,\}\(.*[^[:space:]]\) (compatibility version .*/\1/p')"
-  [ -n "$out" ] || die "otool -L lists no libraries for $bin"
+  if [ "$DEPLOY_OS" = Darwin ]; then
+    out="$(otool_libraries "$bin")" || exit 1
+  else
+    out="$(ldd_libraries "$bin")" || exit 1
+  fi
+  [ -n "$out" ] || die "the linker lists no libraries for $(basename "$bin")"
   while IFS= read -r lib; do
-    case "$lib" in
-    /usr/lib/* | /System/Library/*) ;;
-    *) bad="$bad $lib" ;;
-    esac
+    is_system_library "$lib" || bad="$bad $lib"
   done <<<"$out"
-  [ -z "$bad" ] || die "$(basename "$bin") loads libraries that macOS does not ship:$bad"
+  [ -z "$bad" ] || die "$(basename "$bin") loads libraries that the OS does not ship:$bad"
 }

@@ -110,8 +110,8 @@ function flatten(patch: SettingsPatch, current: Settings): [LeafKey, unknown][] 
 
 /**
  * Effective runtime settings: settings row > server config yaml > default. `platform` fills the
- * provider of VLM rows stored before caption providers (local on macOS arm64, off elsewhere;
- * never gemini).
+ * provider of VLM rows stored before caption providers (local on macOS arm64 and Linux x64, off
+ * elsewhere; never gemini).
  */
 export function getEffectiveSettings(
   handle: DbHandle,

@@ -5,7 +5,10 @@ import type { Secrets } from "./secrets.js";
 
 export type { Logger };
 
-/** launchd sets this to <log dir>/server.log; unset (dev) logs to stdout. */
+/**
+ * launchd sets this to <log dir>/server.log. Unset, the server logs to stdout: in dev, and under
+ * systemd, whose journal stores it (deploy/linux). Both paths pass the same redaction.
+ */
 export const LOG_FILE_ENV = "DOGGODASH_LOG_FILE";
 
 /** How often the log file path is compared with the open file (newsyslog rotates without a signal). */
@@ -33,6 +36,8 @@ export interface LoggerOptions {
   file?: string | null;
   /** Write here instead (tests). */
   stream?: DestinationStream;
+  /** The descriptor of the stdout path (default 1; tests pass a file's). */
+  stdoutFd?: number;
   /** Interval of the rotation check (default 30 s). */
   reopenCheckMs?: number;
 }
@@ -71,7 +76,8 @@ export function createLogger(options: LoggerOptions): LoggerHandle {
     return { logger, reopen() {}, close() {} };
   }
   if (!options.file) {
-    const logger = pino(base, pino.destination({ dest: 1, sync: true }));
+    // stdout (journald under systemd): the same redact hook as the file below.
+    const logger = pino(base, pino.destination({ dest: options.stdoutFd ?? 1, sync: true }));
     return { logger, reopen() {}, close() {} };
   }
 

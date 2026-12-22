@@ -1,0 +1,33 @@
+# DoggoDash server (systemd user unit of the service user, lingering so it starts at boot).
+# Rendered by deploy/linux/install.sh; the placeholders are filled there and the result never
+# goes back into the repo. The server supervises go2rtc, the ffmpeg recorders and dd-daemon
+# itself, so they have no units. It logs to stdout, redacted like server.log on macOS, and the
+# journal keeps it: journalctl --user -u doggodash-server
+[Unit]
+Description=DoggoDash server
+# Keep retrying (every RestartSec) while the data mount is missing; never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO@
+@MOUNT_CHECK@
+ExecStart=@NODE@ @REPO@/apps/server/dist/main.js
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=DOGGODASH_SERVER_CONFIG=@SERVER_CONFIG@
+Environment=DOGGODASH_CAMERAS=@CAMERAS@
+# DOGGODASH_NTFY_TOKEN, when deploy/linux/install.sh got --ntfy-token-file (mode 600).
+EnvironmentFile=-@NTFY_TOKEN_ENV@
+Restart=on-failure
+RestartSec=10
+# SIGTERM to the server only: it stops dd-daemon, the recorders (5 s each to finalise a
+# segment), go2rtc and the database itself within SHUTDOWN_TIMEOUT_MS (25 s, apps/server
+# app.ts). Whatever is left after it exits, or after TimeoutStopSec, gets SIGKILL.
+KillMode=mixed
+TimeoutStopSec=30
+# Recorders plus clients need more than the default soft limit of open files.
+LimitNOFILE=4096
+
+[Install]
+WantedBy=default.target

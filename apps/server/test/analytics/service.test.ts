@@ -15,6 +15,7 @@ import {
 } from "@doggodash/db";
 import {
   analyticsStatusSchema,
+  defaultMainHwaccel,
   type RecorderState,
   RTMPOSE_M_AP10K_SHA256,
   type ServerEvent,
@@ -650,7 +651,7 @@ describe("analytics config, poses and talk-back", () => {
     const last = () => h.daemon.messages("config").at(-1);
     await waitFor(() => last() !== undefined, 3000, "first config");
     expect(last()?.settings).toMatchObject({ tileFps: 2, cropFps: 2.5 });
-    expect(h.readConfig()).toMatchObject({ mainHwaccel: "videotoolbox", mainOnCpu: true });
+    expect(h.readConfig()).toMatchObject({ mainHwaccel: defaultMainHwaccel(), mainOnCpu: true });
 
     h.services.db.db
       .insert(detectionSettings)

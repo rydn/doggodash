@@ -1,7 +1,8 @@
 # deploy
 
-Install, upgrade and rollback for the Mac mini. Host preparation (power, auto-login, updates,
-footage disk) is in `docs/host.md`; do that first.
+Install, upgrade and rollback for the Mac mini, and for a Linux host with systemd
+([Linux](#linux-systemd-user-units)). Host preparation (power, auto-login, updates, footage disk)
+is in `docs/host.md`; do that first.
 
 launchd runs two LaunchAgents of the auto-login user:
 
@@ -18,11 +19,14 @@ and writes the results outside the repo.
 | `install-go2rtc.sh` | installs the pinned go2rtc release, verifying its sha256 |
 | `install.sh` | builds the web app, server and `dd-daemon`, installs the daemon and its model (sha256 checked), renders and loads the LaunchAgents |
 | `uninstall.sh` | stops and removes the LaunchAgents (keeps data, logs, recordings) |
-| `test.sh` | self-test: shellcheck, rendering, plist lint, model hash and daemon linkage checks, tampered-archive refusal |
+| `test.sh` | self-test: shellcheck, rendering (plists and systemd units), plist lint, model hash and daemon linkage checks (otool and ldd), tampered-archive refusal |
 | `lib/common.sh` | helpers shared by the scripts (path checks, templating, verified installs) |
 | `launchd/*.plist.template` | LaunchAgent templates |
 | `ntfy/server.yml.template` | ntfy config: loopback only, deny-all, no attachments or relay |
 | `newsyslog.d/doggodash.conf.template` | rotation of the log files, 10 MB x 5 |
+| `linux/bootstrap-root.sh` | Linux: one-time root setup (packages, data mount, lingering, no sleep, firewall, Tailscale) |
+| `linux/install.sh`, `linux/uninstall.sh` | Linux: the `install.sh` / `uninstall.sh` twins for systemd user units |
+| `linux/systemd/*.service.template` | systemd user unit templates |
 
 Defaults: data dir `~/Library/Application Support/DoggoDash` (database, backups, `run/`,
 exports, `bin/go2rtc`, `bin/dd-daemon`, `models/rfdetr-n.onnx`, `models/yamnet.onnx`, `models/dinov2-s.onnx`, `analytics/` with the daemon's
@@ -114,6 +118,81 @@ which is created 0600 from the start (umask 077) and never passed on a command l
 user. Binding ntfy to the Tailscale address instead would fail at boot whenever ntfy starts
 before tailscaled has the interface up. iOS instant delivery normally relays through ntfy.sh
 (`upstream-base-url`); that is left off so nothing leaves the tailnet.
+
+## Linux (systemd user units)
+
+`deploy/linux/` installs the same build on an Ubuntu x86_64 host (tested target: Ubuntu 26.04,
+an NVIDIA GPU with its driver's Vulkan ICD, no CUDA toolkit). The host checklist is the Linux
+section of `docs/host.md`. Two systemd **user** units of the service user, which lingers so they
+start at boot without a login; nothing needs sudo after `deploy/linux/bootstrap-root.sh`:
+
+| Unit | Runs | Logs |
+|---|---|---|
+| `doggodash-server.service` | `node apps/server/dist/main.js`, supervising go2rtc, the recorders and `dd-daemon` like on macOS | the journal: `journalctl --user -u doggodash-server` (stdout, redacted exactly like `server.log`; no `DOGGODASH_LOG_FILE`) |
+| `doggodash-ntfy.service` | `ntfy serve` for alerts (optional) | `journalctl --user -u doggodash-ntfy` |
+
+What differs from macOS:
+
+- **Data dir** `/srv/doggodash/data` by default (`--data-dir`), on the data partition that
+  `bootstrap-root.sh` mounts at `/srv/doggodash`. With `--require-mount /srv/doggodash` both
+  units get `ExecStartPre=/usr/bin/mountpoint -q /srv/doggodash`: while the partition is missing
+  they fail and retry every 10 s (`StartLimitIntervalSec=0`) instead of writing to the root disk.
+  `data_dir` in the server config must equal the data dir (the installer refuses otherwise).
+- **Configs** are copied to `<data dir>/config/server.yaml` and `cameras.yaml` (mode 600; the
+  cameras file is never printed), and the unit points `DOGGODASH_SERVER_CONFIG` and
+  `DOGGODASH_CAMERAS` at the copies: edit the source and re-run the installer. Use absolute
+  paths in the server config. On Linux `ffmpeg.ffmpeg` / `ffprobe` default to `/usr/bin/...`
+  (apt) and `analytics.main_hwaccel` to `none`; delete the macOS values the example has
+  (`/opt/homebrew/...`, `/Volumes/...`). `recordings.dir` and `require_mount` go on the data
+  partition too, e.g. `/srv/doggodash/recordings` and `/srv/doggodash`.
+- **Vision daemon**: no CoreML off macOS. `execution_provider: auto` runs on the CPU and the
+  health page shows `CPU` (CoreML `off`, not failed); the main stream (small-dog tile) pass,
+  which needs CoreML, shows `off (needs CoreML)` unless `analytics.main_on_cpu: true`. The
+  decoders default to software. `hwaccel` / `main_hwaccel: cuda` asks ffmpeg for NVDEC (check
+  that `ffmpeg -hwaccels` lists `cuda`); without a usable GPU ffmpeg decodes in software.
+- **Captions**: local captions are supported on Linux x64. `tools/fetch-vlm` fetches
+  `llama-b13040-bin-ubuntu-vulkan-x64.tar.gz` there (pinned sha256 in `models/MODELS.md`); the
+  installer checks it like the macOS archive and installs the whole `llama-b13040/` directory
+  (its `.so` siblings find each other through `RUNPATH $ORIGIN`, so no `LD_LIBRARY_PATH`).
+  `ldd` must resolve every library of llama-server and of each ggml backend to the directory or
+  the system (`libvulkan1`, `libgomp1`, `libssl3`); `vlm.gpu_layers` offloads to the GPU through
+  Vulkan. Check the GPU with `vulkaninfo --summary`.
+- **Linkage**: `dd-daemon` must load only system libraries (`ldd`); ONNX Runtime is linked
+  statically like on macOS.
+- **Stop**: `KillMode=mixed` sends SIGTERM to the server only (it stops its children in order)
+  and `TimeoutStopSec=30` matches the server's 25 s shutdown budget.
+
+```sh
+# once, as an admin (packages, data partition, lingering, no sleep, ufw, Tailscale):
+sudo deploy/linux/bootstrap-root.sh --user <service-user> --data-uuid <partition-uuid>
+# as the service user, logged in over ssh (not sudo -u: the user manager needs the session):
+uv run --project tools/fetch-vlm python tools/fetch-vlm/fetch.py     # optional: captions
+deploy/linux/install.sh --require-mount /srv/doggodash \
+  --server-config ~/doggodash-config/server.yaml --cameras ~/doggodash-config/cameras.yaml
+systemctl --user status doggodash-server
+journalctl --user -u doggodash-server -f
+```
+
+`deploy/linux/install.sh --help` lists every option; they mirror `install.sh` (`--node`,
+`--model`, `--audio-model`, `--embed-model`, `--vlm-server`, `--vlm-model`, `--vlm-mmproj`,
+`--skip-build`, `--ntfy*`, `--gemini-key-file`, `--render-only DIR`), plus `--require-mount` and
+`--go2rtc-archive FILE`. It checks the same hashes before building, builds with pnpm and cargo,
+installs go2rtc (`deploy/install-go2rtc.sh --dest <data dir>/bin/go2rtc`, the pinned
+`go2rtc_linux_amd64.tar.gz`), the daemon, the models and llama.cpp into the data dir, renders
+the units into `<data dir>/deploy/` and `~/.config/systemd/user/`, then `daemon-reload`,
+`enable` and `restart` (a re-run upgrades in place). The ntfy token (`--ntfy-token-file`) goes
+to `<data dir>/secrets/ntfy-token.env` (mode 600), the server unit's `EnvironmentFile`, never
+into the unit. With `--ntfy`, disable the apt package's system service so only one ntfy runs:
+`sudo systemctl disable --now ntfy`. `deploy/linux/uninstall.sh` stops and removes the units
+and keeps everything else.
+
+**HTTPS over Tailscale**: set `http.host: 127.0.0.1` (only `tailscale serve` and local clients
+reach the app), keep `trust_proxy_loopback: true`, then
+`tailscale serve --bg --https=443 http://127.0.0.1:8080` and add
+`https://<host>.<tailnet>.ts.net` to `http.public_origins`. WebRTC media goes straight to
+go2rtc on `:8555` over the tailnet (`bootstrap-root.sh` allows `tailscale0` in ufw); put the
+host's Tailscale address in `go2rtc.webrtc_candidates` as `<tailscale-ip>:8555`. Alerts:
+`tailscale serve --bg --https=8443 http://127.0.0.1:2586` as on macOS.
 
 ## Vision daemon (dd-daemon)
 
@@ -224,14 +303,18 @@ are.
 
 ## Self-test
 
-`deploy/test.sh` (needs `brew install shellcheck`) runs shellcheck, renders every template into
-a temp dir with awkward paths and checks the output with `plutil -lint`. It checks that the
+`deploy/test.sh` (needs shellcheck: `brew install shellcheck` or `apt install shellcheck`) runs
+shellcheck, renders every template into a temp dir with awkward paths and checks the output with
+`plutil -lint` (macOS; skipped elsewhere). It renders the systemd units and checks their values,
+the mount check, the stop timeout against `SHUTDOWN_TIMEOUT_MS`, that the server logs to the
+journal and that no secret is in a unit (and runs `systemd-analyze verify` when it is there). It checks that the
 RF-DETR, YAMNet and DINOv2-S model hashes are the same in `packages/shared`, `models/MODELS.md`
 and the example config, that the YAMNet and DINOv2-S models are optional (a warning) unless
 `--audio-model` / `--embed-model` names them, that a
 model with another sha256 is refused and leaves nothing behind, that installs rename a new file
 into place and are idempotent, and that the linkage check refuses non-system libraries (and
-passes `target/release/dd-daemon` when it is built). Then it checks that a tampered go2rtc
+passes `target/release/dd-daemon` when it is built), with `otool` and with `ldd` fixtures, and
+installs a stand-in llama.cpp archive both ways. Then it checks that a tampered go2rtc
 archive is refused and installs the real release into the temp dir (`--offline` skips that
 step; `GO2RTC_TEST_ARCHIVE=<file>` uses a local copy). It never calls launchctl or sudo.
 

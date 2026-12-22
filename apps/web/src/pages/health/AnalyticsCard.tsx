@@ -202,12 +202,21 @@ export function describeAudioModel(model: AudioModelStatus | null): string {
   return `${model.name} (sha256 ${model.sha256.slice(0, 12)}…), ${head}`;
 }
 
-/** The main stream (small-dog) pass state with its reason, or why there is none. */
-export function mainStateText(main: AnalyticsMainHealth | null | undefined): {
+/**
+ * The main stream (small-dog) pass state with its reason, or why there is none. Waiting for a
+ * CoreML session that will never come (CPU only, or not macOS: coreml "off") is not a warning.
+ */
+export function mainStateText(
+  main: AnalyticsMainHealth | null | undefined,
+  ep?: AnalyticsStatus["ep"],
+): {
   text: string;
   tone: Tone;
 } {
   if (!main) return { text: "not reported", tone: "muted" };
+  if (main.state === "cpu_ep" && ep?.active === "cpu" && ep.coreml === "off") {
+    return { text: "off (needs CoreML)", tone: "muted" };
+  }
   const label = MAIN_LABEL[main.state];
   return { text: main.reason ? `${label} (${main.reason})` : label, tone: MAIN_TONE[main.state] };
 }
@@ -389,7 +398,7 @@ function AnalyticsDetails({
                     <td data-label="Last frame">{formatAge(h?.lastFrameMs ?? null, nowMs)}</td>
                     <td data-label="Analysed today">{formatCoverage(c.coverageToday)}</td>
                     <td data-label="Small-dog pass">
-                      <MainCell main={h?.main} />
+                      <MainCell main={h?.main} ep={s.ep} />
                     </td>
                     <td data-label="Audio">
                       <AudioCell audio={c.audio} />
@@ -405,8 +414,14 @@ function AnalyticsDetails({
   );
 }
 
-function MainCell({ main }: { main: AnalyticsMainHealth | null | undefined }) {
-  const state = mainStateText(main);
+function MainCell({
+  main,
+  ep,
+}: {
+  main: AnalyticsMainHealth | null | undefined;
+  ep: AnalyticsStatus["ep"];
+}) {
+  const state = mainStateText(main, ep);
   return (
     <>
       <span className={styles["state"]} data-tone={state.tone}>

@@ -349,8 +349,8 @@ export function VlmFields({
       {!localSupported && (
         <p className={`${styles["help"]} ${common["muted"]}`}>
           Local is not supported on this machine: the bundled local model needs a Mac with Apple
-          silicon. You can still pick it if a llama-server runs here; the health page shows whether
-          it works.
+          silicon or a Linux x64 host. You can still pick it if a llama-server runs here; the health
+          page shows whether it works.
         </p>
       )}
       {!geminiAllowed && (

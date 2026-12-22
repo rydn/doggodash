@@ -79,7 +79,8 @@ pub struct DaemonConfig {
     /// The ffmpeg binary; a bare name is looked up in `PATH`.
     pub ffmpeg: PathBuf,
     pub log_level: LogLevel,
-    /// Decoder of the main stream pass (the 2x2 tiles); defaults to `videotoolbox`.
+    /// Decoder of the main stream pass (the 2x2 tiles); defaults to `videotoolbox` on macOS and
+    /// software decode elsewhere (Node always writes it; the default covers older files).
     #[serde(default = "default_main_hwaccel")]
     pub main_hwaccel: HwAccel,
     /// Runs the main stream pass on the CPU execution provider too (tests; production waits for
@@ -276,7 +277,11 @@ pub fn is_sha256(s: &str) -> bool {
 }
 
 const fn default_main_hwaccel() -> HwAccel {
-    HwAccel::VideoToolbox
+    if cfg!(target_os = "macos") {
+        HwAccel::VideoToolbox
+    } else {
+        HwAccel::None
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -485,7 +490,12 @@ mod tests {
         assert_eq!(c.hwaccel, HwAccel::None);
         assert_eq!(c.intra_threads(), DEFAULT_INTRA_THREADS);
         assert_eq!(c.model_name(), "rfdetr-n");
-        assert_eq!(c.main_hwaccel, HwAccel::VideoToolbox);
+        let main_default = if cfg!(target_os = "macos") {
+            HwAccel::VideoToolbox
+        } else {
+            HwAccel::None
+        };
+        assert_eq!(c.main_hwaccel, main_default);
         assert!(!c.main_on_cpu);
         assert_eq!(c.runtime.cameras.len(), 1);
         let zones = camera_zones(&c.runtime.zones, "garden");

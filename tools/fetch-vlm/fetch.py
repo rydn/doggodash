@@ -11,7 +11,8 @@ sha256; a download is written to ``<name>.part``, hashed while it streams, and r
 place only when size and sha256 match. A file that is already there with the right hash is not
 downloaded again. The llama.cpp archive is also checked to unpack safely (one top directory, no
 absolute paths, no "..", symlinks only to siblings) and to contain ``llama-server``; it is not
-unpacked here: ``deploy/install.sh --vlm-server FILE`` installs it.
+unpacked here: ``deploy/install.sh --vlm-server FILE`` (macOS) or ``deploy/linux/install.sh
+--vlm-server FILE`` (Linux) installs it. The llama.cpp build is this host's (``--llama-build``).
 
 Output (gitignored): ``models/vlm/``, which also gets its own ``.gitignore`` of ``*``. Python's standard library only; no Hugging Face client and no
 token, so nothing but the listed URLs is contacted.
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import platform
 import sys
 import tarfile
 import time
@@ -44,16 +46,36 @@ def hf(repo: str, revision: str, path: str, sha256: str, size: int) -> Pinned:
     return Pinned(path, f"https://huggingface.co/{repo}/resolve/{revision}/{path}", sha256, size)
 
 
-# llama.cpp (MIT), macOS arm64 build with Metal. Release tag b13040 = commit
-# 0c602eb629d974b6aa6642bb83a98a49a2a172c3 (2026-12-06); sha256 = GitHub's asset digest.
+# llama.cpp (MIT). Release tag b13040 = commit 0c602eb629d974b6aa6642bb83a98a49a2a172c3
+# (2026-12-06); sha256 = GitHub's asset digest. One build per host the server supports for local
+# captions (apps/server/src/vlm/platform.ts): macOS arm64 with Metal, Linux x64 with Vulkan.
 LLAMA_CPP_TAG = "b13040"
-LLAMA_CPP = Pinned(
-    f"llama-{LLAMA_CPP_TAG}-bin-macos-arm64.tar.gz",
-    f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_TAG}/"
-    f"llama-{LLAMA_CPP_TAG}-bin-macos-arm64.tar.gz",
-    "49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e",
-    17195285,
-)
+
+
+def llama_release(build: str, sha256: str, size: int) -> Pinned:
+    name = f"llama-{LLAMA_CPP_TAG}-bin-{build}.tar.gz"
+    return Pinned(name, f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_TAG}/{name}", sha256, size)
+
+
+LLAMA_CPP_BUILDS: dict[str, Pinned] = {
+    "macos-arm64": llama_release(
+        "macos-arm64", "49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e", 17195285
+    ),
+    "ubuntu-vulkan-x64": llama_release(
+        "ubuntu-vulkan-x64", "e6c620757a8b2dca87356d082215153cd5517492f5cd405a184d9f1e3c1e0f16", 36594972
+    ),
+}
+
+
+def host_llama_build(system: str | None = None, machine: str | None = None) -> str:
+    """The llama.cpp build for this host: the Vulkan one on Linux x64, else the macOS arm64 one."""
+    system = platform.system() if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    return "ubuntu-vulkan-x64" if system == "Linux" and machine in ("x86_64", "amd64") else "macos-arm64"
+
+
+# The macOS build (the default before Linux hosts were supported).
+LLAMA_CPP = LLAMA_CPP_BUILDS["macos-arm64"]
 
 QWEN_REPO = "Qwen/Qwen3-VL-2B-Instruct-GGUF"
 QWEN_REVISION = "52d6c8ffea26cc873ac5ad116f8631268d7eb503"  # 2025-11-01, Apache-2.0
@@ -183,21 +205,28 @@ def check_archive(path: Path, tag: str = LLAMA_CPP_TAG) -> str:
     return server
 
 
-def pins_for(model: str | None, llama: bool) -> list[Pinned]:
+def pins_for(model: str | None, llama: bool, build: str = "macos-arm64") -> list[Pinned]:
     pins = [] if model is None else list(MODELS[model].values())
-    return pins + ([LLAMA_CPP] if llama else [])
+    return pins + ([LLAMA_CPP_BUILDS[build]] if llama else [])
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", choices=[*MODELS, "none"], default=DEFAULT_MODEL)
     ap.add_argument("--no-llama-server", action="store_true", help="skip the llama.cpp archive")
+    ap.add_argument(
+        "--llama-build",
+        choices=list(LLAMA_CPP_BUILDS),
+        default=host_llama_build(),
+        help="llama.cpp build to fetch (default: this host's)",
+    )
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--list", action="store_true", help="print the pinned files and exit")
     args = ap.parse_args(argv)
 
     model = None if args.model == "none" else args.model
-    pins = pins_for(model, not args.no_llama_server)
+    llama = LLAMA_CPP_BUILDS[args.llama_build]
+    pins = pins_for(model, not args.no_llama_server, args.llama_build)
     if args.list:
         for pin in pins:
             print(f"{pin.name}\n  {pin.url}\n  {pin.size} bytes  sha256 {pin.sha256}")
@@ -205,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
 
     for pin in pins:
         path = download(pin, args.out)
-        if pin is LLAMA_CPP:
+        if pin is llama:
             check_archive(path)
         else:
             check_gguf(path)
@@ -215,8 +244,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"model  {args.out / m['model'].name}\n  sha256 {m['model'].sha256}")
         print(f"mmproj {args.out / m['mmproj'].name}\n  sha256 {m['mmproj'].sha256}")
     if not args.no_llama_server:
-        print(f"llama.cpp {args.out / LLAMA_CPP.name}\n  sha256 {LLAMA_CPP.sha256}")
-        print(f"  install: deploy/install.sh --vlm-server {args.out / LLAMA_CPP.name}")
+        install = "deploy/linux/install.sh" if args.llama_build.startswith("ubuntu-") else "deploy/install.sh"
+        print(f"llama.cpp {args.out / llama.name}\n  sha256 {llama.sha256}")
+        print(f"  install: {install} --vlm-server {args.out / llama.name}")
     return 0
 
 

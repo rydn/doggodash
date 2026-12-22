@@ -17,6 +17,7 @@ model-licence policy).
 | Qwen3-VL-2B-Instruct Q4_K_M + mmproj F16 | `models/vlm/*.gguf` | Apache-2.0 | [Qwen/Qwen3-VL-2B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/tree/52d6c8ffea26cc873ac5ad116f8631268d7eb503) @ `52d6c8ff` | `089d75c5…c2ae`, `c3d5afbe…aea5` | 1107.4 + 819.4 MB | 2026-12-07 |
 | SmolVLM2-2.2B-Instruct Q4_K_M + mmproj f16 (alternative) | `models/vlm/*.gguf` | Apache-2.0 | [ggml-org/SmolVLM2-2.2B-Instruct-GGUF](https://huggingface.co/ggml-org/SmolVLM2-2.2B-Instruct-GGUF/tree/1bc3c9f74ceafd4c8d4411cc9cf188bba3798f91) @ `1bc3c9f7` | `0cf76814…4f58`, `db9a3a16…14ac4` | 1112.6 + 872.3 MB | 2026-12-07 |
 | llama.cpp `llama-server` (runtime, not a model) | `models/vlm/llama-b13040-bin-macos-arm64.tar.gz` | MIT | [ggml-org/llama.cpp release b13040](https://github.com/ggml-org/llama.cpp/releases/tag/b13040) | `49ea891c…b01e` | 17.2 MB | 2026-12-07 |
+| llama.cpp `llama-server`, Linux x64 Vulkan (runtime, not a model) | `models/vlm/llama-b13040-bin-ubuntu-vulkan-x64.tar.gz` | MIT | [ggml-org/llama.cpp release b13040](https://github.com/ggml-org/llama.cpp/releases/tag/b13040) | `e6c62075…0f16` | 36.6 MB | 2026-12-22 |
 
 The RF-DETR sha256s are of the files the exporter wrote on the date shown (torch 2.15.0,
 transformers 5.25.1, see `tools/export-rfdetr/uv.lock`); YAMNet's is from tensorflow 2.15.1 and
@@ -275,12 +276,33 @@ Qwen3-VL-4B-Instruct (Apache-2.0) is allowed when RAM permits but is not pinned 
 - **Source:** https://github.com/ggml-org/llama.cpp/releases/tag/b13040 (commit
   `0c602eb629d974b6aa6642bb83a98a49a2a172c3`, 2026-12-06), asset
   `llama-b13040-bin-macos-arm64.tar.gz` (macOS arm64, Metal). The sha256 equals GitHub's asset
-  digest. `LLAMA_CPP_TAG` and `LLAMA_CPP_ARCHIVE_SHA256` in `deploy/lib/common.sh` hold the same
-  pin (the fetch-vlm tests check that they agree).
+  digest. `LLAMA_CPP_TAG` and `LLAMA_CPP_MACOS_ARM64_SHA256` in `deploy/lib/common.sh` hold the
+  same pin (the fetch-vlm tests check that they agree).
 - **Licence:** MIT (`LICENSE` in the archive and the repository).
 - **sha256:** `49ea891c8a91bafe9146efdeb2f974cd9c3531d0ea8612a87270cee893c3b01e`
 - **Size:** 17.2 MB (17195285 bytes)
 - **Date added:** 2026-12-07
+
+### llama.cpp `llama-server`, Linux x64 Vulkan (runtime)
+
+- **File:** `models/vlm/llama-b13040-bin-ubuntu-vulkan-x64.tar.gz` (tools/fetch-vlm picks it on
+  a Linux x64 host, or `--llama-build ubuntu-vulkan-x64`), installed by
+  `deploy/linux/install.sh --vlm-server FILE`
+- **Source:** the same release as the macOS build above, asset
+  `llama-b13040-bin-ubuntu-vulkan-x64.tar.gz` (Linux x86_64, Vulkan; on an NVIDIA GPU through the
+  driver's Vulkan ICD, no CUDA toolkit). The sha256 equals GitHub's asset digest and was checked
+  against a download. `LLAMA_CPP_UBUNTU_VULKAN_X64_SHA256` in `deploy/lib/common.sh` holds it
+  (`LLAMA_CPP_ARCHIVE_SHA256` there is the archive of the host the script runs on).
+- **Layout:** one `llama-b13040/` directory like the macOS archive: `llama-server` and its
+  `lib*.so*` siblings (version symlinks inside the directory), every ELF with `RUNPATH $ORIGIN`,
+  so `<data dir>/bin/llama-server` (a symlink) needs no `LD_LIBRARY_PATH`. ggml loads its
+  backends (`libggml-vulkan.so`, `libggml-cpu-<cpu>.so`) at run time. System libraries it needs:
+  `libvulkan.so.1` (libvulkan1), `libgomp.so.1` (libgomp1), `libssl.so.3` / `libcrypto.so.3`,
+  `libstdc++`; `deploy/linux/install.sh` refuses the install (ldd) when one is missing.
+- **Licence:** MIT (`LICENSE` in the archive and the repository).
+- **sha256:** `e6c620757a8b2dca87356d082215153cd5517492f5cd405a184d9f1e3c1e0f16`
+- **Size:** 36.6 MB (36594972 bytes)
+- **Date added:** 2026-12-22
 
 ## At run time: location and hash checks
 

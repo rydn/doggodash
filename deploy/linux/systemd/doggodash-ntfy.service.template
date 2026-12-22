@@ -1,0 +1,17 @@
+# Self-hosted ntfy for DoggoDash alerts (systemd user unit). Rendered by deploy/linux/install.sh
+# --ntfy; the placeholders are filled there and the result never goes back into the repo.
+# Logs: journalctl --user -u doggodash-ntfy
+[Unit]
+Description=DoggoDash ntfy
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@DATA_DIR@/ntfy
+@MOUNT_CHECK@
+ExecStart=@NTFY@ serve --config @NTFY_CONFIG@
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
