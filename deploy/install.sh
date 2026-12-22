@@ -18,6 +18,9 @@
 #   --embed-model FILE      DINOv2-S model to install as <data dir>/models/dinov2-s.onnx; its
 #                           sha256 must be DINOV2_S_SHA256 (default: <repo>/models/dinov2-s.onnx;
 #                           without it dog identity stays off, with a warning)
+#   --pose-model FILE       RTMPose-m AP-10K model for <data dir>/models/rtmpose-m-ap10k.onnx;
+#                           sha256 RTMPOSE_M_AP10K_SHA256 (default: <repo>/models/
+#                           rtmpose-m-ap10k.onnx; without it poses stay off, with a warning)
 #   --vlm-server FILE       llama.cpp release archive (llama-<tag>-bin-macos-arm64.tar.gz) whose
 #                           whole llama-<tag> directory goes to <data dir>/bin/llama-<tag>, with
 #                           <data dir>/bin/llama-server linked to it; its sha256 must be
@@ -62,6 +65,8 @@ audio_model="$REPO/models/yamnet.onnx"
 audio_model_required=0
 embed_model="$REPO/models/dinov2-s.onnx"
 embed_model_required=0
+pose_model="$REPO/models/rtmpose-m-ap10k.onnx"
+pose_model_required=0
 vlm_server="$REPO/models/vlm/$LLAMA_CPP_ARCHIVE"
 vlm_server_required=0
 vlm_model="$REPO/models/vlm/Qwen3VL-2B-Instruct-Q4_K_M.gguf"
@@ -78,7 +83,7 @@ gemini_key_file=""
 with_newsyslog=0
 render_only=""
 
-usage() { sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,47p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 need_arg() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
 
@@ -92,6 +97,7 @@ while [ $# -gt 0 ]; do
   --model) need_arg "$1" $# && model="$2" && shift 2 ;;
   --audio-model) need_arg "$1" $# && audio_model="$2" && audio_model_required=1 && shift 2 ;;
   --embed-model) need_arg "$1" $# && embed_model="$2" && embed_model_required=1 && shift 2 ;;
+  --pose-model) need_arg "$1" $# && pose_model="$2" && pose_model_required=1 && shift 2 ;;
   --vlm-server) need_arg "$1" $# && vlm_server="$2" && vlm_server_required=1 && shift 2 ;;
   --vlm-model) need_arg "$1" $# && vlm_model="$2" && vlm_model_required=1 && shift 2 ;;
   --vlm-mmproj) need_arg "$1" $# && vlm_mmproj="$2" && vlm_mmproj_required=1 && shift 2 ;;
@@ -119,12 +125,13 @@ cameras="$(abs_path "$cameras")"
 model="$(abs_path "$model")"
 audio_model="$(abs_path "$audio_model")"
 embed_model="$(abs_path "$embed_model")"
+pose_model="$(abs_path "$pose_model")"
 vlm_server="$(abs_path "$vlm_server")"
 vlm_model="$(abs_path "$vlm_model")"
 vlm_mmproj="$(abs_path "$vlm_mmproj")"
 for pair in "data dir=$data_dir" "log dir=$log_dir" "server config=$server_config" \
   "cameras file=$cameras" "model=$model" "audio model=$audio_model" \
-  "embed model=$embed_model" "vlm server=$vlm_server" "vlm model=$vlm_model" \
+  "embed model=$embed_model" "pose model=$pose_model" "vlm server=$vlm_server" "vlm model=$vlm_model" \
   "vlm mmproj=$vlm_mmproj" "repo=$REPO"; do
   check_path_chars "${pair%%=*}" "${pair#*=}"
 done
@@ -137,6 +144,7 @@ daemon_dest="$data_dir/bin/dd-daemon"
 model_dest="$data_dir/models/rfdetr-n.onnx"
 audio_model_dest="$data_dir/models/yamnet.onnx"
 embed_model_dest="$data_dir/models/dinov2-s.onnx"
+pose_model_dest="$data_dir/models/rtmpose-m-ap10k.onnx"
 # vlm.server_binary, .model and .mmproj defaults (VLM_MODEL_FILE / VLM_MMPROJ_FILE in
 # packages/shared).
 vlm_server_dest="$data_dir/bin/llama-server"
@@ -252,6 +260,10 @@ embed_model_sha="$(dinov2_s_sha256 "$REPO")" || exit 1
 embed_model="$(optional_model_source "$embed_model" "$embed_model_dest" "$embed_model_sha" \
   "$embed_model_required" "dog identity stays off (embeddings no_model) until it is installed; export it (tools/export-dinov2, models/MODELS.md) and re-run")" ||
   exit 1
+pose_model_sha="$(rtmpose_sha256 "$REPO")" || exit 1
+pose_model="$(optional_model_source "$pose_model" "$pose_model_dest" "$pose_model_sha" \
+  "$pose_model_required" "poses stay off (pose no_model) until it is installed; export it (tools/export-rtmpose, models/MODELS.md) and re-run")" ||
+  exit 1
 # The VLM (captions, off by default) is optional too: llama-server plus the GGUF and projector
 # from tools/fetch-vlm. Without them the VLM status is no_model. Checked before the build.
 vlm_missing="captions stay off (vlm no_model) until it is installed; fetch it (tools/fetch-vlm, models/MODELS.md) and re-run"
@@ -310,6 +322,11 @@ if [ -n "$embed_model" ]; then
   install_file "$embed_model" "$embed_model_dest" 644 "$embed_model_sha"
 elif [ -f "$embed_model_dest" ] && [ "$(sha256_of "$embed_model_dest")" = "$embed_model_sha" ]; then
   log "up to date: $embed_model_dest"
+fi
+if [ -n "$pose_model" ]; then
+  install_file "$pose_model" "$pose_model_dest" 644 "$pose_model_sha"
+elif [ -f "$pose_model_dest" ] && [ "$(sha256_of "$pose_model_dest")" = "$pose_model_sha" ]; then
+  log "up to date: $pose_model_dest"
 fi
 if [ -n "$vlm_server" ]; then
   install_llama_cpp "$vlm_server" "$data_dir/bin"
